@@ -2,7 +2,9 @@
 //! remaining interpreter fuel, r15 = current declarative environment,
 //! ebx = stack room for a two-argument leaf. Transfers refresh all bases.
 //! Each side exit names the first uncharged instruction.
+mod hot;
 mod inline;
+mod iteration;
 mod transfer;
 use super::{
     Program,
@@ -27,9 +29,13 @@ struct Asm {
     calls: usize,
     sites: Box<[super::direct::CallSite]>,
     key_count: usize,
+    iterator_count: usize,
+    enumerations: Box<[std::cell::RefCell<super::Enumeration>]>,
+    locator: Option<u8>,
+    globals: Box<[std::cell::Cell<u64>]>,
     keys: Box<[std::cell::RefCell<super::KeySlot>]>,
     unwinds: Vec<usize>,
-    copy_entry: usize,
+    literals: Box<[crate::JsValue]>,
     types: Option<Box<[crate::JsValue; 8]>>,
     cold: Vec<(Vec<usize>, usize, usize, Helper, u64)>,
 }
@@ -452,6 +458,59 @@ impl Asm {
                 self.store(a, a == src);
                 self.slow(guards, helper(op)?, packed);
             }
+            O::CreateForInIterator if valid(a) => {
+                let sequence = code.bytecode.bytes.get(self.pc + 2..self.pc + 4);
+                let site = if sequence
+                    == Some(&[O::IncrementLoopIteration as u8, O::IteratorNext as u8][..])
+                {
+                    self.iterator_count as u64 + 1
+                } else {
+                    0
+                };
+                self.helper(helper(op)?, packed | (site << 8), None);
+            }
+            O::IteratorNext | O::IteratorDone | O::IteratorValue
+                if op == O::IteratorNext || valid(a) =>
+            {
+                let guards = self.exits.len();
+                self.iterator(op, a);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::StoreLiteral if valid(a) => {
+                let idx = usize::from(b);
+                let value = match code.constants.get(idx)? {
+                    crate::vm::Constant::String(s) => crate::JsValue::from(s.clone()),
+                    crate::vm::Constant::BigInt(n) => crate::JsValue::from(n.clone()),
+                    _ => return None,
+                };
+                // The mapping owns exactly one counted root per constant.
+                // Never issue a naked store of an owning NaN-boxed value.
+                if self.literals.is_empty() {
+                    self.literals =
+                        vec![crate::JsValue::undefined(); code.constants.len().min(254)].into();
+                }
+                self.literals[idx] = value;
+                self.bytes(&[0x48, 0xbe]);
+                self.wide(self.literals.as_ptr().wrapping_add(idx).addr() as u64);
+                self.reg_addr(a, true);
+                self.copy();
+                self.bytes(DEC);
+            }
+            O::BitwiseLiteral if valid(a) && valid(b) => {
+                let guards = self.exits.len();
+                self.bitwise(a, b, O::decode(c), (packed >> 24) as u32)?;
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::GetArgument if valid(b) => {
+                let guards = self.exits.len();
+                self.argument(a, b);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::This if valid(a) && !code.this_mode.is_lexical() => {
+                let guards = self.exits.len();
+                self.load_this(a);
+                self.slow(guards, helper(op)?, packed);
+            }
             O::ValueNotNullOrUndefined if valid(a) => {
                 self.tag(a);
                 self.bytes(&[0x81, 0xfa, 0xfb, 0x7f, 0, 0]);
@@ -622,6 +681,11 @@ impl Asm {
                 let guards = self.exits.len();
                 let define = op == O::DefineOwnPropertyByName;
                 let (value, receiver) = if define { (b, a) } else { (a, b) };
+                let string = if op == O::GetLengthProperty {
+                    Some(self.string_length(a, b))
+                } else {
+                    None
+                };
                 self.named(
                     site,
                     value,
@@ -630,6 +694,9 @@ impl Asm {
                     op == O::GetLengthProperty,
                     define,
                 );
+                if let Some(done) = string {
+                    self.bind(done);
+                }
                 // Accessors need Context and can reenter. Go directly to
                 // the getter dispatch instead of walking the path here.
                 if op != O::GetPropertyByName || !site.has_getter.get() {
@@ -651,6 +718,32 @@ impl Asm {
                 }
                 self.slow(guards, helper(op)?, packed);
             }
+            O::DefVar | O::DefInitVar | O::PutLexicalValue
+                if (op == O::DefVar || valid(a))
+                    && let Some(binding) =
+                        code.bindings
+                            .get(usize::from(if op == O::DefVar { a } else { b }))
+                    && let boa_ast::scope::BindingLocatorScope::Stack(index) = binding.scope()
+                    && binding.binding_index() < 32 =>
+            {
+                let guards = self.exits.len();
+                self.initialize(
+                    index,
+                    binding.binding_index(),
+                    (op != O::DefVar).then_some(a),
+                );
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::GetNameGlobal if valid(a) && code.bindings.get(usize::from(b))?.is_global() => {
+                if self.globals.is_empty() {
+                    self.globals = (0..code.ic.len().min(254))
+                        .map(|_| std::cell::Cell::new(0))
+                        .collect();
+                }
+                let guards = self.exits.len();
+                self.global_read(a, self.globals.get(c as usize)?.as_ptr().addr());
+                self.slow(guards, helper(op)?, packed);
+            }
             O::GetLocator
                 if let Some(&[set, r]) =
                     code.bytecode.bytes.get(self.pc + 2..)?.first_chunk::<2>()
@@ -667,6 +760,23 @@ impl Asm {
                 self.binding(index, locator.binding_index(), r, true);
                 self.bytes(DEC);
                 self.branch(0, self.pc + 4);
+            }
+            O::GetLocator | O::GetNameAndLocator | O::SetNameByLocator
+                if (op == O::GetLocator || valid(a))
+                    && let Some(id) = match op {
+                        O::GetLocator => Some(a),
+                        O::GetNameAndLocator => Some(b),
+                        _ => self.locator,
+                    }
+                    && let Some(binding) = code.bindings.get(usize::from(id))
+                    && let boa_ast::scope::BindingLocatorScope::Stack(index) = binding.scope() =>
+            {
+                // The compile-time guess is always checked against the
+                // actual pending locator, including on jumps into this site.
+                let guards = self.exits.len();
+                self.locator = (op != O::SetNameByLocator).then_some(id);
+                self.located(op, id, index, binding.binding_index(), a);
+                self.slow(guards, helper(op)?, packed);
             }
             O::PushBinding if b == 1 && self.scalar_call(code, a) => {}
             O::PushBinding
@@ -757,11 +867,7 @@ impl Asm {
                         if op == O::Case { EQ } else { NE }
                     }
                     O::JumpIfLooseEqual | O::JumpIfLooseDifferent => {
-                        self.int(a);
-                        self.int(b);
-                        self.lhs(a);
-                        self.rhs(b);
-                        self.bytes(&[0x39, 0xc8]);
+                        self.compare_values(a, b, true);
                         if op == O::JumpIfLooseEqual { EQ } else { NE }
                     }
                     O::JumpIfType => self.type_test(a, b),
@@ -926,6 +1032,10 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         .map(|_| std::cell::RefCell::default())
         .collect();
     let mut asm = Asm {
+        enumerations: InstructionIterator::new(&code.bytecode)
+            .filter(|(_, op, _)| *op == O::IteratorNext)
+            .map(|_| std::cell::RefCell::default())
+            .collect(),
         keys,
         sites: (0..count)
             .map(|_| super::direct::CallSite::default())
@@ -939,7 +1049,6 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         0xcb, 0x4d, 0x89, 0xc7, 0x49, 0x89, 0xfc, 0x49, 0x89, 0xf5, 0x41, 0x89, 0xd6, 0x3e, 0xff,
         0xe1,
     ]);
-    asm.emit_copy();
     let mut labels = vec![0; bytes.len() + 1];
     let mut entries = vec![0; bytes.len() + 1];
     let mut instructions = InstructionIterator::new(&code.bytecode);
@@ -1011,7 +1120,10 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         code: Mapping::publish(&asm.buf)?,
         calls: asm.sites,
         keys: asm.keys,
+        enumerations: asm.enumerations,
+        globals: asm.globals,
         _types: asm.types,
+        _literals: asm.literals,
         entries: entries.into_boxed_slice(),
     })
 }

@@ -14,9 +14,9 @@ use boa_gc::GcBox;
 use std::mem::offset_of;
 
 type State = Run<'static>;
-const DEPTH: usize = offset_of!(State, stack);
+pub(super) const DEPTH: usize = offset_of!(State, stack);
 // The locked arrayvec uses repr(C), u32 length followed by aligned slots.
-const FIRST: usize = DEPTH + 8;
+pub(super) const FIRST: usize = DEPTH + 8;
 const NESTING: u8 = offset_of!(State, nesting) as u8;
 const FUN: usize = inline::OBJ + offset_of!(Object<Function>, data);
 const _: () = {
@@ -33,7 +33,19 @@ unsafe extern "C" fn drop_suffix(first: *mut JsValue, len: usize) {
     unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(first, len)) };
 }
 
+// Locked boa_string uses a repr(C) vtable of five function pointers,
+// length, then a u8 kind. Sequential strings have a Cell<usize> after
+// this prefix. Slices differ, and static strings have no counter at all.
+pub(super) const STRING_LEN: usize = 5 * size_of::<usize>();
+const STRING_KIND: usize = STRING_LEN + size_of::<usize>();
+const STRING_COUNT: usize = STRING_KIND + size_of::<usize>();
+
+pub(super) fn copy_address() -> usize {
+    (&raw const boa_copy_value).addr()
+}
+
 unsafe extern "C" {
+    static boa_copy_value: u8;
     static boa_enter_cached: u8;
     static boa_return_cached: u8;
 }
@@ -43,6 +55,83 @@ unsafe extern "C" {
 // precede the first mutation. No GC or callback in this leaf.
 std::arch::global_asm!(r#"
 .pushsection .text
+.p2align 4
+// SysV rdi=destination, rsi=source. Validate both owners before
+// changing either counter. Typed fallback sees the original arguments.
+.hidden boa_copy_value
+.globl boa_copy_value
+.type boa_copy_value,@function
+boa_copy_value:
+    endbr64
+    mov rax,[rsi]
+    mov rcx,[rdi]
+    cmp rax,rcx
+    je 19f
+    movzx edx,word ptr [rdi+6]
+    sub edx,0x7ffc
+    je 10f
+    cmp edx,3
+    ja 11f
+    cmp edx,1
+    jne 18f
+    shl rcx,16
+    shr rcx,16
+    cmp byte ptr [rcx+{kind}],2
+    je 18f
+    ja 12f
+    cmp qword ptr [rcx+{refs}],1
+    jbe 18f
+    jmp 11f
+12:
+    mov edx,4
+    jmp 11f
+10:
+    shl rcx,16
+    shr rcx,16
+11:
+    movzx r8d,word ptr [rsi+6]
+    sub r8d,0x7ffc
+    je 13f
+    cmp r8d,3
+    ja 15f
+    cmp r8d,1
+    jne 18f
+    mov r8,rax
+    shl r8,16
+    shr r8,16
+    cmp byte ptr [r8+{kind}],2
+    je 18f
+    ja 15f
+    cmp qword ptr [r8+{refs}],-1
+    je 18f
+    inc qword ptr [r8+{refs}]
+    jmp 15f
+13:
+    mov r8,rax
+    shl r8,16
+    shr r8,16
+    mov r9d,[r8]
+    inc r9d
+    test r9d,0x7fffffff
+    jz 18f
+    mov [r8],r9d
+15:
+    test edx,edx
+    jz 16f
+    cmp edx,1
+    jne 17f
+    dec qword ptr [rcx+{refs}]
+    jmp 17f
+16:
+    dec dword ptr [rcx]
+17:
+    mov [rdi],rax
+19:
+    ret
+18:
+    jmp {assign}
+.size boa_copy_value,.-boa_copy_value
+
 .p2align 4
 .hidden boa_enter_cached
 .globl boa_enter_cached
@@ -224,7 +313,18 @@ boa_return_cached:
     sub eax,0x7ffc
     je 32f
     cmp eax,3
+    ja 34f
+    cmp eax,1
+    jne 33f
+    mov rcx,[rdi]
+    shl rcx,16
+    shr rcx,16
+    cmp byte ptr [rcx+{kind}],2
+    je 33f
+    ja 34f
+    cmp qword ptr [rcx+{refs}],1
     jbe 33f
+    dec qword ptr [rcx+{refs}]
     jmp 34f
 32:
     mov rcx,[rdi]
@@ -265,6 +365,7 @@ boa_return_cached:
 .size boa_return_cached,.-boa_return_cached
 .popsection
 "#,
+    kind=const STRING_KIND, refs=const STRING_COUNT, assign=sym super::helpers::assign,
     depth=const DEPTH, first=const FIRST,
     base=const offset_of!(State,base),len=const offset_of!(State,len),cap=const offset_of!(State,cap),
     limit=const offset_of!(State,limit),limit_depth=const offset_of!(State,depth_limit),
@@ -395,19 +496,36 @@ impl Asm {
         } else {
             self.bytes(&[0x48, 0x8d, 0x7e, 0xf8]); // rdi = top slot
         }
-        self.bytes(&[0x0f, 0xb7, 0x57, 6, 0x81, 0xea, 0xfc, 0x7f, 0, 0]);
-        let object = self.rel(EQ);
-        self.bytes(&[0x83, 0xfa, 3]);
-        self.exit(0x86);
-        let plain = self.rel(0);
-        self.bind(object);
-        self.bytes(&[0x48, 0x8b, 0x0f]);
-        self.release_object();
-        self.bind(plain);
+        self.release_dst();
         if dst.is_some() {
             self.bytes(&[0x48, 0x8b, 0x46, 0xf8, 0x48, 0x89, 0x07]);
         }
         self.bytes(&[0x49, 0xff, 0x4c, 0x24, LEN]);
         self.bytes(super::DEC);
+    }
+
+    // rdi = old destination. Preserve rax and rsi for the following
+    // move. Once a count changes there are no more guards.
+    pub(super) fn release_dst(&mut self) {
+        self.bytes(&[0x0f, 0xb7, 0x57, 6, 0x81, 0xea, 0xfc, 0x7f, 0, 0]);
+        let object = self.rel(EQ);
+        self.bytes(&[0x83, 0xfa, 3]);
+        let plain = self.rel(0x87);
+        self.bytes(&[0x83, 0xfa, 1]);
+        self.exit(NE);
+        self.bytes(&[0x48, 0x8b, 0x0f, 0x48, 0xc1, 0xe1, 16, 0x48, 0xc1, 0xe9, 16]);
+        self.bytes(&[0x80, 0x79, STRING_KIND as u8, 2]);
+        let immortal = self.rel(0x87);
+        self.exit(EQ);
+        self.bytes(&[0x48, 0x83, 0x79, STRING_COUNT as u8, 1]);
+        self.exit(0x86);
+        self.bytes(&[0x48, 0xff, 0x49, STRING_COUNT as u8]);
+        let done = self.rel(0);
+        self.bind(object);
+        self.bytes(&[0x48, 0x8b, 0x0f]);
+        self.release_object();
+        self.bind(plain);
+        self.bind(immortal);
+        self.bind(done);
     }
 }

@@ -112,7 +112,7 @@ pub struct Context {
     /// A host-owned interruption request for the current evaluation.
     pub(crate) host_interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 
-    pub(crate) vm: Vm,
+    pub(crate) vm: crate::vm::VmAccess,
 
     pub(crate) kept_alive: Vec<JsObject>,
     pub(crate) kept_symbols: Vec<crate::symbol::JsSymbol>,
@@ -691,7 +691,7 @@ impl Context {
     #[inline]
     #[must_use]
     pub const fn runtime_limits(&self) -> RuntimeLimits {
-        self.vm.runtime_limits
+        self.vm.limits()
     }
 
     /// Set the [`RuntimeLimits`].
@@ -1337,7 +1337,7 @@ impl ContextBuilder {
 
         let mut context = Context {
             interner: self.interner.unwrap_or_default(),
-            vm,
+            vm: vm.into(),
             strict: false,
             #[cfg(feature = "temporal")]
             timezone_provider: if let Some(provider) = self.timezone_provider {

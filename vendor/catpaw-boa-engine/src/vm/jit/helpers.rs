@@ -146,9 +146,9 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
         | O::IteratorValue
         | O::IteratorReturn => {
             use crate::builtins::iterable::IteratorRecord;
-            let iterators = match run.stack.last_mut() {
-                Some(a) => &mut a.iterators,
-                None => &mut frame.iterators,
+            let (iterators, current) = match run.stack.last_mut() {
+                Some(a) => (&mut a.iterators, &a.code),
+                None => (&mut frame.iterators, &frame.code_block),
             };
             match op {
                 O::CreateForInIterator => {
@@ -156,7 +156,13 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                     if iterators.capacity() == 0 {
                         *iterators = std::mem::take(&mut run.spare);
                     }
-                    iterators.push(IteratorRecord::for_in(object))
+                    let mut record = IteratorRecord::for_in(object);
+                    if let Some(site) = (operands >> 8).checked_sub(1)
+                        && let Some(cache) = compiled(current)?.enumerations.get(site as usize)
+                    {
+                        cache.borrow_mut().prepare(&mut record);
+                    }
+                    iterators.push(record)
                 }
                 O::IteratorNext => iterators.last_mut()?.step_local(&frame.realm)?,
                 O::IteratorDone => stack[x] = iterators.last()?.done().into(),
@@ -437,6 +443,11 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                 || object.pending_intrinsic
             {
                 return None;
+            }
+            // Unique globals mutate in place. Their layout stamp is
+            // cleared on every structural change, including deletion.
+            if let Some(cache) = compiled(code)?.globals.get(c) {
+                cache.set(u64::from(object.shape().layout_id()) | (u64::from(slot.index) << 32));
             }
             stack[x] = object
                 .properties()

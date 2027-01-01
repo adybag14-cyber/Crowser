@@ -63,13 +63,12 @@ impl Drop for Page {
 pub(crate) struct Buffer {
     header: NonNull<Header>,
     page: Rc<Page>,
-    bit: u64,
 }
 
 impl Buffer {
     #[inline]
     pub(super) fn new(len: usize) -> Self {
-        let cap = len.next_power_of_two();
+        let cap = len.max(8).next_power_of_two();
         let class = cap.trailing_zeros() as usize - 3;
         FREE.with_borrow_mut(|pools| {
             let list = &mut pools[class];
@@ -90,8 +89,17 @@ impl Buffer {
             } else {
                 page.clone()
             };
-            Self { header, page, bit }
+            Self { header, page }
         })
+    }
+
+    pub(crate) fn bindings(len: usize) -> Self {
+        debug_assert!((3..=32).contains(&len));
+        let mut slots = Self::new(len);
+        for _ in 0..len {
+            slots.push(JsValue::undefined());
+        }
+        slots
     }
 
     #[inline]
@@ -152,8 +160,13 @@ impl Drop for Buffer {
         // borrowing FREE because a value can retire another record.
         unsafe { ptr::drop_in_place(&mut **self) };
         let used = self.page.used.get();
-        self.page.used.set(used ^ self.bit);
-        if used != u64::MAX && used != self.bit {
+        // Recover the slot from the page so the handle fits beside a
+        // 32-bit initialization mask in a 24-byte binding record.
+        let offset = self.header.as_ptr().addr() - self.page.base.as_ptr().addr();
+        let bit = 1u64 << (offset / self.page.stride);
+        debug_assert_ne!(used & bit, 0);
+        self.page.used.set(used ^ bit);
+        if used != u64::MAX && used != bit {
             return;
         }
         let _ = FREE.try_with(|pools| {
@@ -191,4 +204,16 @@ impl std::fmt::Debug for Buffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         (**self).fmt(f)
     }
+}
+
+impl boa_gc::Finalize for Buffer {}
+
+// SAFETY: the page metadata is not traced. Every initialized slot is
+// exclusively owned by this buffer, including during environment growth.
+unsafe impl boa_gc::Trace for Buffer {
+    boa_gc::custom_trace!(this, mark, {
+        for value in this.iter() {
+            mark(value);
+        }
+    });
 }

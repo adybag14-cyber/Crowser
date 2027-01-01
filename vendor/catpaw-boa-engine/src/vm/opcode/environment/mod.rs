@@ -70,8 +70,9 @@ impl This {
             .get_this_binding()?
             .unwrap_or(context.realm().global_this().clone().into());
         context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
-        context.vm.stack.set_this(
-            context.vm.frames.last().js_expect("frame must exist")?,
+        let vm: &mut crate::vm::Vm = &mut context.vm;
+        vm.stack.set_this(
+            vm.frames.last().js_expect("frame must exist")?,
             this.clone(),
         );
         context.vm.set_register(dst.into(), this);

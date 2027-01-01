@@ -2,7 +2,7 @@
 //! variables. An uninitialized binding must differ from a variable that
 //! has been initialized with JavaScript undefined. The mask records that
 //! distinction without adding an Option discriminant to every small slot.
-use crate::JsValue;
+use crate::{JsValue, object::BindingBuffer};
 use boa_gc::{Finalize, Trace};
 
 #[derive(Debug, Trace, Finalize)]
@@ -16,7 +16,7 @@ pub(super) enum Bindings {
     },
     Packed {
         init: u32,
-        slots: thin_vec::ThinVec<JsValue>,
+        slots: BindingBuffer,
     },
     // Wide frames use one allocation, with at most seven unused slots.
     Wide {
@@ -49,7 +49,7 @@ impl Bindings {
             },
             3..=32 => Self::Packed {
                 init: 0,
-                slots: thin_vec::thin_vec![JsValue::undefined(); len],
+                slots: BindingBuffer::bindings(len),
             },
             _ => Self::Wide {
                 len: u32::try_from(len).expect("compiler binding index"),

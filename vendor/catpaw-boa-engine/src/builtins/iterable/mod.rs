@@ -385,26 +385,28 @@ pub struct IteratorRecord {
     /// `[[Iterator]]`
     ///
     /// An object that conforms to the `Iterator` or `AsyncIterator` interface.
-    iterator: JsObject,
+    pub(crate) iterator: JsObject,
 
     /// `[[NextMethod]]`
     ///
     /// The `next` method of the `[[Iterator]]` object.
-    next_method: JsValue,
+    pub(crate) next_method: JsValue,
 
     /// `[[Done]]`
     ///
     /// Whether the iterator has been closed.
-    done: bool,
+    pub(crate) done: bool,
 
     /// The result of the last call to `next`.
     last_result: Option<IteratorResult>,
     // Private enumeration state stays with the VM record, including when
     // a generator suspends. It has no JS next or return property.
-    enumeration: Option<super::object::for_in_iterator::ForInIterator>,
+    pub(crate) enumeration: super::object::for_in_iterator::ForInIterator,
+    private: bool,
     /// An unobserved result of the current realm's builtin array next.
     /// Exposing a result (e.g. through yield*) materializes it exactly once.
-    direct_value: Option<JsValue>,
+    pub(crate) direct_value: JsValue,
+    pub(crate) direct: bool,
 }
 
 impl IteratorRecord {
@@ -416,15 +418,17 @@ impl IteratorRecord {
             iterator,
             next_method,
             done: false,
-            direct_value: None,
+            direct_value: JsValue::undefined(),
+            direct: false,
             last_result: None,
-            enumeration: None,
+            enumeration: Default::default(),
+            private: false,
         }
     }
 
     pub(crate) fn for_in(iterator: JsObject) -> Self {
         let mut record = Self::new(iterator, JsValue::undefined());
-        record.enumeration = Some(Default::default());
+        record.private = true;
         record
     }
 
@@ -442,24 +446,25 @@ impl IteratorRecord {
         }
         let value = super::array::ArrayIterator::advance_dense(&self.iterator)?;
         self.done = value.is_none();
-        self.direct_value = Some(value.unwrap_or_default());
+        self.direct_value = value.unwrap_or_default();
+        self.direct = true;
         Some(())
     }
 
     #[cfg(not(any(feature = "trace", feature = "fuzz")))]
     pub(crate) fn step_for_in(&mut self) -> Option<()> {
-        let value = self
-            .enumeration
-            .as_mut()?
-            .advance_ordinary(&self.iterator)
-            .ok()?;
+        if !self.private {
+            return None;
+        }
+        let value = self.enumeration.advance_ordinary(&self.iterator).ok()?;
         self.done = value.is_none();
-        self.direct_value = Some(value.unwrap_or_default());
+        self.direct_value = value.unwrap_or_default();
+        self.direct = true;
         Some(())
     }
 
     pub(crate) fn is_for_in(&self) -> bool {
-        self.enumeration.is_some()
+        self.private
     }
 
     /// Get the `[[Iterator]]` field of the `IteratorRecord`.
@@ -474,7 +479,8 @@ impl IteratorRecord {
 
     /// Gets the last result object of the iterator record.
     pub(crate) fn last_result(&mut self, context: &mut Context) -> &IteratorResult {
-        if let Some(value) = self.direct_value.take() {
+        if std::mem::take(&mut self.direct) {
+            let value = std::mem::take(&mut self.direct_value);
             self.last_result = Some(IteratorResult {
                 object: create_iter_result_object(value, self.done, context)
                     .into_object()
@@ -502,12 +508,12 @@ impl IteratorRecord {
     /// The current value if no result object or accessor has to be observed.
     #[inline]
     pub(crate) fn direct_value(&self) -> Option<&JsValue> {
-        self.direct_value.as_ref()
+        self.direct.then_some(&self.direct_value)
     }
 
     /// Gets the current value of the `IteratorRecord`.
     pub(crate) fn value(&mut self, context: &mut Context) -> JsResult<JsValue> {
-        if let Some(value) = &self.direct_value {
+        if let Some(value) = self.direct_value() {
             return Ok(value.clone());
         }
         self.set_done_on_err(|iter| match &iter.last_result {
@@ -537,7 +543,8 @@ impl IteratorRecord {
             // 3. If done is true, return false.
             iter.done = result.complete(context)?;
 
-            iter.direct_value = None;
+            iter.direct_value = JsValue::undefined();
+            iter.direct = false;
             iter.last_result = Some(result);
 
             Ok(())
@@ -596,14 +603,16 @@ impl IteratorRecord {
     /// [spec]: https://tc39.es/ecma262/#sec-iteratorstep
     pub(crate) fn step(&mut self, context: &mut Context) -> JsResult<bool> {
         self.set_done_on_err(|iter| {
-            if let Some(state) = &mut iter.enumeration {
+            if iter.private {
+                let state = &mut iter.enumeration;
                 context.check_runtime_limits()?;
                 let value = match state.advance_ordinary(&iter.iterator) {
                     Ok(value) => value,
                     Err(()) => state.advance(&mut iter.iterator, context)?,
                 };
                 iter.done = value.is_none();
-                iter.direct_value = Some(value.unwrap_or_default());
+                iter.direct_value = value.unwrap_or_default();
+                iter.direct = true;
                 return Ok(iter.done);
             }
             // Preserve the captured next method, including replacements,
@@ -615,7 +624,8 @@ impl IteratorRecord {
                 context.check_runtime_limits()?;
                 let value = super::array::ArrayIterator::advance(&iter.iterator, context)?;
                 iter.done = value.is_none();
-                iter.direct_value = Some(value.unwrap_or_default());
+                iter.direct_value = value.unwrap_or_default();
+                iter.direct = true;
                 return Ok(iter.done);
             }
             // 1. Let result be ? IteratorNext(iteratorRecord).
@@ -631,7 +641,8 @@ impl IteratorRecord {
             //     b. Return done.
             iter.done = result.complete(context)?;
 
-            iter.direct_value = None;
+            iter.direct_value = JsValue::undefined();
+            iter.direct = false;
             iter.last_result = Some(result);
 
             // 6. Return result.

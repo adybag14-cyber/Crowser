@@ -13,10 +13,8 @@ pub(crate) struct LogicalNot;
 impl LogicalNot {
     #[inline(always)]
     pub(crate) fn operation(value: RegisterOperand, context: &mut Context) {
-        context.vm.set_register(
-            value.into(),
-            (!context.vm.get_register(value.into()).to_boolean()).into(),
-        );
+        let result = (!context.vm.get_register(value.into()).to_boolean()).into();
+        context.vm.set_register(value.into(), result);
     }
 }
 

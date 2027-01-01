@@ -274,7 +274,9 @@ impl PropertyDescriptor {
                 get.take().unwrap_or_default(),
                 Some(set.take().unwrap_or_default()),
             ),
-            DescriptorKind::Generic | DescriptorKind::Accessor { .. } => (JsValue::undefined(), None),
+            DescriptorKind::Generic | DescriptorKind::Accessor { .. } => {
+                (JsValue::undefined(), None)
+            }
         }
     }
 
@@ -841,6 +843,7 @@ impl PartialEq<[u16]> for PropertyKey {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[repr(u8)]
 pub(crate) enum PropertyNameKind {
     Key,
     Value,

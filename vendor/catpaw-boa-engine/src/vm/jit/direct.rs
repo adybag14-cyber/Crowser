@@ -28,6 +28,14 @@ pub(super) struct Run<'a> {
     pub realm: Env,
     pub global: usize,
     pub nesting: u32,
+    pub root_fp: u32,
+    pub root_locator: u32,
+    pub root_argc: u32,
+    pub root_this: bool,
+    pub mapped_layout: u32,
+    pub global_object: usize,
+    pub root_iterators: *mut Iterators,
+    pub array_next: usize,
     pub empty: Iterators,
     pub spare: Iterators,
     pub vm: &'a mut Vm,
@@ -157,6 +165,13 @@ impl Run<'_> {
         // SAFETY: native push/return initialize or release complete values
         // before updating len, with no callouts during a partial operation.
         unsafe { values.set_len(self.len) };
+        if self.root_locator != 0 {
+            let frame = self.vm.frame_mut();
+            let idx = std::mem::take(&mut self.root_locator) as usize - 1;
+            frame
+                .binding_stack
+                .push(frame.code_block.bindings[idx].clone());
+        }
     }
 
     #[inline]
@@ -170,8 +185,33 @@ impl Run<'_> {
     #[inline]
     pub(super) fn refresh(&mut self) {
         self.refresh_values();
-        let frame = self.vm.frames.last().expect("running frame");
+        let frame = self.vm.frames.last_mut().expect("running frame");
         self.realm = &**frame.realm.environment();
+        self.root_fp = frame.fp;
+        self.root_this = frame.has_this_value_cached();
+        self.root_argc = if frame.construct() {
+            u32::MAX
+        } else {
+            frame.argument_count
+        };
+        self.root_iterators = &mut frame.iterators;
+        let intrinsics = frame.realm.intrinsics();
+        self.mapped_layout = intrinsics
+            .templates()
+            .mapped_arguments()
+            .shape()
+            .layout_id();
+        let next = intrinsics.objects().array_iterator_next();
+        self.array_next = (ptr::from_ref(&**next.inner()).addr()
+            - boa_gc::GcBox::<crate::object::ErasedVTableObject>::VALUE_OFFSET)
+            | 0x7ffc_0000_0000_0000;
+        let global = frame.realm.global_object();
+        self.global_object = if global.ordinary_name_lookup() {
+            ptr::from_ref(&**global.inner()).addr()
+                - boa_gc::GcBox::<crate::object::ErasedVTableObject>::VALUE_OFFSET
+        } else {
+            0
+        };
         self.global = ptr::from_ref(&**frame.realm.global_this().inner()).addr()
             - boa_gc::GcBox::<crate::object::ErasedVTableObject>::VALUE_OFFSET;
         self.acc = &mut self.vm.return_value;
@@ -294,50 +334,54 @@ impl Run<'_> {
 
     #[cold]
     pub(super) fn materialize(&mut self) {
-        if let Some(mut s) = STATS.get() {
-            s.materialized += self.stack.len() as u64;
-            STATS.set(Some(s));
-        }
-        // Restore any installed scopes and pending locator. Preserve the
-        // accumulator across push_frame, and restore active enumerations.
-        // Parameter reuse never consumes the rooted function slot.
-        let value = self.vm.take_return_value();
-        for a in self.stack.drain(..) {
-            let mut frame = self.vm.stack.stack[a.fp as usize + 1]
-                .with_object(|obj| {
-                    let fun = obj
-                        .downcast_ref::<OrdinaryFunction>()
-                        .expect("rooted callee");
-                    let mut flags = CallFrameFlags::REGISTERS_ALREADY_PUSHED;
-                    if a.code.this_mode != ThisMode::Lexical {
-                        flags |= CallFrameFlags::THIS_VALUE_CACHED;
-                    }
-                    CallFrame::new(
-                        a.code,
-                        fun.script_or_module.clone(),
-                        fun.environments.clone(),
-                        fun.realm.clone(),
-                    )
-                    .with_flags(flags)
-                    .with_env_fp(fun.environments.len() as u32)
-                    .with_argument_count(a.rp - a.fp - CallFrame::FUNCTION_PROLOGUE)
-                })
-                .expect("function slot");
-            if let Some(scope) = a.scope {
-                frame.environments = *scope;
-            }
-            if a.locator != 0 {
-                frame
-                    .binding_stack
-                    .push(frame.code_block.bindings[(a.locator - 1) as usize].clone());
-            }
-            frame.iterators = a.iterators;
-            frame.fp = a.fp;
-            frame.rp = a.rp;
-            self.vm.frame_mut().pc = a.caller_pc;
-            frame.loop_iteration_count = a.loops;
-            self.vm.push_frame(frame);
-        }
-        self.vm.return_value = value;
+        materialize(self.vm, &mut self.stack);
     }
+}
+
+pub(super) fn materialize(vm: &mut Vm, stack: &mut ArrayVec<Activation, 16>) {
+    if let Some(mut s) = STATS.get() {
+        s.materialized += stack.len() as u64;
+        STATS.set(Some(s));
+    }
+    // Restore any installed scopes and pending locator. Preserve the
+    // accumulator across push_frame, and restore active enumerations.
+    // Parameter reuse never consumes the rooted function slot.
+    let value = vm.take_return_value();
+    for a in stack.drain(..) {
+        let mut frame = vm.stack.stack[a.fp as usize + 1]
+            .with_object(|obj| {
+                let fun = obj
+                    .downcast_ref::<OrdinaryFunction>()
+                    .expect("rooted callee");
+                let mut flags = CallFrameFlags::REGISTERS_ALREADY_PUSHED;
+                if a.code.this_mode != ThisMode::Lexical {
+                    flags |= CallFrameFlags::THIS_VALUE_CACHED;
+                }
+                CallFrame::new(
+                    a.code,
+                    fun.script_or_module.clone(),
+                    fun.environments.clone(),
+                    fun.realm.clone(),
+                )
+                .with_flags(flags)
+                .with_env_fp(fun.environments.len() as u32)
+                .with_argument_count(a.rp - a.fp - CallFrame::FUNCTION_PROLOGUE)
+            })
+            .expect("function slot");
+        if let Some(scope) = a.scope {
+            frame.environments = *scope;
+        }
+        if a.locator != 0 {
+            frame
+                .binding_stack
+                .push(frame.code_block.bindings[(a.locator - 1) as usize].clone());
+        }
+        frame.iterators = a.iterators;
+        frame.fp = a.fp;
+        frame.rp = a.rp;
+        vm.frame_mut().pc = a.caller_pc;
+        frame.loop_iteration_count = a.loops;
+        vm.push_frame(frame);
+    }
+    vm.return_value = value;
 }

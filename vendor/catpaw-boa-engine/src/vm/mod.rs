@@ -61,6 +61,33 @@ mod inline_cache;
     ))
 ))]
 pub(crate) mod jit;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_pointer_width = "64",
+    not(any(
+        feature = "jsvalue-enum",
+        feature = "trace",
+        feature = "fuzz",
+        feature = "native-backtrace",
+        miri
+    ))
+))]
+pub(crate) use jit::VmAccess;
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_pointer_width = "64",
+    not(any(
+        feature = "jsvalue-enum",
+        feature = "trace",
+        feature = "fuzz",
+        feature = "native-backtrace",
+        miri
+    ))
+)))]
+pub(crate) type VmAccess = Vm;
+
 mod leaf;
 #[cfg(not(any(feature = "trace", feature = "fuzz")))]
 mod local;
@@ -80,6 +107,19 @@ mod tests;
 /// Virtual Machine.
 #[derive(Debug)]
 pub struct Vm {
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(any(
+            feature = "jsvalue-enum",
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace",
+            miri
+        ))
+    ))]
+    deferred: Option<Box<jit::Deferred>>,
     journal: Option<Box<coverage::Journal>>,
     /// The call frame stack.
     ///
@@ -431,6 +471,11 @@ impl ActiveRunnable {
 }
 
 impl Vm {
+    #[allow(dead_code)]
+    pub(crate) const fn limits(&self) -> RuntimeLimits {
+        self.runtime_limits
+    }
+
     /// Creates a new virtual machine.
     pub(crate) fn new(realm: Realm) -> Self {
         let mut frames = Vec::with_capacity(16);
@@ -442,6 +487,19 @@ impl Vm {
         ));
         Self {
             frames,
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            ))]
+            deferred: None,
             journal: None,
             stack: Stack::new(1024),
             return_value: JsValue::undefined(),
@@ -930,8 +988,9 @@ impl Context {
 
     fn handle_return(&mut self) -> ControlFlow<CompletionRecord> {
         let exit_early = self.vm.frame().exit_early();
-        let frame = self.vm.frames.last().expect("frame must exist");
-        self.vm.stack.truncate_to_frame(frame);
+        let vm: &mut Vm = &mut self.vm;
+        let frame = vm.frames.last().expect("frame must exist");
+        vm.stack.truncate_to_frame(frame);
 
         let result = self.vm.take_return_value();
         if exit_early {
@@ -974,8 +1033,9 @@ impl Context {
         let mut env_fp = self.vm.frame().env_fp;
         if self.vm.frame().exit_early() {
             self.vm.frame_mut().environments.truncate(env_fp as usize);
-            let frame = self.vm.frames.last().expect("frame must exist");
-            self.vm.stack.truncate_to_frame(frame);
+            let vm: &mut Vm = &mut self.vm;
+            let frame = vm.frames.last().expect("frame must exist");
+            vm.stack.truncate_to_frame(frame);
             return ControlFlow::Break(CompletionRecord::Throw(
                 self.vm
                     .pending_exception
@@ -1001,8 +1061,9 @@ impl Context {
                 // registers above the caller must be gone before Rust can
                 // translate the throw to (for example) a rejected promise.
                 self.vm.frame_mut().environments.truncate(env_fp as usize);
-                let boundary = self.vm.frames.last().expect("frame must exist");
-                self.vm.stack.truncate_to_frame(boundary);
+                let vm: &mut Vm = &mut self.vm;
+                let boundary = vm.frames.last().expect("frame must exist");
+                vm.stack.truncate_to_frame(boundary);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
@@ -1072,6 +1133,26 @@ impl Context {
             let (pc, next, charged) = self.vm.local_steps(limit);
             if self.deadline.is_some() {
                 self.deadline_countdown -= charged;
+            }
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            ))]
+            if next.is_none() && self.vm.deferred.as_ref().is_some_and(|d| d.waiting()) {
+                if let Err(err) = jit::dispatch_host(self)
+                    && let ControlFlow::Break(value) = self.handle_error(err)
+                {
+                    return value;
+                }
+                continue;
             }
             let Some(op) = next else { break };
             if !self.consume_steps(1) {
