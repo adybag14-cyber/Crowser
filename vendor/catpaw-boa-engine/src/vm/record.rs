@@ -138,6 +138,42 @@ impl Plan {
         None
     }
 
+    fn values(&self, code: &CodeBlock, args: &[JsValue]) -> crate::object::ObjectStorage {
+        self.values
+            .iter()
+            .map(|&value| match value {
+                Source::Undefined => JsValue::undefined(),
+                Source::Null => JsValue::null(),
+                Source::Arg(n) => args.get(n).cloned().unwrap_or_default(),
+                Source::Bool(v) => v.into(),
+                Source::Number(v) => v.into(),
+                Source::Literal(i) => match &code.constants[i] {
+                    Constant::String(s) => s.clone().into(),
+                    Constant::BigInt(v) => v.clone().into(),
+                    _ => unreachable!("checked initializer constant"),
+                },
+                Source::This => unreachable!("recursive values are not specialized"),
+            })
+            .collect()
+    }
+
+    /// No prototype selection, class initialization or bytecode may be
+    /// skipped until the checked constructor has installed its plan.
+    pub(super) fn cached_instance(
+        &self,
+        code: &CodeBlock,
+        prototype: &JsObject,
+        args: &[JsValue],
+        fuel: u32,
+    ) -> Option<(JsValue, u32)> {
+        if fuel < self.steps {
+            return None;
+        }
+        let template = code.ic[self.names[0]].constructor_template(prototype)?;
+        let obj = template.create(crate::builtins::OrdinaryObject, self.values(code, args));
+        Some((obj.into(), fuel - self.steps))
+    }
+
     fn instantiate(&self, code: &CodeBlock, receiver: &JsObject, args: &[JsValue]) -> bool {
         if !receiver.is_ordinary() {
             return false;
@@ -154,23 +190,7 @@ impl Plan {
         };
         // Resolve each value for this invocation. No user code can run
         // between these assignments. A failed guard did not write anything.
-        let values = self
-            .values
-            .iter()
-            .map(|&value| match value {
-                Source::Undefined => JsValue::undefined(),
-                Source::Null => JsValue::null(),
-                Source::Arg(n) => args.get(n).cloned().unwrap_or_default(),
-                Source::Bool(v) => v.into(),
-                Source::Number(v) => v.into(),
-                Source::Literal(i) => match &code.constants[i] {
-                    Constant::String(s) => s.clone().into(),
-                    Constant::BigInt(v) => v.clone().into(),
-                    _ => unreachable!("checked initializer constant"),
-                },
-                Source::This => unreachable!("recursive values are not specialized"),
-            })
-            .collect();
+        let values = self.values(code, args);
         let properties = target.properties_mut();
         properties.shape = shape;
         properties.storage = values;

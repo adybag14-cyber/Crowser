@@ -213,10 +213,23 @@ impl BuiltInConstructorWithPrototype<'_> {
 
     /// Adds a new static method to the builtin object.
     pub(crate) fn static_method<B>(
+        self,
+        function: NativeFunctionPointer,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        self.tagged_static_method(function, binding, length, BuiltinFastTag::None)
+    }
+
+    pub(crate) fn tagged_static_method<B>(
         mut self,
         function: NativeFunctionPointer,
         binding: B,
         length: usize,
+        tag: BuiltinFastTag,
     ) -> Self
     where
         B: Into<FunctionBinding>,
@@ -225,7 +238,7 @@ impl BuiltInConstructorWithPrototype<'_> {
         let function = BuiltInBuilder::callable(self.realm, function)
             .name(binding.name)
             .length(length)
-            .build();
+            .build_tagged(tag);
 
         debug_assert!(
             !self

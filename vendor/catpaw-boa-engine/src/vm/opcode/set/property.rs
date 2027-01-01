@@ -39,7 +39,7 @@ fn direct_store(
             return true;
         }
         if borrowed.extensible
-            && let Some(shape) = ic.append_shape(shape)
+            && let Some(shape) = ic.append_shape::<false>(shape, object)
         {
             drop(borrowed);
             let mut data = object.borrow_mut();

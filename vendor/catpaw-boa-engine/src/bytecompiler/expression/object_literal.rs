@@ -121,11 +121,7 @@ impl ByteCompiler<'_> {
                     let value = self.register_allocator.alloc();
                     self.access_get(Access::Variable { name: *ident }, &value);
                     let index = self.get_or_insert_name(ident.sym());
-                    self.bytecode.emit_define_own_property_by_name(
-                        dst.variable(),
-                        value.variable(),
-                        index.into(),
-                    );
+                    self.emit_define_named(dst.variable(), value.variable(), index);
                     self.register_allocator.dealloc(value);
                 }
                 PropertyDefinition::Property(name, expr) => match name {
@@ -137,11 +133,7 @@ impl ByteCompiler<'_> {
                                 .emit_set_prototype(dst.variable(), value.variable());
                         } else {
                             let index = self.get_or_insert_name(name.sym());
-                            self.bytecode.emit_define_own_property_by_name(
-                                dst.variable(),
-                                value.variable(),
-                                index.into(),
-                            );
+                            self.emit_define_named(dst.variable(), value.variable(), index);
                         }
                         self.register_allocator.dealloc(value);
                     }
@@ -192,10 +184,10 @@ impl ByteCompiler<'_> {
                                     index.into(),
                                 ),
                                 MethodKind::Ordinary => {
-                                    self.bytecode.emit_define_own_property_by_name(
+                                    self.emit_define_named(
                                         dst.variable(),
                                         method.variable(),
-                                        index.into(),
+                                        index,
                                     );
                                 }
                             }

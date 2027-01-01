@@ -123,7 +123,7 @@ pub(super) fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) ->
                 return true;
             }
             if data.extensible
-                && let Some(shape) = cache.append_shape(data.shape())
+                && let Some(shape) = cache.append_shape::<false>(data.shape(), obj)
             {
                 let props = data.properties_mut();
                 props.shape = shape;
@@ -189,6 +189,15 @@ fn invoke_builtin(
 ) -> Option<JsValue> {
     use BuiltinFastTag as Tag;
     match (tag, args) {
+        (Tag::ArrayIsArray, [arg]) => {
+            // Revoked and nested proxies must use the full abstract operation.
+            return arg
+                .with_object(|obj| {
+                    (!obj.is::<crate::builtins::proxy::Proxy>()).then(|| obj.is_array().into())
+                })
+                .unwrap_or_else(|| Some(false.into()));
+        }
+        (Tag::ObjectIs, [x, y]) => return Some(JsValue::same_value(x, y).into()),
         (Tag::HasOwnProperty, [key]) => {
             let key = crate::property::PropertyKey::from(key.as_string()?);
             return this.with_object(|obj| {

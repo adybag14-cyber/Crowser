@@ -1080,6 +1080,16 @@ impl<'ctx> ByteCompiler<'ctx> {
         ic_index.into()
     }
 
+    fn emit_define_named(&mut self, object: RegisterOperand, value: RegisterOperand, name: u32) {
+        let Constant::String(key) = &self.constants[name as usize] else {
+            unreachable!("property name")
+        };
+        let site = self.ic.len() as u32;
+        self.ic.push(InlineCache::new(key.clone()));
+        self.bytecode
+            .emit_define_own_property_by_name(object, value, site.into());
+    }
+
     fn emit_set_named_operand(
         &mut self,
         value: RegisterOperand,

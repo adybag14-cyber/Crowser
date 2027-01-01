@@ -695,9 +695,39 @@ fn start_parameters(vm: &mut super::Vm, frame: &mut crate::vm::CallFrame, left: 
     use crate::vm::{CallFrame, CallFrameFlags};
     let supplied = frame.argument_count as usize;
     let code = &frame.code_block;
+    let Some((width, defaults)) = parameter_plan(code, supplied) else {
+        return;
+    };
+    if *left == 0 {
+        return;
+    }
+    *left -= 1;
+    let stack = &mut vm.stack.stack;
+    let start = stack.len() - supplied;
+    stack.resize_with(
+        start + code.register_count as usize,
+        crate::JsValue::undefined,
+    );
+    reuse_arguments(
+        stack,
+        start,
+        supplied,
+        code.parameter_length as usize,
+        defaults,
+    );
+    frame.flags.insert(CallFrameFlags::REGISTERS_ALREADY_PUSHED);
+    frame.fp = start as u32 - CallFrame::FUNCTION_PROLOGUE;
+    frame.rp = start as u32;
+    frame.argument_count = 0;
+    frame.pc = width;
+}
+
+// A direct call and a checked call must consume the same prefix and fuel.
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+pub(super) fn parameter_plan(code: &super::CodeBlock, supplied: usize) -> Option<(u32, u32)> {
     let count = code.parameter_length as usize;
     if supplied == 0 || supplied > count || count > 10 || code.register_count as usize <= count {
-        return;
+        return None;
     }
     let bytes = &code.bytecode.bytes;
     let (width, defaults) = match bytes.as_ref() {
@@ -711,29 +741,26 @@ fn start_parameters(vm: &mut super::Vm, frame: &mut crate::vm::CallFrame, left: 
         {
             (8, u32::from_le_bytes([*a, *b, *c, *d]))
         }
-        _ => return,
+        _ => return None,
     };
-    if *left == 0 {
-        return;
-    }
-    *left -= 1;
-    let stack = &mut vm.stack.stack;
-    let start = stack.len() - supplied;
-    stack.resize_with(
-        start + code.register_count as usize,
-        crate::JsValue::undefined,
-    );
+    Some((width, defaults))
+}
+
+#[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
+#[inline]
+pub(super) fn reuse_arguments(
+    stack: &mut [crate::JsValue],
+    start: usize,
+    supplied: usize,
+    count: usize,
+    defaults: u32,
+) {
     // Move, without cloning or releasing any handles. The final slot
     // is one of the fresh undefined registers appended above.
     stack[start..=start + supplied].rotate_right(1);
     if defaults != 0 {
         GetArgumentDefaults::apply(&mut stack[start + 1..=start + count], defaults);
     }
-    frame.flags.insert(CallFrameFlags::REGISTERS_ALREADY_PUSHED);
-    frame.fp = start as u32 - CallFrame::FUNCTION_PROLOGUE;
-    frame.rp = start as u32;
-    frame.argument_count = 0;
-    frame.pc = width;
 }
 
 /// Named invokes already advanced their PC and stacked the live receiver.
@@ -1736,7 +1763,7 @@ generate_opcodes! {
     ///   - name_index: `IndexOperand`
     /// - Registers:
     ///   - Input: object, value
-    DefineOwnPropertyByName { object: RegisterOperand, value: RegisterOperand, name_index: IndexOperand },
+    DefineOwnPropertyByName { object: RegisterOperand, value: RegisterOperand, ic_index: IndexOperand },
 
     /// Defines a static class method by name.
     ///

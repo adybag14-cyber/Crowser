@@ -371,3 +371,176 @@ fn scanning_dense_records_reuses_owning_temporaries() {
         "#,
     );
 }
+
+#[test]
+fn polymorphic_calls_keep_the_actual_closure_and_receiver() {
+    differential(
+        r#"
+        function make(v) {
+            return function(a,b,c,d,e,f,g,h) {
+                'use strict';
+                return [v,this===undefined,this && this.x,a,b,c,d,e,f,g,h];
+            }
+        }
+        let fs=[make(1),make(2),make(3),make(4)], o={x:35}, out=[];
+        function call(f,i) {return f(i,'str',null,true,2.5,false,{i},i+1)}
+        function method(o,i) {return o.fn(i)}
+        function globalThisTest(i){return this===globalThis && i>=0}
+        for(let i=0;i<400;i++){
+            if(i%57===0){fs[i%4]=make(i);collect()}
+            o.fn=fs[i%4];
+            const r=call(o.fn,i);
+            out.push(r[7],r[9].i,r[10],method(o,i).join(),globalThisTest(i));
+        }
+        return out.join('|');
+    "#,
+    );
+}
+
+#[test]
+fn direct_recursion_bails_out_with_live_arguments_and_finally_blocks() {
+    differential(
+        r#"
+        let out=[], hits=0;
+        function bottom(x){
+            if(x.i%13===0)collect();
+            if(x.i%17===0)throw x;
+            return x;
+        }
+        function visit(n,x,a=1) {
+            if(n===0)return bottom(x);
+            return visit(n-1,x,a+1);
+        }
+        function outer(x){
+            try{return visit(x.i===180?100:4,x,undefined,9)}
+            catch(e){return e===x?'same':e.name}
+            finally {hits++}
+        }
+        for(let i=0;i<320;i++){
+            const x={i},y=outer(x);
+            out.push(y===x?y.i:y);
+        }
+        return hits+':'+out.join();
+    "#,
+    );
+}
+
+#[test]
+fn define_and_set_have_distinct_prototype_and_spill_guards() {
+    differential(
+        r#"
+        let out=[], hits=0, k=Symbol('k');
+        function set(o,x){o.e=x;o.f=x;o.g=x;o.h=x;o.i=x;return o}
+        function literal(x){return {f:x,[k]:x,g:x,h:x,i:x,j:x,k:x,l:x}}
+        function C(x){this.e=x;this.f=x;this.g=x;this.h=x;this.i=x}
+        for(let i=0;i<250;i++){
+            if(i===80)Object.defineProperty(Object.prototype,'f',{
+                configurable:true,get(){return 71},set(v){hits++;this.saved=v}});
+            if(i===140)delete Object.prototype.f;
+            let x={i}, a={a:1,b:2,c:3,d:4};
+            if(i===185)Object.preventExtensions(a);
+            if(i===211)Object.freeze(a);
+            if(i===218)a=new Proxy(a,{set(t,k,v){out.push(k);return Reflect.set(t,k,v)}});
+            const b=literal(x),c=new C(x);set(a,x);
+            if(i%19===0)collect();
+            out.push(a.f===x,a.g===x,a.i===x,a.saved===x,b.f===x,b.l===x,b[k].i,c.f===x);
+        }
+        return hits+':'+out.join();
+    "#,
+    );
+}
+
+#[test]
+fn named_intrinsics_guard_replacement_and_revocation() {
+    differential(
+        r#"
+        const out=[], original=Array.isArray, same=Object.is, rev=Proxy.revocable([], {});
+        function check(a,b){return Array.isArray(a)+':'+Object.is(a,b)}
+        for(let i=0;i<280;i++){
+            if(i===75){Array.isArray=()=>123;Object.is=()=>234;}
+            if(i===112){Array.isArray=original;Object.is=same;}
+            if(i===180)rev.revoke();
+            try {out.push(check(rev.proxy,{}))} catch(e) {out.push(e.name)}
+            out.push(check([],[]),check(-0,+0),check(NaN,NaN));
+        }
+        return out.join();
+    "#,
+    );
+}
+
+#[test]
+fn repeated_catches_release_unwound_arguments_and_registers() {
+    differential(
+        r#"
+        function dive(n,x) {
+            if(n===0){if(x.i%50===0)collect();throw x}
+            return dive(n-1,x);
+        }
+        const log=[];
+        for(let i=0;i<700;i++){
+            const x={i};
+            try {log.push(i,dive(i%24,x))}
+            catch(e){if(e!==x)throw e;log.push(e.i)}
+        }
+        return log.join();
+    "#,
+    );
+}
+
+#[test]
+fn native_calls_and_heap_appends_are_reached() {
+    ENABLED.set(true);
+    STATS.set(Some(Stats::default()));
+    super::COUNTS.with(|c| c[7].set(0));
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(
+        r#"
+        (function(){
+            let bias=17;
+            function callee(x){x.e=bias;x.f=bias;x.g=bias;return x}
+            function relay(f,x){return f(x)}
+            for(let i=0;i<800;i++){
+                const v=relay(callee,{a:i,b:2,c:3,d:4});
+                if(v.a!==i||v.g!==bias)throw Error('bad value');
+            }
+        })()
+    "#,
+    ))
+    .unwrap();
+    let stats = STATS.get().unwrap();
+    assert!(stats.direct > stats.materialized && stats.call_hits > 100);
+    assert!(super::COUNTS.with(|c| c[7].get()) > 100);
+    STATS.set(None);
+}
+
+#[test]
+fn constructors_and_for_in_resume_after_side_effects() {
+    differential(
+        r#"
+        function Row(x){this.x=x;this.y=x;this.z=x;this.a=x;this.b=x}
+        function build(i){return new Row(i)}
+        function array(n){return new Array(n)}
+        function keys(o,i){
+            let s='';
+            for(const k in o){
+                if(i===133 && k==='x')delete o.y;
+                if(i%47===0)collect();
+                s+=k+o[k];
+                if(i%11===0)break;
+            }
+            return s;
+        }
+        const out=[];
+        for(let i=0;i<350;i++){
+            if(i===120)Row.prototype={inherited:8};
+            if(i===150)Object.defineProperty(Row.prototype,'y',{
+                set(v){this.other=v+2},get(){return this.other},configurable:true});
+            if(i===200)Row.prototype=null;
+            let row=build(i);
+            if(i===290)row=new Proxy(row,{ownKeys(t){return Reflect.ownKeys(t).reverse()}});
+            out.push(keys(row,i),row.x,row.y,array(i%17).length);
+        }
+        return out.join();
+    "#,
+    );
+}

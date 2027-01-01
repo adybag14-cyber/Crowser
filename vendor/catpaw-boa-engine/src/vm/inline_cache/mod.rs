@@ -172,6 +172,19 @@ impl DataSlot {
     }
 }
 
+/// Stable feedback storage owned and traced by the code block. Layout zero
+/// disables the native path. Publish only after a typed ordinary-object
+/// check, so LTO copies of the allocation vtable cannot cause false misses.
+#[derive(Clone, Debug, Default, Trace, Finalize)]
+#[repr(C)]
+pub(super) struct NativeAddition {
+    pub(super) layout: u32,
+    pub(super) slot: u32,
+    pub(super) vtable: usize,
+    pub(super) epoch: u64,
+    pub(super) target: Option<Box<Shape>>,
+}
+
 /// Nothing in a direct data slot needs tracing. A site with only those
 /// hits never has to allocate a weak shape record or a prototype path.
 #[derive(Clone, Debug, Trace, Finalize, Default)]
@@ -179,9 +192,8 @@ struct Extra {
     entries: ThinVec<CacheEntry>,
     path: Option<Box<PrototypePath>>,
     addition: Option<Box<Addition>>,
-    // Filled once, only when a compiled transition can use this IC.
-    // Never replace this box while the CodeBlock is alive.
-    pinned: Option<Box<Shape>>,
+    // A mapping embeds the address of this box, never its current target.
+    pinned: Option<Box<NativeAddition>>,
     record: Option<Box<Addition>>,
 }
 
@@ -259,6 +271,22 @@ impl InlineCache {
         for item in &self.data[2..] {
             item.set(DataSlot::default());
         }
+    }
+
+    /// A previously verified constructor wrote all of these data fields
+    /// into a fresh receiver. Recheck the live prototype and every parent
+    /// before allocating directly with the final layout.
+    pub(super) fn constructor_template(
+        &self,
+        prototype: &JsObject,
+    ) -> Option<crate::object::shape::shared_shape::template::ObjectTemplate> {
+        let extra = self.extra.borrow();
+        let guard = extra.as_ref()?.record.as_ref()?;
+        let shape = guard.destination.upgrade()?;
+        if !shape.prototype_is(Some(prototype)) || !guard.parents_match(&shape) {
+            return None;
+        }
+        Some(crate::object::shape::shared_shape::template::ObjectTemplate::new(shape.shared()?))
     }
 
     /// Commit a whole sequence of plain own data fields only when the
@@ -344,11 +372,56 @@ impl InlineCache {
         Some(target)
     }
 
+    pub(crate) fn define_data(&self, receiver: &JsValue, value: &JsValue) -> bool {
+        receiver.with_object(|obj| {
+            if !obj.is_ordinary() {
+                return None;
+            }
+            let mut data = obj.try_borrow_mut().ok()?;
+            if !data.extensible || data.pending_intrinsic {
+                return None;
+            }
+            let shape = self.append_shape::<true>(data.shape(), obj)?;
+            let props = data.properties_mut();
+            props.storage.push(value.clone());
+            props.shape = shape;
+            Some(())
+        }) == Some(Some(()))
+    }
+
     /// Return the shared shape for adding this name to an extensible
     /// ordinary receiver. Its *whole* prototype chain must still agree
     /// that the name is absent. Even a late non-writable property or
     /// inherited setter must go through the regular Set algorithm.
-    pub(crate) fn append_shape(&self, shape: &Shape) -> Option<Shape> {
+    pub(crate) fn append_shape<const DEFINE: bool>(
+        &self,
+        shape: &Shape,
+        object: &JsObject,
+    ) -> Option<Shape> {
+        let target = self.resolve_addition::<DEFINE>(shape)?;
+        if target.is_shared()
+            && let Some(extra) = self.extra.borrow_mut().as_mut()
+            && let (Some(pin), Some(guard)) = (&mut extra.pinned, &extra.addition)
+        {
+            let epoch = crate::object::PROTOTYPE_EPOCH.get();
+            if epoch != u64::MAX && guard.source.matches(shape) {
+                pin.vtable = object.inner().allocation_vtable();
+                pin.epoch = epoch;
+                pin.slot = guard.slot;
+                if let Some(old) = pin.target.as_mut() {
+                    **old = target.clone();
+                } else {
+                    pin.target = Some(Box::new(target.clone()));
+                }
+                pin.layout = guard.source.0;
+            }
+        }
+        Some(target)
+    }
+
+    // DefineOwnProperty has independent IC sites. It ignores inherited
+    // setters, but still needs a new own name and an extensible receiver.
+    fn resolve_addition<const DEFINE: bool>(&self, shape: &Shape) -> Option<Shape> {
         if !shape.is_shared() {
             return None;
         }
@@ -358,7 +431,9 @@ impl InlineCache {
             .as_ref()
             .and_then(|e| e.addition.as_deref())
             && guard.source.matches(shape)
-            && guard.parents_match(shape)
+            && (DEFINE
+                || (guard.epoch != u64::MAX && guard.epoch == crate::object::PROTOTYPE_EPOCH.get())
+                || guard.parents_match(shape))
             && let Some(result) = guard.destination.upgrade()
         {
             return Some(result);
@@ -372,8 +447,8 @@ impl InlineCache {
             return None;
         }
         let epoch = crate::object::PROTOTYPE_EPOCH.get();
-        let mut parent = shape.prototype();
-        let mut parents = Vec::with_capacity(2);
+        let mut parent = if DEFINE { None } else { shape.prototype() };
+        let mut parents = Vec::new();
         while let Some(obj) = parent {
             if parents.len() >= 6 || !obj.ordinary_set_path() {
                 return None;
@@ -410,19 +485,10 @@ impl InlineCache {
     }
 
     #[allow(dead_code)]
-    pub(super) fn native_transition(&self) -> Option<(u32, u8, u64, *const Shape)> {
+    pub(super) fn native_transition(&self) -> *const NativeAddition {
         let mut extra = self.extra.borrow_mut();
-        let e = extra.as_mut()?;
-        let a = e.addition.as_ref()?;
-        if a.slot >= 4 || a.source.0 == 0 || a.epoch == u64::MAX || e.pinned.is_some() {
-            return None;
-        }
-        let shape = a.destination.upgrade()?;
-        if !shape.is_shared() {
-            return None;
-        }
-        let ptr = std::ptr::from_ref(e.pinned.insert(Box::new(shape)).as_ref());
-        Some((a.source.0, a.slot as u8, a.epoch, ptr))
+        let e = extra.get_or_insert_with(Default::default);
+        std::ptr::from_ref(e.pinned.get_or_insert_with(Default::default).as_ref())
     }
 
     /// Capture a short ordinary chain after a slow lookup. Reread the

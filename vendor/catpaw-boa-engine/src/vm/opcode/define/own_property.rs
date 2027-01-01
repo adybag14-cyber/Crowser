@@ -18,14 +18,15 @@ impl DefineOwnPropertyByName {
         (object, value, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
-        let value = context.vm.get_register(value.into()).clone();
-        let name = context
-            .vm
-            .frame()
-            .code_block()
-            .constant_string(index.into());
-        let object = object.to_object(context)?;
+        let site = &context.vm.frame().code_block.ic[usize::from(index)];
+        let object = context.vm.get_register(object.into());
+        let value = context.vm.get_register(value.into());
+        if site.define_data(object, value) {
+            return Ok(());
+        }
+        let name = site.name.clone();
+        let value = value.clone();
+        let object = object.clone().to_object(context)?;
         object.__define_own_property__(
             &name.into(),
             PropertyDescriptor::builder()

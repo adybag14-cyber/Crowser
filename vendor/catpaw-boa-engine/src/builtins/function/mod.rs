@@ -226,6 +226,10 @@ impl OrdinaryFunction {
         }
     }
 
+    pub(crate) fn has_instance_elements(&self) -> bool {
+        !self.fields.is_empty() || !self.private_methods.is_empty()
+    }
+
     /// Returns the codeblock of the function.
     #[must_use]
     pub fn codeblock(&self) -> &CodeBlock {

@@ -109,7 +109,12 @@ impl IntrinsicObject for Array {
         let builder = BuiltInBuilder::from_standard_constructor::<Self>(realm)
             // Static Methods
             .static_method(Self::from, js_string!("from"), 1)
-            .static_method(Self::is_array, js_string!("isArray"), 1)
+            .tagged_static_method(
+                Self::is_array,
+                js_string!("isArray"),
+                1,
+                BuiltinFastTag::ArrayIsArray,
+            )
             .static_method(Self::of, js_string!("of"), 0)
             .static_accessor(
                 JsSymbol::species(),

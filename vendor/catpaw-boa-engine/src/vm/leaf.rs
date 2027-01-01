@@ -461,14 +461,17 @@ impl Program {
         if let Some(v) = super::opcode::read_indexed(receiver, key) {
             return Some(v);
         }
-        let name = key.as_string()?;
+        let prop_key = if let Some(sym) = key.as_symbol() {
+            crate::property::PropertyKey::Symbol(sym)
+        } else {
+            crate::property::PropertyKey::from(key.as_string()?)
+        };
         receiver.with_object(|obj| {
             if !obj.is_ordinary() {
                 return None;
             }
             let obj = obj.try_borrow().ok()?;
-            let prop_key = crate::property::PropertyKey::from(name);
-            if !matches!(prop_key, crate::property::PropertyKey::String(_)) {
+            if obj.pending_intrinsic || matches!(prop_key, crate::property::PropertyKey::Index(_)) {
                 return None;
             }
             let slot = obj.shape().lookup(&prop_key)?;
