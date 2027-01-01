@@ -19,6 +19,7 @@ struct Compiled {
     tags: Vec<TagBinding>,
     #[unsafe_ignore_trace]
     bytes: Vec<u8>,
+    constants: Option<JsString>,
 }
 
 #[derive(Trace, Finalize, JsData)]
@@ -43,6 +44,7 @@ struct Running {
 enum CallTarget {
     JavaScript(JsObject),
     WebAssembly(JsObject, String),
+    Gc(JsObject, String),
 }
 
 #[derive(Trace, Finalize)]
@@ -401,6 +403,80 @@ fn split_tags(bytes: &[u8]) -> Option<(Vec<u8>, Vec<TagBinding>)> {
     (!tags.is_empty()).then_some((out, bindings))
 }
 
+// Wasmi already propagates the original thrown JS value through a host
+// call. A legacy catch that only discards the payload and rethrows has no
+// observable effect. A private, unexported tag cannot be raised by a host
+// when the module contains no throw instruction. Preserve the label depth
+// and result signature by lowering these transparent tries to plain blocks.
+fn transparent_handlers(bytes: &[u8]) -> Option<Vec<u8>> {
+    use wasmparser::{ExternalKind, Operator as Op, Parser, Payload, TypeRef};
+    let mut out = bytes.to_vec();
+    let mut changed = false;
+    let mut private = true;
+    for part in Parser::new(0).parse_all(bytes) {
+        match part.ok()? {
+            Payload::ImportSection(imports) => {
+                for i in imports {
+                    private &= !matches!(i.ok()?.ty, TypeRef::Tag(_));
+                }
+            }
+            Payload::ExportSection(exports) => {
+                for e in exports {
+                    private &= e.ok()?.kind != ExternalKind::Tag;
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut reader = body.get_operators_reader().ok()?;
+                let mut inside = false;
+                let mut handler = None;
+                let mut rethrow = false;
+                let mut unreachable = false;
+                while !reader.eof() {
+                    let start = reader.original_position();
+                    let op = reader.read().ok()?;
+                    match op {
+                        Op::Try { .. } if !inside => {
+                            inside = true;
+                            out[start] = 0x02; // block, with the same block type
+                            changed = true;
+                        }
+                        Op::Try { .. }
+                        | Op::Delegate { .. }
+                        | Op::TryTable { .. }
+                        | Op::Throw { .. }
+                        | Op::ThrowRef => return None,
+                        Op::If { .. } | Op::Loop { .. } | Op::Block { .. } if inside => {
+                            return None;
+                        }
+                        Op::Catch { .. } | Op::CatchAll if inside && handler.is_none() => {
+                            handler = Some(start);
+                            unreachable = private && matches!(op, Op::Catch { .. });
+                        }
+                        Op::Catch { .. } | Op::CatchAll => return None,
+                        Op::End if inside => {
+                            if let Some(begin) = handler.take() {
+                                if !unreachable && !rethrow {
+                                    return None;
+                                }
+                                out[begin..start].fill(0x01); // nop
+                            }
+                            inside = false;
+                            rethrow = false;
+                            unreachable = false;
+                        }
+                        Op::Rethrow { relative_depth: 0 } if handler.is_some() => rethrow = true,
+                        Op::Drop | Op::Nop => {}
+                        _ if handler.is_some() && !unreachable => return None,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    changed.then_some(out)
+}
+
 fn adapt_module(bytes: &[u8]) -> Option<(Vec<u8>, Vec<TagBinding>)> {
     if let Some(data) = references::adapt(bytes) {
         return Some((data, Vec::new()));
@@ -408,7 +484,14 @@ fn adapt_module(bytes: &[u8]) -> Option<(Vec<u8>, Vec<TagBinding>)> {
     if bytes.len() > 32 * 1024 {
         return None;
     }
-    wasmparser::Validator::new().validate_all(bytes).ok()?;
+    let features =
+        wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::LEGACY_EXCEPTIONS;
+    wasmparser::Validator::new_with_features(features)
+        .validate_all(bytes)
+        .ok()?;
+    if let Some(lowered) = transparent_handlers(bytes) {
+        return split_tags(&lowered).or_else(|| Some((lowered, Vec::new())));
+    }
     split_tags(bytes).or_else(|| lower_function_refs(bytes).map(|data| (data, Vec::new())))
 }
 
@@ -749,6 +832,7 @@ fn record(
     ty: &ExternType,
     module: Option<&str>,
     index: u32,
+    slot: usize,
     ctx: &mut Context,
 ) -> JsValue {
     let (contents, mutable) = match ty {
@@ -794,6 +878,7 @@ fn record(
             maximum.map_or_else(JsValue::undefined, JsValue::from),
             wide.into(),
             index.into(),
+            (slot as u32).into(),
         ],
         ctx,
     )
@@ -988,6 +1073,9 @@ fn runtime_error<T>(ctor: &JsValue, message: &str, ctx: &mut Context) -> JsResul
 fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let object = this.as_object().ok_or_else(illegal_invocation)?;
     let name = string_from_js(arg(args, 0), ctx)?;
+    if let Some(instance) = object.downcast_ref::<references::GcInstance>() {
+        return instance.invoke(&name, args, ctx);
+    }
     let runtime_error_ctor = arg(args, 1);
     let (func, ty) = guest_function(&object, &name)?;
     let object = owner(&object);
@@ -1080,6 +1168,19 @@ fn execute(
                         .collect::<JsResult<Vec<_>>>()?;
                     let value = target.call(&JsValue::undefined(), &params, ctx)?;
                     callback_results(object, &value, signature.results(), ctx)?
+                }
+                CallTarget::Gc(callee, name) => {
+                    let instance = callee
+                        .downcast_ref::<references::GcInstance>()
+                        .ok_or_else(illegal_invocation)?;
+                    let Some(results) = instance.call_numeric(name, &params) else {
+                        return runtime_error(
+                            runtime_error_ctor,
+                            "WebAssembly execution trapped",
+                            ctx,
+                        );
+                    };
+                    results
                 }
                 CallTarget::WebAssembly(callee, name) => {
                     // Do not round an f32 through a JS number, canonicalize
@@ -1468,17 +1569,28 @@ fn instantiate(
                         .as_string()
                         .ok_or_else(illegal_invocation)?
                         .to_std_string_lossy();
-                    let (_, actual) = guest_function(&callee, &name)?;
-                    if actual != *signature
-                        || actual
-                            .params()
-                            .iter()
-                            .chain(actual.results())
-                            .any(|ty| matches!(ty, ValType::FuncRef | ValType::ExternRef))
-                    {
-                        return Err(type_error("Incompatible WebAssembly function signature"));
+                    if callee.is::<references::GcInstance>() {
+                        if !callee
+                            .downcast_ref::<references::GcInstance>()
+                            .unwrap()
+                            .compatible(&name, signature)
+                        {
+                            return Err(type_error("Incompatible WebAssembly function signature"));
+                        }
+                        CallTarget::Gc(callee, name)
+                    } else {
+                        let (_, actual) = guest_function(&callee, &name)?;
+                        if actual != *signature
+                            || actual
+                                .params()
+                                .iter()
+                                .chain(actual.results())
+                                .any(|ty| matches!(ty, ValType::FuncRef | ValType::ExternRef))
+                        {
+                            return Err(type_error("Incompatible WebAssembly function signature"));
+                        }
+                        CallTarget::WebAssembly(callee, name)
                     }
-                    CallTarget::WebAssembly(callee, name)
                 });
                 let func = bridge(&mut store, signature.clone(), index);
                 wasmi::Extern::Func(func)
@@ -1651,13 +1763,13 @@ fn instantiate(
     Ok(obj.into())
 }
 
-fn export_indices(bytes: &[u8]) -> JsResult<std::collections::HashMap<&str, u32>> {
+fn export_indices(bytes: &[u8]) -> JsResult<std::collections::HashMap<&str, (usize, u32)>> {
     let mut indices = std::collections::HashMap::new();
     for part in wasmparser::Parser::new(0).parse_all(bytes) {
         if let Ok(wasmparser::Payload::ExportSection(exports)) = part {
             for export in exports {
                 let export = export.map_err(|_| illegal_invocation())?;
-                indices.insert(export.name, export.index);
+                indices.insert(export.name, (indices.len(), export.index));
             }
             break;
         }
@@ -1697,19 +1809,44 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 JsString::from("Module exceeds the browser byte limit").into()
             });
         }
+        let constants = arg(args, 3).as_string();
+        let original = bytes;
+        let lowered;
+        let bytes = if let Some(ns) = &constants {
+            let Some(adapted) = references::string_imports(&original, &ns.to_std_string_lossy())
+            else {
+                return Ok(if op == "validate" {
+                    false.into()
+                } else {
+                    js_string!("Invalid WebAssembly string constant import").into()
+                });
+            };
+            lowered = adapted;
+            &lowered
+        } else {
+            &original
+        };
         let engine = engine();
         if op == "validate" {
             let valid = |data: &[u8]| checked_module(&engine, data, Module::validate).is_ok();
-            let valid = valid(&bytes) || adapt_module(&bytes).is_some_and(|(data, _)| valid(&data));
-            return Ok(valid.into());
+            let valid = valid(bytes) || adapt_module(bytes).is_some_and(|(data, _)| valid(&data));
+            return Ok(
+                (valid || constants.is_none() && references::compile(bytes).is_some()).into(),
+            );
         }
         let compile = |data: &[u8]| checked_module(&engine, data, |e, b| Module::new(e, b));
-        let (module, tags) = match compile(&bytes) {
+        let (module, tags) = match compile(bytes) {
             Ok(module) => (module, Vec::new()),
             Err(error) => {
-                let Some(module) = adapt_module(&bytes)
+                let Some(module) = adapt_module(bytes)
                     .and_then(|(data, tags)| compile(&data).ok().map(|m| (m, tags)))
                 else {
+                    if constants.is_none()
+                        && let Some(gc) = references::compile(bytes)
+                    {
+                        let proto = arg(args, 2).as_object().ok_or_else(illegal_invocation)?;
+                        return Ok(JsObject::from_proto_and_data(Some(proto), gc).into());
+                    }
                     return Ok(JsString::from(error.to_string()).into());
                 };
                 module
@@ -1720,16 +1857,23 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             Some(proto),
             Compiled {
                 module,
-                bytes,
+                bytes: original,
+                constants,
                 tags,
             },
         )
         .into());
     }
     let obj = input.as_object().ok_or_else(illegal_invocation)?;
+    if let Some(instance) = obj.downcast_ref::<references::GcInstance>() {
+        return instance.access(&op, args, ctx);
+    }
     if op == "global" {
         let key = string_from_js(arg(args, 2), ctx)?;
         return global_access(&obj, &key, args.get(3), ctx);
+    }
+    if let Some(gc) = obj.downcast_ref::<references::GcModule>() {
+        return gc.dispatch(&obj, &op, args, ctx);
     }
     let compiled = obj
         .downcast_ref::<Compiled>()
@@ -1766,21 +1910,57 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         };
     match op.as_str() {
         "imports" => {
-            let values = module
-                .imports()
-                .map(|v| record(v.name(), v.ty(), Some(v.module()), 0, ctx))
-                .collect::<Vec<_>>();
+            // Wasmi groups imports by kind. JS getters must run in binary
+            // declaration order, even for duplicate module and field names.
+            let mut slots: [std::collections::VecDeque<_>; 4] = Default::default();
+            for (slot, import) in module.imports().enumerate() {
+                let kind = match import.ty() {
+                    ExternType::Func(_) => 0,
+                    ExternType::Table(_) => 1,
+                    ExternType::Memory(_) => 2,
+                    ExternType::Global(_) => 3,
+                };
+                slots[kind].push_back((slot, import));
+            }
+            let mut values = Vec::new();
+            for part in wasmparser::Parser::new(0).parse_all(&compiled.bytes) {
+                if let Ok(wasmparser::Payload::ImportSection(section)) = part {
+                    for item in section {
+                        use wasmparser::TypeRef;
+                        let kind = match item.map_err(|_| illegal_invocation())?.ty {
+                            TypeRef::Func(_) => 0,
+                            TypeRef::Table(_) => 1,
+                            TypeRef::Memory(_) => 2,
+                            TypeRef::Global(_) => 3,
+                            TypeRef::Tag(_) => continue,
+                        };
+                        let (slot, import) =
+                            slots[kind].pop_front().ok_or_else(illegal_invocation)?;
+                        values.push(record(
+                            import.name(),
+                            import.ty(),
+                            Some(import.module()),
+                            slot as u32,
+                            slot,
+                            ctx,
+                        ));
+                    }
+                    break;
+                }
+            }
             with_tags(values, true, ctx)
         }
         "exports" => {
             // Export order can differ from definition order. The binary
             // index also identifies re-exports and aliases of an import.
             let indices = export_indices(&compiled.bytes)?;
-            let values = module
-                .exports()
-                .map(|v| {
-                    let index = indices.get(v.name()).ok_or_else(illegal_invocation)?;
-                    Ok(record(v.name(), v.ty(), None, *index, ctx))
+            let mut exports: Vec<_> = module.exports().enumerate().collect();
+            exports.sort_unstable_by_key(|(_, v)| indices.get(v.name()).copied());
+            let values = exports
+                .into_iter()
+                .map(|(slot, v)| {
+                    let &(_, index) = indices.get(v.name()).ok_or_else(illegal_invocation)?;
+                    Ok(record(v.name(), v.ty(), None, index, slot, ctx))
                 })
                 .collect::<JsResult<Vec<_>>>()?;
             with_tags(values, false, ctx)
@@ -1789,10 +1969,11 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             let key = arg(args, 2)
                 .as_string()
                 .ok_or_else(illegal_invocation)?
-                .to_std_string_lossy();
+                .to_std_string()
+                .ok();
             let sections = module
                 .custom_sections()
-                .filter(|s| s.name() == key)
+                .filter(|s| Some(s.name()) == key.as_deref())
                 .map(|s| ArrayBufferData(s.data().to_vec()).into_js(ctx))
                 .collect::<JsResult<Vec<_>>>()?;
             Ok(JsArray::from_iter(sections, ctx).into())
@@ -1809,154 +1990,45 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
 }
 
-// The shared factory owns the private WeakMaps for memory, global and
-// function wrappers. Install the indexed linker in that lexical scope.
-fn namespace_source() -> String {
-    let (prefix, rest) = include_str!("extensions/wasm.js")
-        .split_once("      const bindings = [];")
-        .expect("Instance bindings");
-    let (_, suffix) = rest
-        .split_once("      instances.set(this,Object.freeze(exports));")
-        .expect("Instance exports");
-    let prefix = prefix.replace(
-        "  class Instance {",
-        r#"
-  const tags = new WeakMap();
-  class Tag {
-    constructor(descriptor) {
-      dictionary(descriptor);
-      const parameters = descriptor.parameters;
-      if (parameters == null) throw new TypeError("Expected tag parameters");
-      const params = Array.from(parameters, v =>
-        enumValue(v,["i32","i64","f32","f64","v128","externref","funcref","anyfunc"]));
-      tags.set(this, params.map(t=>t==="anyfunc" ? "funcref" : t).join(","));
+// Keep the initial constructors private. The JS namespace is mutable,
+// but the per-realm default prototypes used by [[Construct]] are not.
+const ORIGINAL: &[(&str, &str)] = &[
+    ("Module", "originalWasmModule"),
+    ("Instance", "originalWasmInstance"),
+    ("Table", "originalWasmTable"),
+    ("Memory", "originalWasmMemory"),
+    ("Global", "originalWasmGlobal"),
+    ("Tag", "originalWasmTag"),
+    ("Exception", "originalWasmException"),
+    ("LinkError", "originalWasmLinkError"),
+    ("CompileError", "originalWasmCompileError"),
+    ("RuntimeError", "originalWasmRuntimeError"),
+];
+
+pub(super) fn constructor_key(ctx: &Context, obj: &JsObject) -> Option<&'static str> {
+    let rt = runtime(ctx);
+    let cache = rt.builtins.borrow();
+    if !cache.contains_key("WebAssembly") {
+        return None;
     }
-    type() {
-      if (!tags.has(this)) throw new TypeError("Incompatible tag receiver");
-      const signature = tags.get(this);
-      return {parameters:signature ? signature.split(",") : []};
-    }
-    get [Symbol.toStringTag]() { return "WebAssembly.Tag"; }
-  }
-  class Instance {"#,
-    );
-    let suffix = suffix.replace("Module, Instance, Memory", "Module, Instance, Tag, Memory");
-    const LINK: &str = r#"
-      const bindings = [], states = [], exports = Object.create(null);
-      const objects = {memory:[], global:[], function:[], table:[], tag:[]};
-      for (const [name,kind,,source,type,mutable,min,max,wide] of required) {
-        const namespace = imports[source];
-        if (Object(namespace) !== namespace) throw new TypeError("Missing WebAssembly import namespace");
-        const value = namespace[name];
-        if (kind === "tag") {
-          if (tags.get(value) !== type) throw new LinkError("Incompatible tag import");
-          objects.tag.push(value);
-        } else if (kind === "function") {
-          if (typeof value !== "function") throw new LinkError("Missing WebAssembly function import");
-          const target = functions.get(value);
-          bindings.push(target || value);
-          objects.function.push(target ? value : undefined);
-        } else if (kind === "memory") {
-          const state = memories.get(value);
-          if (!state || state.shared || state.wide !== wide || sizeOfMemory(state) < min ||
-              (max !== undefined && (state.maximum === undefined || state.maximum > max))) {
-            throw new LinkError("Incompatible memory import");
-          }
-          objects.memory.push(value);
-          bindings.push(state);
-        } else if (kind === "table") {
-          const state=tables.get(value);
-          if (!state || state.wide!==wide || state.slots.length<min ||
-              (state.element==="externref") !== (type==="externref") ||
-              (max!==undefined && (state.maximum===undefined || state.maximum>max))) throw new LinkError("Incompatible table import");
-          objects.table.push(value);
-          bindings.push(state);
-        } else if (kind === "global") {
-          let global = value;
-          if (!globals.has(global)) {
-            const compatible = type === "externref" || (type === "funcref" ?
-              value === null || functions.has(value) : typeof value === (type === "i64" ? "bigint" : "number"));
-            if (mutable || !compatible) throw new LinkError("Global type mismatch");
-            global = new Global({value:type},value);
-          }
-          const info = globals.get(global);
-          const actual = info.kind === "anyfunc" ? "funcref" : info.kind;
-          if (actual !== type || info.mutable !== mutable) throw new LinkError("Global type mismatch");
-          objects.global.push(global);
-          bindings.push(info.instance && type !== "v128" ? {__proto__:null, value:host("global",info.instance,info.name)} : info);
-        } else throw new LinkError("Unsupported WebAssembly import");
-      }
-      const definitions = host("exports", module);
-      // Bound the JS mirrors before allocating them. Wasmi also charges
-      // unexported memories and every grow against this same limit.
-      let available = host("memoryLimit") / pageSize;
-      for (const memory of new Set(objects.memory)) available -= sizeOfMemory(memories.get(memory));
-      const defined = new Set();
-      for (const [,kind,,,,,minimum,,,index] of definitions) {
-        if (kind === "memory" && index >= objects.memory.length && !defined.has(index)) {
-          defined.add(index);
-          available -= minimum;
-        }
-      }
-      if (available < 0) throw new RangeError("WebAssembly instance exceeds the memory limit");
-      let instance;
-      for (let i = 0; i < definitions.length; ++i) {
-        const [name,kind,length,,type,mutable,minimum,maximum,wide,index] = definitions[i];
-        const group = objects[kind];
-        let value = Object.hasOwn(group,index) ? group[index] : undefined;
-        if (kind === "tag") {
-          if (value === undefined) group[index] = value = new Tag({parameters:type ? type.split(",") : []});
-          Object.defineProperty(exports,name,{value,enumerable:true});
-          continue;
-        }
-        const slot = states.length;
-        states.push(undefined);
-        if (value === undefined) {
-          if (kind === "memory") {
-            value = new Memory({address:wide ? "i64" : "i32",initial:address(minimum,wide),
-              maximum:maximum === undefined ? undefined : address(maximum,wide)});
-            states[slot] = memories.get(value);
-          } else if (kind === "table") {
-            value = new Table({address:wide ? "i64" : "i32",element:type,initial:address(minimum,wide),
-              maximum:maximum === undefined ? undefined : address(maximum,wide)},null);
-            states[slot] = tables.get(value);
-          } else if (kind === "global") {
-            value = Object.create(Global.prototype);
-            const state = {__proto__:null,kind:type,mutable};
-            globals.set(value,state);
-            if (mutable || type === "v128") states[slot] = state;
-            if (!mutable || type === "v128") state.name = name;
-          } else if (kind === "function") {
-            value = (...args) => invoke.call(instance,name,RuntimeError,...args);
-            Object.defineProperty(value,"length",{value:length,configurable:true});
-            Object.defineProperty(value,"name",{value:name,configurable:true});
-          } else throw new LinkError("Unsupported export type");
-          group[index] = value;
-        }
-        Object.defineProperty(exports,name,{value,enumerable:true});
-      }
-      const wrapFunction = (target,length) => {
-        const fn = (...args) => invoke.call(target,"",RuntimeError,...args);
-        functions.set(fn,{__proto__:null,instance:target,name:""});
-        Object.defineProperty(fn,"length",{value:length,configurable:true});
-        return fn;
-      };
-      try { instance = host("instantiate",module,bindings,states,wrapFunction,v=>functions.get(v)); }
-      catch (e) {
-        if (e instanceof TypeError) throw new LinkError(e.message);
-        throw new RuntimeError(e.message);
-      }
-      for (const [name,kind] of definitions) {
-        const value = exports[name];
-        if (kind === "function" && !functions.has(value)) functions.set(value,{__proto__:null,instance,name});
-        if (kind === "global") {
-          const state = globals.get(value);
-          if (state.name !== undefined && !state.instance) state.instance = instance;
-        }
-      }
-      instances.set(this,Object.freeze(exports));
-"#;
-    [prefix.as_str(), LINK, suffix.as_str()].concat()
+    ORIGINAL.iter().find_map(|&(_, key)| {
+        cache
+            .get(key)?
+            .as_object()
+            .filter(|ctor| JsObject::equals(ctor, obj))
+            .map(|_| key)
+    })
+}
+
+pub(super) fn default_prototype(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
+    namespace(ctx)?;
+    let ctor = runtime(ctx)
+        .builtins
+        .borrow()
+        .get(key)
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal_invocation)?;
+    ctor.get(js_string!("prototype"), ctx)
 }
 
 pub(super) fn namespace(ctx: &mut Context) -> JsResult<JsValue> {
@@ -1972,12 +2044,16 @@ pub(super) fn namespace(ctx: &mut Context) -> JsResult<JsValue> {
         1,
         false,
     );
-    let api = extension_call(ctx, &namespace_source(), &[host.into(), invoke.into()])?;
-    let ctor = api
-        .as_object()
-        .ok_or_else(illegal_invocation)?
-        .get(js_string!("Module"), ctx)?;
-    rt.builtins.borrow_mut().insert("originalWasmModule", ctor);
+    let api = extension_call(
+        ctx,
+        include_str!("extensions/wasm.js"),
+        &[host.into(), invoke.into()],
+    )?;
+    let object = api.as_object().ok_or_else(illegal_invocation)?;
+    for &(name, key) in ORIGINAL {
+        let ctor = object.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().insert(key, ctor);
+    }
     rt.builtins.borrow_mut().insert("WebAssembly", api.clone());
     Ok(api)
 }
@@ -1989,13 +2065,31 @@ pub(crate) fn clone_helper(ctx: &mut Context) -> JsValue {
             input.clone()
         } else {
             let obj = input.as_object().ok_or_else(illegal_invocation)?;
-            let Some(compiled) = obj.downcast_ref::<Compiled>() else {
+            let compiled = obj.downcast_ref::<Compiled>();
+            let gc = obj.downcast_ref::<references::GcModule>();
+            let (bytes, constants) = if let Some(ref module) = compiled {
+                (&module.bytes, module.constants.as_ref())
+            } else if let Some(ref module) = gc {
+                (&module.bytes, None)
+            } else {
                 return Err(exception_to_js(
                     Exception::data_clone("Not a WebAssembly module"),
                     ctx,
                 ));
             };
-            ArrayBufferData(compiled.bytes.clone()).into_js(ctx)?
+            // The clone transport carries a single byte buffer. Prefix
+            // the original module with its compile-time string namespace.
+            let mut packet = Vec::new();
+            if let Some(ns) = constants {
+                let ns = ns.to_std_string_lossy();
+                let len = u32::try_from(ns.len()).map_err(|_| illegal_invocation())?;
+                packet.extend_from_slice(&len.to_le_bytes());
+                packet.extend_from_slice(ns.as_bytes());
+            } else {
+                packet.extend_from_slice(&u32::MAX.to_le_bytes());
+            }
+            packet.extend_from_slice(bytes);
+            ArrayBufferData(packet).into_js(ctx)?
         };
         if !arg(args, 1).to_boolean() {
             return Ok(bytes);
@@ -2007,7 +2101,24 @@ pub(crate) fn clone_helper(ctx: &mut Context) -> JsValue {
             .get("originalWasmModule")
             .and_then(|v| v.as_object())
             .ok_or_else(illegal_invocation)?;
-        Ok(ctor.construct(&[bytes], None, ctx)?.into())
+        let packet = buffer_from_js(&bytes, ctx)?;
+        let (len, mut data) = packet
+            .split_first_chunk::<4>()
+            .ok_or_else(illegal_invocation)?;
+        let len = u32::from_le_bytes(*len);
+        let options = JsObject::with_null_proto();
+        if len != u32::MAX {
+            let ns = data
+                .split_off(..len as usize)
+                .ok_or_else(illegal_invocation)?;
+            let ns = std::str::from_utf8(ns).map_err(|_| illegal_invocation())?;
+            options.insert_property(
+                js_string!("importedStringConstants"),
+                hidden_descriptor(JsString::from(ns)),
+            );
+        }
+        let bytes = ArrayBufferData(data.to_vec()).into_js(ctx)?;
+        Ok(ctor.construct(&[bytes, options.into()], None, ctx)?.into())
     });
     function(ctx, op, "copyWasm", 2, false).into()
 }
@@ -2033,8 +2144,12 @@ mod tests {
             1,
             false,
         );
-        let api =
-            extension_call(&mut ctx, &namespace_source(), &[host.into(), invoke.into()]).unwrap();
+        let api = extension_call(
+            &mut ctx,
+            include_str!("extensions/wasm.js"),
+            &[host.into(), invoke.into()],
+        )
+        .unwrap();
         let result = extension_call(&mut ctx, source, &[api]).unwrap();
         assert_eq!(result.as_boolean(), Some(true));
     }

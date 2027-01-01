@@ -1,4 +1,4 @@
-(convert,canTransfer) => {
+(convert,canTransfer,expandPCM,secure,windowRealm) => {
   "use strict";
   // A live handle refers to read-only payload bytes. Cloning shares the
   // payload but produces a new handle whose close state is independent.
@@ -204,5 +204,550 @@
     }
   }
   const tools={bytes,acquire,transfers,integer,choice,time,error,failed,tag,VideoColorSpace};
-  return {...constructors,codec,tools};
+  // The control queue is separate from media handles. An unsupported
+  // configuration closes the codec asynchronously, even when flush() was
+  // called in the same task. Reset invalidates pending work by generation.
+  function codecs() {
+    const privateState = new WeakMap();
+    const invalid = () => new DOMException("Invalid codec state","InvalidStateError");
+    const abort = () => new DOMException("Codec operation aborted","AbortError");
+    const number = v => Number.isFinite(+v) ? +v : error("Expected a finite number");
+    const string = v => `${v}`;
+    const hardware = v => choice(v,["no-preference","prefer-hardware","prefer-software"]);
+    function config(input,audio,encode) {
+      dict(input);
+      const c = {};
+      const read = (name,convert,otherwise=undefined) => {
+        const value = input[name];
+        if (value !== undefined) c[name] = convert(value);
+        else if (otherwise !== undefined) c[name] = otherwise;
+      };
+      if (encode && !audio) read("alpha",v=>choice(v,["keep","discard"]),"discard");
+      if (encode) {
+        read("bitrate",v=>integer(v,1,audio ? 0xffffffff : 2**64-2048));
+        read("bitrateMode",v=>choice(v,audio ? ["constant","variable"] : ["constant","variable","quantizer"]),"variable");
+      }
+      read("codec",string);
+      if (!c.codec || !/[^\t\n\f\r ]/.test(c.codec)) error("Missing codec");
+      if (!encode && !audio) {
+        read("codedHeight",v=>integer(v,1));
+        read("codedWidth",v=>integer(v,1));
+        read("colorSpace",v=>new VideoColorSpace(v).toJSON());
+      }
+      if (!encode) read("description",v=>acquire(v,null,[]));
+      if (audio) {
+        c.numberOfChannels = integer(input.numberOfChannels,1);
+        c.sampleRate = integer(input.sampleRate,1);
+        if (encode && c.codec === "opus") {
+          const o = input.opus ?? {};
+          dict(o);
+          const frameDuration = integer(o.frameDuration ?? 20000,2500,120000);
+          if (frameDuration % 2500 || c.bitrate < 6000) error("Invalid Opus configuration");
+          c.opus = {
+            format:choice(o.format ?? "opus",["opus","ogg"]),frameDuration,
+            complexity:integer(o.complexity ?? 9,0,10),
+            packetlossperc:integer(o.packetlossperc ?? 0,0,100),
+            useinbandfec:!!o.useinbandfec,usedtx:!!o.usedtx
+          };
+        }
+      } else {
+        if (encode) {
+          read("contentHint",string);
+          read("displayHeight",v=>integer(v,1));
+          read("displayWidth",v=>integer(v,1));
+          read("framerate",number);
+        } else {
+          read("displayAspectHeight",v=>integer(v,1));
+          read("displayAspectWidth",v=>integer(v,1));
+          if (!!c.codedWidth !== !!c.codedHeight || !!c.displayAspectWidth !== !!c.displayAspectHeight)
+            error("Incomplete dimensions");
+          read("flip",Boolean,false);
+        }
+        read("hardwareAcceleration",hardware,"no-preference");
+        if (encode) {
+          c.height = integer(input.height,1);
+          read("latencyMode",v=>choice(v,["quality","realtime"]),"quality");
+          read("scalabilityMode",string);
+          c.width = integer(input.width,1);
+        } else {
+          read("optimizeForLatency",Boolean,false);
+          read("rotation",number,0);
+        }
+      }
+      return c;
+    }
+    const pcm = new Map([
+      ["pcm-u8","u8"],["pcm-s16","s16"],["pcm-s24","s32"],["pcm-s32","s32"],
+      ["pcm-f32","f32"],["alaw","s16"],["ulaw","s16"]
+    ]);
+    function supported(c,audio,encode) {
+      // Only advertise codecs with an actual implementation in this realm.
+      return audio && !encode && pcm.has(c.codec) && c.numberOfChannels <= 32 && c.sampleRate <= 384000;
+    }
+    function cancel(s,closed,reason) {
+      s.generation++;
+      s.state = closed ? "closed" : "unconfigured";
+      s.queue = 0;
+      for (const reject of s.flushes) reject(reason);
+      s.flushes.clear();
+      s.config = null;
+    }
+    function fail(s,reason) {
+      cancel(s,true,reason);
+      const callback = s.error;
+      callback(reason);
+    }
+    function make(kind,audio,encode) {
+      const queue = encode ? "encodeQueueSize" : "decodeQueueSize";
+      const submit = encode ? "encode" : "decode";
+      const state = receiver => {
+        const s = privateState.get(receiver);
+        if (s?.kind !== kind) error("Illegal invocation");
+        return s;
+      };
+      class Codec extends EventTarget {
+        constructor(init) {
+          super();
+          dict(init);
+          const onError = init.error, output = init.output;
+          if (typeof onError !== "function" || typeof output !== "function") error("Missing codec callbacks");
+          privateState.set(this,{kind,error:onError,output,queue:0,state:"unconfigured",
+            generation:0,flushes:new Set(),ondequeue:null,config:null});
+        }
+        static async isConfigSupported(input) {
+          const c = config(input,audio,encode);
+          return {supported:supported(c,audio,encode),config:c};
+        }
+        get state() { return state(this).state; }
+        get [queue]() { return state(this).queue; }
+        get ondequeue() { return state(this).ondequeue; }
+        set ondequeue(value) {
+          const s = state(this);
+          if (s.ondequeue) this.removeEventListener("dequeue",s.ondequeue);
+          s.ondequeue = typeof value === "function" ? value : null;
+          if (s.ondequeue) this.addEventListener("dequeue",s.ondequeue);
+        }
+        configure(input) {
+          const s = state(this);
+          const c = config(input,audio,encode);
+          if (s.state === "closed") throw invalid();
+          s.state = "configured";
+          s.config = c;
+          s.keyRequired = true;
+          const generation = s.generation;
+          if (!supported(c,audio,encode)) setTimeout(()=>{
+            if (s.generation === generation) fail(s,new DOMException("Unsupported codec configuration","NotSupportedError"));
+          },0);
+        }
+        [submit](item,options = undefined) {
+          const s = state(this);
+          if (encode) {
+            if (audio) live(item);
+            else if (!(item instanceof VideoFrame) || !item.codedWidth) error("Invalid video frame");
+            if (!audio && options != null) dict(options);
+          } else get(item,audio ? "EncodedAudioChunk" : "EncodedVideoChunk");
+          if (s.state !== "configured") throw invalid();
+          if (!encode && s.keyRequired && item.type !== "key") throw new DOMException("Key chunk required","DataError");
+          s.keyRequired = false;
+          s.queue++;
+          const generation = s.generation, c = s.config;
+          if (!supported(c,audio,encode)) return;
+          const {meta,buffer} = get(item,"EncodedAudioChunk");
+          setTimeout(()=>{
+            if (generation !== s.generation) return;
+            --s.queue;
+            this.dispatchEvent(new Event("dequeue"));
+            if (generation !== s.generation) return;
+            const format = pcm.get(c.codec);
+            let data;
+            try {
+              data = c.codec === "pcm-s24" || c.codec === "ulaw" || c.codec === "alaw"
+                ? expandPCM(buffer,c.codec) : buffer;
+            } catch {
+              fail(s,new DOMException("Invalid PCM packet","EncodingError"));
+              return;
+            }
+            const numberOfFrames = data.byteLength/(stride(format)*c.numberOfChannels);
+            if (!numberOfFrames || !Number.isInteger(numberOfFrames)) {
+              fail(s,new DOMException("Incomplete PCM data","EncodingError"));
+              return;
+            }
+            const output = s.output;
+            output(new AudioData({format,numberOfFrames,numberOfChannels:c.numberOfChannels,
+              sampleRate:c.sampleRate,timestamp:meta.timestamp,data}));
+          },0);
+        }
+        async flush() {
+          const s = state(this);
+          if (s.state !== "configured") throw invalid();
+          s.keyRequired = true;
+          return new Promise((resolve,reject)=>{
+            s.flushes.add(reject);
+            setTimeout(()=>{if (s.flushes.delete(reject)) resolve();},0);
+          });
+        }
+        reset() {
+          const s = state(this);
+          if (s.state === "closed") throw invalid();
+          cancel(s,false,abort());
+        }
+        close() {
+          const s = state(this);
+          if (s.state === "closed") throw invalid();
+          cancel(s,true,abort());
+        }
+      }
+      Object.defineProperty(Codec,"name",{value:kind,configurable:true});
+      Object.defineProperty(Codec,"isConfigSupported",{enumerable:true});
+      return tag(Codec,kind);
+    }
+    return {
+      AudioDecoder:make("AudioDecoder",true,false), VideoDecoder:make("VideoDecoder",false,false),
+      AudioEncoder:make("AudioEncoder",true,true), VideoEncoder:make("VideoEncoder",false,true)
+    };
+  }
+
+  // Still image decoding uses the same bitmap decoder and limits as the
+  // canvas pipeline. Metadata and pixel decoding have separate lifetimes.
+  function images() {
+    const token = {};
+    const decoder = o => get(o,"ImageDecoder");
+    const tracks = o => get(o,"ImageTrackList").owner;
+    const track = o => get(o,"ImageTrack").owner;
+    const supported = type => type === "image/png" || type === "image/jpeg";
+    const aborted = () => new DOMException("Image decoding aborted","AbortError");
+    const invalid = () => new DOMException("Invalid image decoder state","InvalidStateError");
+    const encoding = () => new DOMException("Invalid image data","EncodingError");
+    const mime = value => {
+      if (typeof value === "symbol") error("Expected a MIME type");
+      return String(value).replace(/[A-Z]/g,c=>c.toLowerCase());
+    };
+    function cancel(s) {
+      for (const reject of s.pending) reject(aborted());
+      s.pending.clear();
+    }
+    class ImageTrack {
+      constructor(key=undefined,owner) {
+        if (key !== token) error("Illegal constructor");
+        states.set(this,{kind:"ImageTrack",owner});
+      }
+      get animated() { track(this); return false; }
+      get frameCount() { track(this); return 1; }
+      get repetitionCount() { track(this); return 0; }
+      get selected() { return track(this).selected; }
+      set selected(value) {
+        const s = track(this);
+        if (s.selected !== !!value && !s.closed) {
+          cancel(s);
+          s.selected = !!value;
+        }
+      }
+    }
+    class ImageTrackList {
+      constructor(key=undefined,owner) {
+        if (key !== token) error("Illegal constructor");
+        states.set(this,{kind:"ImageTrackList",owner});
+      }
+      get ready() {
+        try { return tracks(this).ready; } catch (e) { return Promise.reject(e); }
+      }
+      get length() { return tracks(this).track ? 1 : 0; }
+      get selectedIndex() { return tracks(this).selected ? 0 : -1; }
+      get selectedTrack() {
+        const s = tracks(this);
+        return s.selected ? s.track : null;
+      }
+    }
+    async function collect(s) {
+      let length = 0;
+      const parts = [];
+      while (!s.closed) {
+        const {value,done} = await s.reader.read();
+        if (done) break;
+        if (!(value instanceof U8) || value.length > LIMIT-length) throw encoding();
+        length += value.length;
+        parts.push(new U8(value));
+      }
+      if (s.closed) throw aborted();
+      const data = new U8(length);
+      let offset = 0;
+      for (const part of parts) {
+        data.set(part,offset);
+        offset += part.length;
+      }
+      s.data = data.buffer;
+      s.complete = true;
+    }
+    async function metadata(s) {
+      if (!supported(s.type)) throw new DOMException("Unsupported image type","NotSupportedError");
+      await s.completed;
+      if (s.closed) throw aborted();
+      const bytes = new U8(s.data);
+      if (s.type === "image/png") {
+        if (bytes.length < 33 || ![137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82].every((v,i)=>bytes[i]===v))
+          throw encoding();
+        const header = new DataView(s.data);
+        if (!header.getUint32(16) || !header.getUint32(20)) throw encoding();
+      } else if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw encoding();
+      s.track = new ImageTrack(token,s);
+      s.selected = true;
+      Object.defineProperty(s.tracks,0,{value:s.track,enumerable:true,configurable:true});
+    }
+    async function pixels(s,index,request) {
+      await s.ready;
+      if (!s.pending.has(request)) throw aborted();
+      if (!s.selected) throw invalid();
+      if (s.failure) throw s.failure;
+      if (index) throw new RangeError("Frame index out of bounds");
+      const blob = new Blob([s.data],{type:s.type});
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(blob,s.options);
+        if (!s.pending.has(request)) throw aborted();
+        return {image:new VideoFrame(bitmap,{timestamp:0}),complete:true};
+      } catch (e) {
+        if (!s.pending.has(request)) throw aborted();
+        s.failure = encoding();
+        throw s.failure;
+      } finally { bitmap?.close(); }
+    }
+    class ImageDecoder {
+      constructor(init) {
+        dict(init);
+        const options = {colorSpaceConversion:choice(init.colorSpaceConversion ?? "default",["default","none"])};
+        const data = init.data, h = init.desiredHeight, w = init.desiredWidth;
+        if ((h === undefined) !== (w === undefined)) error("Incomplete image dimensions");
+        if (h !== undefined) {
+          options.resizeHeight = integer(h,1);
+          options.resizeWidth = integer(w,1);
+        }
+        const list = transfers(init.transfer);
+        if (init.type === undefined) error("Missing image type");
+        const type = mime(init.type);
+        const s = {kind:"ImageDecoder",type,options,pending:new Set(),closed:false,selected:false,track:null};
+        if (data instanceof ReadableStream) {
+          if (data.locked) error("Image stream already locked");
+          s.reader = data.getReader();
+          for (const item of list) transfer.call(item,0);
+          s.complete = false;
+          s.completed = collect(s);
+        } else {
+          if (!bytes(data).length) error("Empty image");
+          s.data = acquire(data,null,list);
+          s.complete = true;
+          s.completed = Promise.resolve();
+        }
+        s.tracks = new ImageTrackList(token,s);
+        states.set(this,s);
+        s.queue = Promise.resolve();
+        s.ready = metadata(s);
+        s.ready.catch(()=>{});
+      }
+      static async isTypeSupported(type) {
+        if (!arguments.length) error("Missing image type");
+        return supported(mime(type));
+      }
+      get type() { return decoder(this).type; }
+      get complete() { return decoder(this).complete; }
+      get completed() {
+        try { return decoder(this).completed; } catch (e) { return Promise.reject(e); }
+      }
+      get tracks() { return decoder(this).tracks; }
+      async decode(options={}) {
+        const s = decoder(this);
+        const index = integer(dict(options ?? {}).frameIndex ?? 0);
+        if (s.closed || (s.track && !s.selected)) throw invalid();
+        return new Promise((resolve,reject)=>{
+          s.pending.add(reject);
+          // Decode in request order. An earlier fatal decoding error takes
+          // precedence over later range checks, including buffered images.
+          const run = () => pixels(s,index,reject);
+          s.queue = s.queue.then(run).then(resolve,reject).finally(()=>s.pending.delete(reject));
+        });
+      }
+      reset() { cancel(decoder(this)); }
+      close() {
+        const s = decoder(this);
+        if (s.closed) return;
+        cancel(s);
+        s.closed = true;
+        s.reader?.cancel().catch(()=>{});
+        s.data = s.track = null;
+        s.type = "";
+        s.selected = false;
+        delete s.tracks[0];
+      }
+    }
+    Object.defineProperty(ImageDecoder,"isTypeSupported",{enumerable:true});
+    return {ImageDecoder:tag(ImageDecoder,"ImageDecoder"),ImageTrack:tag(ImageTrack,"ImageTrack"),
+      ImageTrackList:tag(ImageTrackList,"ImageTrackList")};
+  }
+
+  // Signaling data is independent of a live peer connection. Parse SDP
+  // only into derived attributes. The original string is always signaled.
+  function signaling() {
+    const str = value => typeof value === "symbol" ? error("Expected a string") : String(value);
+    const usv = value => str(value).toWellFormed();
+    const text = (v,d="") => v === undefined ? d : str(v);
+    const opt = (v,f) => v == null ? null : f(v);
+    const ushort = v => +v & 65535;
+    function attributes(ctor,names) {
+      const kind = ctor.name;
+      for (const name of names) {
+        const descriptor = {get [name]() { return get(this,kind).meta[name]; }};
+        Object.defineProperty(ctor.prototype,name,Object.getOwnPropertyDescriptor(descriptor,name));
+      }
+      return tag(ctor,ctor.name);
+    }
+    class RTCSessionDescription {
+      constructor(init) {
+        dict(init);
+        const sdp = text(init.sdp);
+        const type = choice(init.type,["offer","answer","pranswer","rollback"]);
+        states.set(this,{kind:"RTCSessionDescription",meta:{type,sdp}});
+      }
+      toJSON() { return {...get(this,"RTCSessionDescription").meta}; }
+    }
+    attributes(RTCSessionDescription,["type","sdp"]);
+
+    // RFC 8839 section 5.1 and RFC 6544 section 4.5. Extended attributes
+    // are pairs of tokens and follow all transport-specific attributes.
+    function address(s) {
+      if (s.includes(":")) {
+        if (!/^[0-9A-Fa-f:.]+$/.test(s)) return false;
+        try { new URL("http://["+s+"]/"); return true; } catch { return false; }
+      }
+      if (/^[0-9.]+$/.test(s)) {
+        const parts = s.split(".");
+        return parts.length === 4 && parts.every(p=>/^[0-9]{1,3}$/.test(p) && +p <= 255);
+      }
+      return s.length <= 254 && s.replace(/\.$/,"").split(".").every(
+        p=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(p));
+    }
+    const port = s => /^[0-9]{1,5}$/.test(s) && +s <= 65535;
+    function parseCandidate(raw) {
+      if (!/^candidate:[A-Za-z0-9+/]{1,32} /i.test(raw) || /[\0\t\r\n]/.test(raw)) return;
+      const parts = raw.split(" ");
+      if (parts.length < 8 || parts.length % 2 || parts.includes("")) return;
+      const [prefix,component,transport,priority,host,p,typ,kind] = parts;
+      const protocol = transport.toLowerCase(), type = kind.toLowerCase();
+      if (!/^\d{1,3}$/.test(component) || +component < 1 || +component > 256 ||
+          !/^\d{1,10}$/.test(priority) || +priority < 1 || +priority > 2147483647 ||
+          !["tcp","udp"].includes(protocol) || !address(host) || !port(p) ||
+          typ.toLowerCase() !== "typ" || !["host","srflx","prflx","relay"].includes(type)) return;
+      let i = 8, relatedAddress = null, relatedPort = null, tcpType = null;
+      if (type !== "host") {
+        if (parts[i++]?.toLowerCase() !== "raddr" || !address(parts[i])) return;
+        relatedAddress = parts[i++];
+        if (parts[i++]?.toLowerCase() !== "rport" || !port(parts[i])) return;
+        relatedPort = +parts[i++];
+      }
+      if (protocol === "tcp" && (type !== "relay" || parts[i]?.toLowerCase() === "tcptype")) {
+        if (parts[i++]?.toLowerCase() !== "tcptype") return;
+        tcpType = parts[i++].toLowerCase();
+        if (!["active","passive","so"].includes(tcpType)) return;
+      }
+      return {foundation:prefix.slice(10),component:[null,"rtp","rtcp"][+component] ?? null,
+        protocol,priority:+priority,address:host,port:+p,type,tcpType,relatedAddress,relatedPort};
+    }
+    const derived = ["foundation","component","protocol","priority","address","port","type",
+      "tcpType","relatedAddress","relatedPort"];
+    class RTCIceCandidate {
+      constructor(options={}) {
+        const init = dict(options ?? {});
+        const candidate = text(init.candidate);
+        const relayProtocol = opt(init.relayProtocol,v=>choice(v,["udp","tcp","tls"]));
+        const sdpMLineIndex = opt(init.sdpMLineIndex,ushort);
+        const sdpMid = opt(init.sdpMid,str);
+        const url = opt(init.url,usv);
+        const usernameFragment = opt(init.usernameFragment,str);
+        if (sdpMid === null && sdpMLineIndex === null) error("Missing ICE media identifier");
+        const meta = {candidate,sdpMid,sdpMLineIndex,usernameFragment,relayProtocol,url};
+        const parsed = parseCandidate(candidate);
+        for (const name of derived) meta[name] = parsed?.[name] ?? null;
+        states.set(this,{kind:"RTCIceCandidate",meta});
+      }
+      toJSON() {
+        const {candidate,sdpMid,sdpMLineIndex,usernameFragment} = get(this,"RTCIceCandidate").meta;
+        return {candidate,sdpMid,sdpMLineIndex,usernameFragment};
+      }
+    }
+    attributes(RTCIceCandidate,["candidate","sdpMid","sdpMLineIndex",...derived,"usernameFragment","relayProtocol","url"]);
+
+    class RTCError extends DOMException {
+      constructor(init,message="") {
+        dict(init);
+        const errorDetail = choice(init.errorDetail,["data-channel-failure","dtls-failure","fingerprint-failure",
+          "sctp-failure","sdp-syntax-error","hardware-encoder-not-available","hardware-encoder-error"]);
+        const signed = v => v === undefined ? null : +v|0;
+        const unsigned = v => v === undefined ? null : +v>>>0;
+        const meta = {errorDetail,receivedAlert:unsigned(init.receivedAlert),sctpCauseCode:signed(init.sctpCauseCode),
+          sdpLineNumber:signed(init.sdpLineNumber),sentAlert:unsigned(init.sentAlert)};
+        super(str(message),"OperationError");
+        states.set(this,{kind:"RTCError",meta});
+      }
+    }
+    attributes(RTCError,["errorDetail","sdpLineNumber","sctpCauseCode","receivedAlert","sentAlert"]);
+    class RTCErrorEvent extends Event {
+      constructor(type,init) {
+        const value = dict(init).error;
+        get(value,"RTCError");
+        super(type,init);
+        states.set(this,{kind:"RTCErrorEvent",meta:{error:value}});
+      }
+    }
+    attributes(RTCErrorEvent,["error"]);
+    class RTCPeerConnectionIceEvent extends Event {
+      constructor(type,init={}) {
+        if (!arguments.length) error("Missing event type");
+        const options = dict(init ?? {});
+        const candidate = options.candidate ?? null;
+        if (candidate !== null) get(candidate,"RTCIceCandidate");
+        const url = options.url === undefined ? null : usv(options.url);
+        super(type,options);
+        states.set(this,{kind:"RTCPeerConnectionIceEvent",meta:{candidate,url}});
+      }
+    }
+    attributes(RTCPeerConnectionIceEvent,["candidate","url"]);
+    class RTCPeerConnectionIceErrorEvent extends Event {
+      constructor(type,init) {
+        dict(init);
+        const address = opt(init.address,str), code = init.errorCode;
+        if (code === undefined) error("Missing ICE error code");
+        const meta = {address,errorCode:ushort(code),errorText:usv(text(init.errorText)),
+          port:opt(init.port,ushort),url:usv(text(init.url))};
+        super(type,init);
+        states.set(this,{kind:"RTCPeerConnectionIceErrorEvent",meta});
+      }
+    }
+    attributes(RTCPeerConnectionIceErrorEvent,["address","port","url","errorCode","errorText"]);
+    class RTCDTMFToneChangeEvent extends Event {
+      constructor(type,init={}) {
+        if (!arguments.length) error("Missing event type");
+        const options = dict(init ?? {});
+        const tone = text(options.tone);
+        super(type,options);
+        states.set(this,{kind:"RTCDTMFToneChangeEvent",meta:{tone}});
+      }
+    }
+    attributes(RTCDTMFToneChangeEvent,["tone"]);
+    return {RTCIceCandidate,RTCSessionDescription,RTCError,RTCErrorEvent,
+      RTCPeerConnectionIceEvent,RTCPeerConnectionIceErrorEvent,RTCDTMFToneChangeEvent};
+  }
+
+  const api = {...constructors,codec,tools};
+  // Avoid creating codecs or touching EventTarget for unrelated media globals.
+  function family(keys,create,windowOnly=false) {
+    let interfaces;
+    for (const key of keys) Object.defineProperty(api,key,{get() {
+      if (windowOnly ? !windowRealm :
+          (!secure || (!windowRealm && typeof DedicatedWorkerGlobalScope === "undefined"))) return undefined;
+      return (interfaces ??= create())[key];
+    }});
+  }
+  family(["AudioDecoder","AudioEncoder","VideoDecoder","VideoEncoder"],codecs);
+  family(["ImageDecoder","ImageTrack","ImageTrackList"],images);
+  family(["RTCIceCandidate","RTCSessionDescription","RTCError","RTCErrorEvent",
+    "RTCPeerConnectionIceEvent","RTCPeerConnectionIceErrorEvent","RTCDTMFToneChangeEvent"],signaling,true);
+  return api;
 };

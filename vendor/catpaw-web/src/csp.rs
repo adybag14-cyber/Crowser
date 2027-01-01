@@ -222,6 +222,23 @@ pub fn trusted_sinks(page: &PageState) -> bool {
         .any(requires_trusted)
 }
 
+/// An adopted node can have a different active document from its wrapper.
+/// Only consult an accessible, live document. Detached documents use the
+/// caller's policy. Never reuse a default policy across distinct globals.
+pub fn peer_trusted_sink(
+    page: &PageState,
+    node: NodeId,
+    sink: &str,
+    trusted: bool,
+) -> Option<bool> {
+    let doc = page.dom.borrow().owner_document(node);
+    if doc == page.document() {
+        return None;
+    }
+    let peer = crate::frames::peer_page(page, doc)?;
+    Some(trusted || !trusted_sinks(&peer) || report_untrusted_input(&peer, sink, ""))
+}
+
 /// The default policy already had the opportunity to supply an approved
 /// value. Fire a violation for each applicable policy even in report mode.
 pub fn report_untrusted_input(page: &PageState, sink: &str, input: &str) -> bool {

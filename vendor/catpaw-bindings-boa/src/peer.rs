@@ -682,7 +682,7 @@ fn invoke_property(
     binding: &Bound,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    invoke(this, args, binding, ctx, false)
+    invoke(this, args, binding, ctx, None)
 }
 
 // In Boa a constructable native function receives newTarget instead of
@@ -699,6 +699,65 @@ fn apply_callable(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     target.call(&JsValue::undefined(), &forwarded, ctx)
 }
 
+// When the caller supplies an independent newTarget, resolve its prototype
+// in the caller before constructing the object in the exporting window.
+// A primitive prototype selects the intrinsic in the newTarget's realm.
+// Use the engine's GetFunctionRealm for bound functions and proxies without
+// invoking the user's prototype getter twice.
+fn wasm_prototype(ctx: &mut Context, target: &JsObject, key: &str) -> JsResult<JsValue> {
+    let proto = target.get(js_string!("prototype"), ctx)?;
+    if proto.is_object() {
+        return Ok(proto);
+    }
+    let rt = runtime(ctx);
+    let frame = if let Some(lease) = imported(ctx, target) {
+        bound_context(ctx, &lease)?;
+        Some(lease.frame)
+    } else {
+        let probe = JsProxy::builder(target.clone())
+            .get(|_, _, _| Ok(JsValue::undefined()))
+            .build(ctx)?;
+        let object = ctx
+            .intrinsics()
+            .constructors()
+            .object()
+            .constructor()
+            .clone();
+        let proto = object
+            .construct(&[], Some(&probe.into()), ctx)?
+            .prototype()
+            .ok_or_else(gone)?;
+        if JsObject::equals(
+            &proto,
+            &ctx.intrinsics().constructors().object().prototype(),
+        ) {
+            return wasm::default_prototype(ctx, key);
+        }
+        rt.frame_intrinsics
+            .borrow()
+            .iter()
+            .find_map(|(&doc, view)| {
+                if !JsObject::equals(&proto, &view.global.prototype()?) {
+                    return None;
+                }
+                let element = rt.page.frames.document_owner(doc)?;
+                rt.page.frames.child_of(element)
+            })
+    }
+    .ok_or_else(gone)?;
+    let WindowRef::Remote(id) = with_cx(ctx, |cx| catpaw_web::frames::window_of(cx, frame)) else {
+        return Err(gone());
+    };
+    let (epoch, cell) = endpoint(ctx, id).ok_or_else(gone)?;
+    borrow_context(&cell, |source| {
+        let proto = wasm::default_prototype(source, key)?;
+        if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+            return Err(gone());
+        }
+        transfer_property(source, ctx, &proto)
+    })
+}
+
 fn invoke_constructable(
     new_target: &JsValue,
     args: &[JsValue],
@@ -707,9 +766,15 @@ fn invoke_constructable(
 ) -> JsResult<JsValue> {
     if new_target.is_undefined() {
         let (this, values) = args.split_first().ok_or_else(illegal_invocation)?;
-        invoke(this, values, binding, ctx, false)
+        invoke(this, values, binding, ctx, None)
     } else {
-        invoke(&JsValue::undefined(), args, binding, ctx, true)
+        invoke(
+            &JsValue::undefined(),
+            args,
+            binding,
+            ctx,
+            new_target.as_object(),
+        )
     }
 }
 
@@ -718,9 +783,9 @@ fn invoke(
     args: &[JsValue],
     binding: &Bound,
     ctx: &mut Context,
-    construct: bool,
+    new_target: Option<JsObject>,
 ) -> JsResult<JsValue> {
-    if !construct
+    if new_target.is_none()
         && let Some(slot) = binding.key.database_method
         && let Some(local) = indexed_db::local_method(ctx, this, slot)?
     {
@@ -732,6 +797,22 @@ fn invoke(
         Err(_) if binding.key.inactive_noop => return Ok(JsValue::undefined()),
         Err(error) => return Err(error),
     };
+    let mut prototype = None;
+    if let Some(target) = &new_target
+        && !imported(ctx, target).is_some_and(|lease| Rc::ptr_eq(&lease, &binding.key))
+    {
+        let key = borrow_context(&cell, |peer| {
+            let callable = runtime(peer)
+                .peers
+                .original(&binding.key)
+                .ok_or_else(gone)?;
+            Ok(wasm::constructor_key(peer, &callable))
+        })?;
+        if let Some(key) = key {
+            prototype = Some((key, wasm_prototype(ctx, target, key)?));
+            bound_context(ctx, &binding.key)?;
+        }
+    }
     borrow_context(&cell, |peer| {
         let rt = runtime(peer);
         let callable = rt.peers.original(&binding.key).ok_or_else(gone)?;
@@ -743,12 +824,29 @@ fn invoke(
             .map(|v| transfer_property(ctx, peer, v))
             .collect::<JsResult<Vec<_>>>()?;
         bound_context(ctx, &binding.key)?;
+        // Forward only a checked wrapper, never a raw cross-context handle.
+        let surrogate = if let Some((_, proto)) = &prototype {
+            let proto = transfer_property(ctx, peer, proto)?;
+            let target = function(
+                peer,
+                NativeFunction::from_fn_ptr(|_, _, _| Err(illegal_invocation())),
+                "",
+                0,
+                true,
+            );
+            target.insert_property(js_string!("prototype"), hidden_descriptor(proto));
+            Some(target)
+        } else {
+            None
+        };
         let previous = peer.deadline();
         let limit = previous.into_iter().chain(ctx.deadline()).min();
         peer.set_deadline(limit);
         let result = suspend(ctx, || {
-            if construct {
-                callable.construct(&values, None, peer).map(JsValue::from)
+            if new_target.is_some() {
+                callable
+                    .construct(&values, surrogate.as_ref(), peer)
+                    .map(JsValue::from)
             } else {
                 callable.call(&owner.into(), &values, peer)
             }
@@ -756,7 +854,16 @@ fn invoke(
         peer.set_deadline(previous);
         bound_context(ctx, &binding.key)?;
         let value = result.map_err(|e| relay(e, peer, ctx))?;
-        transfer_property(peer, ctx, &value)
+        let result = transfer_property(peer, ctx, &value)?;
+        // Modules cross this bridge by structured clone, which creates
+        // a fresh local module with the receiving realm's default prototype.
+        if let Some(("originalWasmModule", proto)) = &prototype {
+            result
+                .as_object()
+                .ok_or_else(illegal_invocation)?
+                .set_prototype(proto.as_object());
+        }
+        Ok(result)
     })
 }
 
