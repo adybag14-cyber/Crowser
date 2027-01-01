@@ -119,6 +119,16 @@ enum Step {
 }
 
 impl Program {
+    /// A previously validated leaf that only applies an operator to
+    /// its two positional arguments. Preserve operand order and cost.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(super) fn binary_reducer(&self) -> Option<(Opcode, u32)> {
+        match self.1? {
+            Direct::Binary(op, 0, 1) => Some((op, self.0.len() as u32)),
+            _ => None,
+        }
+    }
+
     /// Only lower fully decoded small bodies with forward control flow.
     /// Every possible instruction, including an untaken branch, is checked.
     pub(crate) fn decode(code: &CodeBlock) -> Option<Self> {

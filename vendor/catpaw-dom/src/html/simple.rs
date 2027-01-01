@@ -1,4 +1,4 @@
-//! Balanced grouping elements in a normal HTML fragment context.
+//! Balanced grouping and inline elements in a normal HTML fragment context.
 //!
 //! Validate the entire input before touching the arena. Inputs that need
 //! character references, insertion-mode changes, custom element handling,
@@ -6,10 +6,20 @@
 
 use super::*;
 
+const MAX_DEPTH: usize = 128;
+
+// Store only nodes. The depth selects their parent directly during replay,
+// so closing tags require neither a token nor an arena lookup.
 enum Item<'a> {
-    Start(&'a str, Vec<Attr>),
-    Text(&'a str),
-    End,
+    Start(usize, &'a str, Vec<Attr>),
+    Text(usize, &'a str),
+}
+
+fn formatting(name: &str) -> bool {
+    matches!(
+        name,
+        "b" | "i" | "strong" | "em" | "s" | "small" | "u" | "code"
+    )
 }
 
 fn grouping(name: &str) -> bool {
@@ -35,18 +45,17 @@ fn space(c: char) -> bool {
     matches!(c, ' ' | '\n' | '\t' | '\x0c')
 }
 
-fn scan(mut input: &str) -> Option<(Vec<Item<'_>>, usize)> {
+fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
     if input.bytes().any(|b| matches!(b, b'&' | b'\r' | 0)) {
         return None;
     }
-    let mut items = Vec::new();
-    let mut nodes = 0;
+    let mut items = Vec::with_capacity((input.len() / 12).min(8192));
     let mut open = Vec::new();
+    let mut active = 0;
     while !input.is_empty() {
         let Some(tag) = input.strip_prefix('<') else {
             let end = input.find('<').unwrap_or(input.len());
-            nodes += 1;
-            items.push(Item::Text(&input[..end]));
+            items.push(Item::Text(open.len(), &input[..end]));
             input = &input[end..];
             continue;
         };
@@ -56,12 +65,25 @@ fn scan(mut input: &str) -> Option<(Vec<Item<'_>>, usize)> {
                 .strip_prefix(name)?
                 .trim_start_matches(space)
                 .strip_prefix('>')?;
-            items.push(Item::End);
+            active -= usize::from(formatting(name));
             continue;
         }
-        let end = tag.find(|c| c == '>' || space(c))?;
+        let end = tag
+            .bytes()
+            .position(|b| matches!(b, b'>' | b' ' | b'\n' | b'\t' | 12))?;
         let name = &tag[..end];
-        if !grouping(name) || open.len() >= 128 {
+        // Formatting elements always close at the top of the stack.
+        // Keep blocks out of their scope and never exceed the tree
+        // builder's limit of three identical active formatting entries.
+        if formatting(name) {
+            active += 1;
+            if active > 3 {
+                return None;
+            }
+        } else if !grouping(name) || (active != 0 && name != "span") {
+            return None;
+        }
+        if open.len() >= MAX_DEPTH {
             return None;
         }
         input = &tag[end..];
@@ -104,11 +126,10 @@ fn scan(mut input: &str) -> Option<(Vec<Item<'_>>, usize)> {
             attributes.push(Attr::html(key, value));
             input = tail;
         }
+        items.push(Item::Start(open.len(), name, attributes));
         open.push(name);
-        nodes += 1;
-        items.push(Item::Start(name, attributes));
     }
-    open.is_empty().then_some((items, nodes))
+    open.is_empty().then_some(items)
 }
 
 pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<NodeId> {
@@ -117,27 +138,86 @@ pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<Node
     if !element.is_html() || !(name == "body" || grouping(name)) {
         return None;
     }
-    let (items, nodes) = scan(source)?;
-    dom.reserve_nodes(nodes + 1);
+    let items = scan(source)?;
+    dom.reserve_nodes(items.len() + 1);
     let root = dom.create_fragment(FragmentKind::Plain);
-    let mut parent = root;
+    // All nodes, including the plain fragment, are new in this document.
+    // No accepted attribute can set a deferred custom element registry.
+    // Text runs are maximal, so there is no adjacent text to coalesce.
+    let mut parents = [root; MAX_DEPTH + 1];
     for item in items {
         match item {
-            Item::Start(local, attrs) => {
+            Item::Start(depth, local, attrs) => {
                 let mut data = ElementData::new(
                     QualName::new(None, ns!(html), LocalName::from(local)),
                     attrs,
                 );
                 data.script_force_async = false;
                 let child = dom.create(NodeKind::Element(data));
-                note_parser_registry(dom, parent, child);
-                dom.append_child(parent, child);
-                parent = child;
+                dom.append_child(parents[depth], child);
+                parents[depth + 1] = child;
             }
-            Item::Text(text) => append_text(dom, parent, text),
-            Item::End => parent = dom.parent(parent).expect("validated fragment"),
+            Item::Text(depth, text) => {
+                let child = dom.create_text(text);
+                dom.append_child(parents[depth], child);
+            }
         }
     }
-    debug_assert_eq!(parent, root);
     Some(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serialize::to_html;
+
+    #[test]
+    fn balanced_fragments_match_the_tree_builder() {
+        let dom = Rc::new(RefCell::new(Dom::new()));
+        let context = dom.borrow_mut().create_html_element("section", vec![]);
+        for input in [
+            "<div><b>0</b><span>Part 0</span><i>0</i></div>",
+            "π<div class='row even' data-i=\"7\">Item 7</div>\t<div></div>終",
+            "<strong><span lang='fr'>café <i>é</i></span></strong> <code>λ</code>",
+            "<b><b><b>nested</b></b></b><em><u>tail</u></em>",
+            "<aside aria-label='>'><div>abc</div></aside>\n",
+        ] {
+            let fast = parse(&mut dom.borrow_mut(), input, context).unwrap();
+            // Declarative parsing always invokes html5ever. These inputs
+            // cannot contain a declarative shadow root.
+            let full = parse_fragment_with_shadow(&dom, input, context, true, true);
+            let d = dom.borrow();
+            assert_eq!(to_html(&d, fast, true), to_html(&d, full, true), "{input}");
+            for id in d.descendants(fast) {
+                assert_eq!(d.owner_document(id), d.document());
+                assert_eq!(d.root_of(id), fast);
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_fragments_leave_the_arena_untouched() {
+        let mut dom = Dom::new();
+        let div = dom.create_html_element("div", vec![]);
+        let table = dom.create_html_element("table", vec![]);
+        let before = dom.len();
+        for input in [
+            "<div><b>x<i>y</b>z</i></div>",
+            "<b><div></div></b>",
+            "<b><b><b><b>x</b></b></b></b>",
+            "<span title='a' title='b'></span>",
+            "<div>ok</div><p>unclosed",
+            "<b>one &amp; two</b>",
+            "a\rb",
+            "x\0",
+            "<svg></svg>",
+            "<my-item></my-item>",
+            "<span is='x-item'></span>",
+        ] {
+            assert!(parse(&mut dom, input, div).is_none(), "{input}");
+        }
+        assert!(parse(&mut dom, "<b>x</b>", table).is_none());
+        assert!(parse(&mut dom, &"<div>".repeat(MAX_DEPTH + 1), div).is_none());
+        assert_eq!(dom.len(), before);
+    }
 }

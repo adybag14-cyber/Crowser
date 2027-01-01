@@ -227,6 +227,10 @@ impl Shape {
         }
     }
 
+    pub(crate) fn has_default_data_slots(&self, len: usize) -> bool {
+        matches!(&self.inner, Inner::Shared(s) if s.has_default_data_slots(len))
+    }
+
     pub(crate) fn has_enumerable_string(&self) -> bool {
         match &self.inner {
             Inner::Shared(s) => s.has_enumerable_string(),

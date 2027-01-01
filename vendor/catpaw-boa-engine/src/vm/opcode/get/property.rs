@@ -188,7 +188,20 @@ fn invoke_method_fast(
     #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
     {
         let next_pc = context.vm.frame().pc;
-        if crate::vm::opcode::enter_stacked_call(context, usize::from(argc), next_pc) {
+        let mut left = if context.deadline.is_some() {
+            context.deadline_countdown
+        } else {
+            u32::MAX
+        };
+        if crate::vm::opcode::enter_stacked_call(
+            &mut context.vm,
+            usize::from(argc),
+            next_pc,
+            &mut left,
+        ) {
+            if context.deadline.is_some() {
+                context.deadline_countdown = left;
+            }
             return Ok(());
         }
     }

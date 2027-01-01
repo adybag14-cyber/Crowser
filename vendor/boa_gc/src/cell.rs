@@ -121,6 +121,7 @@ impl<T: ?Sized> GcRefCell<T> {
     /// # Panics
     ///
     /// Panics if the value is currently mutably borrowed.
+    #[inline]
     pub fn borrow(&self) -> GcRef<'_, T> {
         match self.try_borrow() {
             Ok(value) => value,
@@ -137,6 +138,7 @@ impl<T: ?Sized> GcRefCell<T> {
     ///
     /// Panics if the value is currently borrowed.
     #[track_caller]
+    #[inline]
     pub fn borrow_mut(&self) -> GcRefMut<'_, T> {
         match self.try_borrow_mut() {
             Ok(value) => value,
@@ -155,6 +157,7 @@ impl<T: ?Sized> GcRefCell<T> {
     /// # Errors
     ///
     /// Returns an `Err` if the value is currently mutably borrowed.
+    #[inline]
     pub fn try_borrow(&self) -> Result<GcRef<'_, T>, BorrowError> {
         if self.borrow.get().borrowed() == BorrowState::Writing {
             return Err(BorrowError);
@@ -182,6 +185,7 @@ impl<T: ?Sized> GcRefCell<T> {
     /// # Errors
     ///
     /// Returns an `Err` if the value is currently borrowed.
+    #[inline]
     pub fn try_borrow_mut(&self) -> Result<GcRefMut<'_, T>, BorrowMutError> {
         if self.borrow.get().borrowed() != BorrowState::Unused {
             return Err(BorrowMutError);
@@ -260,6 +264,7 @@ struct BorrowGcRef<'a> {
 }
 
 impl Drop for BorrowGcRef<'_> {
+    #[inline]
     fn drop(&mut self) {
         debug_assert_eq!(self.borrow.get().borrowed(), BorrowState::Reading);
         self.borrow.set(self.borrow.get().sub_reading());
@@ -410,6 +415,7 @@ struct BorrowGcRefMut<'a> {
 }
 
 impl Drop for BorrowGcRefMut<'_> {
+    #[inline]
     fn drop(&mut self) {
         debug_assert_eq!(self.borrow.get().borrowed(), BorrowState::Writing);
         self.borrow.set(BorrowFlag(UNUSED));

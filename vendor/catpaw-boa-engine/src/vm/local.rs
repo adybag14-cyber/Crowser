@@ -1,8 +1,10 @@
-//! Execute runs of small operands that cannot invoke JS, change the
-//! active frame, suspend, or throw. There is no second bytecode format.
+//! Execute runs of small operands that cannot reenter JS, suspend or
+//! throw. Guarded frame transfers happen between single-frame runs.
 //! The full handler sees the first instruction that did not run, including
 //! a failed property guard or a wide operand. The limit ends at the next
 //! interrupt poll. Traced and asynchronous execution stay single-step.
+mod reduction;
+
 use super::{Constant, InlineCache, Opcode, Vm, opcode};
 use crate::{
     Context, JsValue,
@@ -92,6 +94,12 @@ fn binary(op: Opcode, a: &JsValue, b: &JsValue) -> Option<JsValue> {
 }
 
 #[inline(always)]
+fn number<T: opcode::Argument + Into<JsValue>>(bytes: &[u8], pc: usize) -> (JsValue, usize) {
+    let (value, next) = T::decode(bytes, pc);
+    (value.into(), next)
+}
+
+#[inline(always)]
 fn immediate_arguments(bytes: &[u8]) -> Option<(u8, Option<u8>)> {
     use Opcode as O;
     match bytes {
@@ -170,7 +178,8 @@ fn try_local_call(
         if let Some(func) = obj.downcast_ref::<OrdinaryFunction>() {
             let code = func.codeblock();
             let program = code.leaf.get()?.as_ref()?;
-            return program.evaluate_fast(code, func.realm(), args);
+            let (value, cost) = program.evaluate_fast(code, func.realm(), args)?;
+            return Some((value, cost + 1));
         }
         let tag = obj.downcast_ref::<NativeFunctionObject>()?.fast_tag;
         invoke_builtin(tag, this, args, realm).map(|v| (v, 1))
@@ -178,11 +187,45 @@ fn try_local_call(
 }
 
 impl Vm {
-    /// Return the next PC, the opcode to dispatch normally, and the
-    /// number of original instructions already executed. Every branch is
-    /// charged. No borrowed value escapes a register or stack mutation.
-    #[inline(never)]
+    /// Keep ordinary calls and returns inside the same interrupt budget.
+    /// A frame change ends all loans of its code, registers and arguments.
+    /// On a miss the caller still owns the uncharged instruction at pc.
+    #[inline]
     pub(super) fn local_steps(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
+        let mut left = limit;
+        loop {
+            let (pc, next, charged) = self.local_frame(left);
+            left -= charged;
+            #[cfg(not(feature = "native-backtrace"))]
+            if left != 0 {
+                let mut after = left - 1;
+                let changed = match next {
+                    Some(Opcode::Call) => {
+                        let argc = self.frame().code_block.bytecode.bytes[pc + 1];
+                        argc < 254
+                            && opcode::enter_stacked_call(
+                                self,
+                                usize::from(argc),
+                                (pc + 2) as u32,
+                                &mut after,
+                            )
+                    }
+                    Some(op @ (Opcode::SetAccumulator | Opcode::CheckReturn)) => {
+                        opcode::transfer_return(self, pc, op == Opcode::SetAccumulator, &mut after)
+                    }
+                    _ => false,
+                };
+                if changed {
+                    left = after;
+                    continue;
+                }
+            }
+            return (pc, next, limit - left);
+        }
+    }
+
+    #[inline(never)]
+    fn local_frame(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
         // Neither frame depth nor the journal changes during a local run.
         // Leave over-limit calls to the normal throwing handler.
         let can_call = !cfg!(any(
@@ -350,10 +393,19 @@ impl Vm {
                     };
                     pc += 2;
                 }
-                O::StoreInt8 => {
+                O::StoreInt8 | O::StoreInt16 | O::StoreInt32 | O::StoreFloat | O::StoreDouble => {
+                    // Only the destination is variable-width. Decode the
+                    // immediate with the same reader as ordinary dispatch.
                     let dst = reg!(1);
-                    stack[dst] = i32::from(bytes[pc + 2] as i8).into();
-                    pc += 3;
+                    let (value, next) = match op {
+                        O::StoreInt8 => number::<i8>(bytes, pc + 2),
+                        O::StoreInt16 => number::<i16>(bytes, pc + 2),
+                        O::StoreInt32 => number::<i32>(bytes, pc + 2),
+                        O::StoreFloat => number::<f32>(bytes, pc + 2),
+                        _ => number::<f64>(bytes, pc + 2),
+                    };
+                    stack[dst] = value;
+                    pc = next;
                 }
                 O::StoreLiteral => {
                     let (dst, index) = (reg!(1), narrow!(2));
@@ -410,6 +462,19 @@ impl Vm {
                         break Some(op);
                     }
                     pc += 4;
+                }
+                O::SetName => {
+                    let [src, index] = operands!(2);
+                    let locator = &code.bindings[index];
+                    let Some(env) = Context::frame_environment(frame, locator) else {
+                        break Some(op);
+                    };
+                    let slot = locator.binding_index();
+                    if env.get(slot).is_none() {
+                        break Some(op);
+                    }
+                    env.set(slot, stack[rp + src].clone());
+                    pc += 3;
                 }
                 O::PutLexicalValue => {
                     let (src, binding) = (reg!(1), narrow!(2));
@@ -479,6 +544,24 @@ impl Vm {
                 }
                 O::PushFromRegister | O::TakeToStack => {
                     let src = reg!(1);
+                    if op == O::PushFromRegister
+                        && left >= 3
+                        && let Some(&[p1, b, p2, c]) = bytes.get(pc + 2..pc + 6)
+                        && p1 == O::PushFromRegister as u8
+                        && p2 == p1
+                        && b < 254
+                        && c < 254
+                    {
+                        let values = [
+                            stack[src].clone(),
+                            stack[rp + usize::from(b)].clone(),
+                            stack[rp + usize::from(c)].clone(),
+                        ];
+                        stack.extend(values);
+                        left -= 3;
+                        pc += 6;
+                        continue;
+                    }
                     let v = if op == O::TakeToStack {
                         std::mem::take(&mut stack[src])
                     } else {
@@ -577,6 +660,24 @@ impl Vm {
                     stack[dst] = value;
                     pc += 4;
                 }
+                O::StoreNewArray => {
+                    let dst = reg!(1);
+                    stack[dst] = opcode::StoreNewArray::create(&frame.realm);
+                    pc += 2;
+                }
+                O::CopyDataProperties => {
+                    let [target, source] = operands!(2);
+                    // The exclusion list starts with a fixed-width u32 length.
+                    if bytes.get(pc + 3..pc + 7) != Some(&[0; 4][..])
+                        || !opcode::CopyDataProperties::copy_record(
+                            &stack[rp + target],
+                            &stack[rp + source],
+                        )
+                    {
+                        break Some(op);
+                    }
+                    pc += 7;
+                }
                 O::StoreEmptyObject => {
                     let dst = reg!(1);
                     let obj = frame
@@ -620,7 +721,7 @@ impl Vm {
                 }
                 O::InvokeNamed | O::InvokeNamedArg | O::Call
                     if can_call
-                        && left >= super::leaf::MAX_LEAF_STEPS
+                        && left > super::leaf::MAX_LEAF_STEPS
                         && stack.len() < self.runtime_limits.stack_size_limit() =>
                 {
                     let (result, cost) = if op == O::Call {
@@ -694,11 +795,57 @@ impl Vm {
                     pc += 4;
                 }
                 O::IncrementLoopIteration => {
-                    if frame.loop_iteration_count > self.runtime_limits.loop_iteration_limit() {
+                    let loop_limit = self.runtime_limits.loop_iteration_limit();
+                    if frame.loop_iteration_count > loop_limit {
                         break Some(op);
+                    }
+                    // Probe infrequently on ordinary loops and once on
+                    // resuming a long reduction after an interrupt poll.
+                    if left >= 32
+                        && (frame.loop_iteration_count & 63 == 0 || limit - left < 32)
+                        && let Some((cost, iterations)) = reduction::run(
+                            frame,
+                            pc,
+                            left,
+                            loop_limit,
+                            can_call
+                                && stack.len().saturating_add(4)
+                                    < self.runtime_limits.stack_size_limit(),
+                            &mut stack[rp..],
+                        )
+                    {
+                        frame.loop_iteration_count =
+                            frame.loop_iteration_count.wrapping_add(iterations);
+                        left -= cost;
+                        continue;
                     }
                     frame.loop_iteration_count = frame.loop_iteration_count.wrapping_add(1);
                     pc += 1;
+                    // Consume the in-place integer update and comparison
+                    // together. On overflow or coercion resume at Inc.
+                    if left >= 3
+                        && let Some(&[step, dst, src, cmp, a, b, c, d, lhs, rhs]) =
+                            bytes.get(pc..pc + 10)
+                        && step == O::Inc as u8
+                        && dst == src
+                        && src == lhs
+                        && src < 254
+                        && cmp == O::JumpIfNotLessThan as u8
+                        && rhs < 254
+                        && rhs != src
+                        && let Some(n) = stack[rp + usize::from(src)]
+                            .as_i32()
+                            .and_then(|x| x.checked_add(1))
+                        && let Some(end) = stack[rp + usize::from(rhs)].as_i32()
+                    {
+                        stack[rp + usize::from(dst)] = n.into();
+                        pc = if n < end {
+                            pc + 10
+                        } else {
+                            u32::from_le_bytes([a, b, c, d]) as usize
+                        };
+                        left -= 2;
+                    }
                 }
                 O::TestType => {
                     let (dst, src) = (reg!(1), reg!(2));
@@ -829,3 +976,6 @@ impl Vm {
         (pc, next, limit - left)
     }
 }
+
+#[cfg(test)]
+mod tests;

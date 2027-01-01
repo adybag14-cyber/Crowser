@@ -423,6 +423,7 @@ impl JsObject {
     /// ```
     #[must_use]
     #[track_caller]
+    #[inline]
     pub fn downcast_ref<T: NativeObject>(&self) -> Option<Ref<'_, T>> {
         if self.is::<T>() {
             let obj = self.borrow();
