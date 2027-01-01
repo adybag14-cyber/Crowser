@@ -5,7 +5,10 @@
   const create = (n, tag) => n.ownerDocument.createElementNS(html, tag);
   const indexOf = (list, node) => Array.prototype.indexOf.call(list, node);
   const define = (key, descriptor) => {
-    if (!(key in proto)) Object.defineProperty(proto, key, {
+    if (key in proto) return;
+    if (descriptor.get) Object.defineProperty(descriptor.get,"name",{value:"get "+key});
+    if (descriptor.set) Object.defineProperty(descriptor.set,"name",{value:"set "+key});
+    Object.defineProperty(proto, key, {
       enumerable: true, configurable: true, ...descriptor,
     });
   };

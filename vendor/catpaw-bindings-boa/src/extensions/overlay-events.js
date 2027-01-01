@@ -20,6 +20,9 @@
         get source() { return read(this, "source"); }
     }
     for (const ctor of [ToggleEvent, CommandEvent]) {
+        for (const name of Object.getOwnPropertyNames(ctor.prototype)) {
+            if (name !== "constructor") Object.defineProperty(ctor.prototype, name, {enumerable: true});
+        }
         Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value: ctor.name, configurable: true});
     }
     return {ToggleEvent, CommandEvent};

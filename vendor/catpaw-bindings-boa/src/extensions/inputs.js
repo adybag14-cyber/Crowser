@@ -1,32 +1,13 @@
 (proto, name, selectionChanged) => {
-  const define = (prototype, name, get, set) => {
-    if (prototype && !(name in prototype))
-      Object.defineProperty(prototype, name, { configurable: true, get, set });
-  };
-  const named = (list) => {
-    list.item = (i) => list[i] ?? null;
-    list.namedItem = (key) => list.find((e) => e.id === key || e.name === key) ?? null;
-    return list;
-  };
-  define(proto, "labels", function () {
-    if (name === "HTMLInputElement" && this.type === "hidden") return null;
-    let target = this;
-    let root = target.getRootNode();
-    while (root.host && root.referenceTarget && root.getElementById(root.referenceTarget) === target) {
-      target = root.host;
-      root = target.getRootNode();
-    }
-    return named(Array.from(root.querySelectorAll("label")).filter(label => label.control === target));
-  });
-
   if (name === "HTMLInputElement" || name === "HTMLTextAreaElement") {
     const input = name === "HTMLInputElement";
-    if (input) {
-      define(proto, "indeterminate", function() {
+    if (input && !("indeterminate" in proto)) {
+      const properties = {get indeterminate() {
         return selectionChanged(this, null, undefined);
-      }, function(v) {
+      }, set indeterminate(v) {
         selectionChanged(this, null, Boolean(v));
-      });
+      }};
+      Object.defineProperties(proto,Object.getOwnPropertyDescriptors(properties));
     }
     const selectable = e => !input || ["text","search","url","tel","password"].includes(e.type);
     const state = {
@@ -34,6 +15,10 @@
       set(e, [a,b,direction]) { selectionChanged(e,a,b,direction); }
     };
     const value = Object.getOwnPropertyDescriptor(proto, "value");
+    if (!input) {
+      const length = {get textLength() { return value.get.call(this).length; }};
+      Object.defineProperties(proto,Object.getOwnPropertyDescriptors(length));
+    }
     function get(e) {
       const current = value.get.call(e);
       const parts = state.get(e) || [0,0,"none"];
@@ -55,7 +40,7 @@
       if (a===start && b===end && d===direction) return;
       selectionChanged(e,true);
     }
-    Object.defineProperty(proto,"value",{...value,set(v) {
+    const setter={set value(v) {
       const before=value.get.call(this);
       value.set.call(this,v);
       const after=value.get.call(this);
@@ -64,12 +49,13 @@
         state.set(this,[after.length,after.length,"none"]);
         if (this.ownerDocument.activeElement===this) selectionChanged(this,false);
       }
-    }});
+    }};
+    Object.defineProperty(proto,"value",{...value,set:Object.getOwnPropertyDescriptor(setter,"value").set});
     for (const [index,prop] of ["selectionStart","selectionEnd","selectionDirection"].entries()) {
-      Object.defineProperty(proto,prop,{
-        configurable:true, enumerable:true,
-        get() { return selectable(this)?get(this)[index]:null; },
-        set(v) {
+      const fields={
+        get [prop]() { value.get.call(this);return selectable(this)?get(this)[index]:null; },
+        set [prop](v) {
+          value.get.call(this);
           check(this);
           let [start,end,direction]=get(this);
           if (index===0) { start=v>>>0; end=Math.max(start,end); }
@@ -77,7 +63,8 @@
           if (index===2) direction=String(v);
           update(this,start,end,direction);
         }
-      });
+      };
+      Object.defineProperty(proto,prop,Object.getOwnPropertyDescriptor(fields,prop));
     }
     const methods={
       select() {

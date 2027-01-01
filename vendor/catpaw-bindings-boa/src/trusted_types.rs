@@ -97,7 +97,23 @@ pub(super) fn event_attribute(name: &str) -> bool {
             ) && def.attrs.iter().any(|a| a.name == name)
         }) || matches!(
             name,
-            "onbeforematch"
+            // Event handler content attributes are sinks on any HTML,
+            // SVG or MathML element, including handlers defined by other
+            // specifications and absent from the generated HTML IDL.
+            "onanimationstart"
+                | "onanimationiteration"
+                | "onanimationend"
+                | "onanimationcancel"
+                | "ontransitionrun"
+                | "ontransitionstart"
+                | "ontransitionend"
+                | "ontransitioncancel"
+                | "onbegin"
+                | "onend"
+                | "onrepeat"
+                | "onencrypted"
+                | "onwaitingforkey"
+                | "onbeforematch"
                 | "onbeforetoggle"
                 | "ontoggle"
                 | "oncontextlost"
@@ -435,6 +451,16 @@ pub fn attribute(
     ctx: &mut Context,
 ) -> JsResult<String> {
     // Keep ordinary DOM attributes on the existing conversion path.
+    if namespace.unwrap_or_default().is_empty() && (name == "nonce" || name == "type") {
+        let converted = string_from_js(value, ctx)?;
+        let page = &runtime(ctx).page;
+        if name == "nonce" {
+            csp::nonce_attribute_set(page, id);
+        } else {
+            catpaw_web::canvas::queue_source_update(page, id, name);
+        }
+        return Ok(converted);
+    }
     let name = name.rsplit(':').next().unwrap_or(name);
     if !name.eq_ignore_ascii_case("src")
         && !name.eq_ignore_ascii_case("href")
@@ -471,7 +497,11 @@ pub fn attribute(
         }
         return sink(value, kind, label, false, ctx);
     }
-    string_from_js(value, ctx)
+    let converted = string_from_js(value, ctx)?;
+    if matches!(name, "src" | "href") && matches!(namespace.unwrap_or_default(), "" | XLINK) {
+        catpaw_web::canvas::queue_source_update(&runtime(ctx).page, id, name);
+    }
+    Ok(converted)
 }
 
 pub fn text_content(

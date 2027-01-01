@@ -9,15 +9,14 @@
                  "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch",
                  "badInput", "customError", "valid"];
   for (const [bit, name] of flags.entries()) {
-    Object.defineProperty(ValidityState.prototype, name, {
-      enumerable: true, configurable: true,
-      get() {
-        const state = read(elements.get(this))[1];
-        return bit === 10 ? state === 0 : Boolean(state & (1 << bit));
-      }
+    prop(ValidityState.prototype, name, function() {
+      const state = read(elements.get(this))[1];
+      return bit === 10 ? state === 0 : Boolean(state & (1 << bit));
     });
   }
   function prop(proto,key,get,set) {
+    Object.defineProperty(get,"name",{value:"get "+key});
+    if(set)Object.defineProperty(set,"name",{value:"set "+key});
     Object.defineProperty(proto,key,{get,set,configurable:true,enumerable:true});
   }
   function method(proto,key,fn) {
@@ -70,6 +69,7 @@
     }
     prop(proto,"valueAsNumber",function(){return read(this)[3];},function(x){fromNumber(this,Number(x));});
     prop(proto,"valueAsDate",function(){
+      read(this);
       if(!dateTypes.includes(this.type))return null;
       const n=this.valueAsNumber;
       if (!Number.isFinite(n)) return null;

@@ -27,6 +27,7 @@ struct AvailableImage {
 }
 
 struct ImageRequest {
+    picture: Option<u64>,
     url: String,
     density: f32,
     done: bool,
@@ -237,6 +238,7 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
         cache.requests.borrow_mut().insert(
             node,
             ImageRequest {
+                picture: picture_sources(&cx.dom(), node),
                 url: url.to_owned(),
                 density,
                 serial,
@@ -266,6 +268,63 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
             false,
         );
     }
+}
+
+// A picture's source set includes only the sources before this image.
+// A relevant mutation may select the same URL and still require a new
+// load event. Ignore following siblings and unrelated attributes.
+fn picture_sources(dom: &catpaw_dom::Dom, node: NodeId) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let parent = dom.parent_element(node)?;
+    if !dom.is_html_element(parent, "picture") {
+        return None;
+    }
+    let mut state = DefaultHasher::new();
+    parent.hash(&mut state);
+    for source in dom.child_elements(parent).take_while(|&n| n != node) {
+        if dom.is_html_element(source, "source") {
+            source.hash(&mut state);
+            for attr in ["srcset", "sizes", "media", "type"] {
+                dom.attr(source, attr).hash(&mut state);
+            }
+        }
+    }
+    Some(state.finish())
+}
+
+pub(crate) fn image_button(dom: &catpaw_dom::Dom, node: NodeId) -> bool {
+    dom.is_html_element(node, "input")
+        && dom
+            .attr(node, "type")
+            .is_some_and(|v| v.eq_ignore_ascii_case("image"))
+}
+
+fn svg_image(dom: &catpaw_dom::Dom, node: NodeId) -> bool {
+    dom.element(node)
+        .is_some_and(|e| e.name.ns == catpaw_dom::ns!(svg) && &*e.name.local == "image")
+}
+
+// Attribute conversion precedes the actual DOM write. Read the final
+// attributes in the queued task, so repeated assignments are coalesced
+// by source selection, and failed writes never request the proposed URL.
+pub fn queue_source_update(page: &PageState, node: NodeId, attr: &str) {
+    let dom = page.dom.borrow();
+    let svg = attr == "href" && svg_image(&dom, node);
+    let input = matches!(attr, "src" | "type") && dom.is_html_element(node, "input");
+    if !input && !svg {
+        return;
+    }
+    drop(dom);
+    event_loop::queue_task(page, "image source selection", move |cx| {
+        if !cx.dom().contains(node) {
+            return;
+        }
+        if input && !image_button(&cx.dom(), node) {
+            discard_image(cx.page, node);
+        } else {
+            load_image(cx.page, node);
+        }
+    });
 }
 
 /// A changed or removed source can change the winner for a following img.
@@ -454,6 +513,18 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             };
             crate::responsive::source_with_size(&dom, node, &options, auto)
                 .map(|(src, density)| (src.to_owned(), density))
+        } else if image_button(&dom, node) {
+            dom.attr(node, "src")
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| (s.to_owned(), 1.))
+        } else if svg_image(&dom, node) {
+            dom.element(node)
+                .and_then(|e| {
+                    e.attr("href")
+                        .or_else(|| e.attr_ns(&catpaw_dom::ns!(xlink), "href"))
+                })
+                .filter(|s| !s.trim().is_empty() && !s.trim_start().starts_with('#'))
+                .map(|s| (s.to_owned(), 1.))
         } else if let Some(src) = crate::frames::image_embed(&dom, node) {
             if !dom.is_connected(node) {
                 return;
@@ -515,8 +586,12 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         .attr(node, "crossorigin")
         .map(|v| v.eq_ignore_ascii_case("use-credentials"));
     let policy = image_referrer_policy(page, node);
+    let picture = picture_sources(&page.dom.borrow(), node);
     let same_resource = cache.requests.borrow().get(&node).is_some_and(|r| {
-        r.url == url.as_str() && r.cross_origin == cross_origin && r.policy == policy
+        r.picture == picture
+            && r.url == url.as_str()
+            && r.cross_origin == cross_origin
+            && r.policy == policy
     });
     let same_request = same_resource
         && cache
@@ -578,6 +653,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     cache.requests.borrow_mut().insert(
         node,
         ImageRequest {
+            picture,
             url: url.as_str().to_owned(),
             density,
             done: cached,
@@ -816,7 +892,9 @@ impl Canvases {
                 default_width: 300.,
                 default_height: 150.,
             }
-        } else if crate::frames::image_embed(&page.dom.borrow(), node).is_some() {
+        } else if crate::frames::image_embed(&page.dom.borrow(), node).is_some()
+            || image_button(&page.dom.borrow(), node)
+        {
             let (width, height, ..) = self.natural_info(node);
             catpaw_layout::Intrinsic {
                 width: Some(width as f32),

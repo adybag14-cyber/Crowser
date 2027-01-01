@@ -1077,7 +1077,8 @@
       if(left?.nodeType===3&&right?.nodeType===3&&left!==right){
         s.collapse(left,left.length);
         if(/^[ \u00a0]/.test(right.data))rebalance(s,true,right,0);
-      }else if(at>0&&at<focus.length&&focus.previousSibling?.nodeType===3)
+      }else if(at>0&&at<focus.length&&
+          (focus.previousSibling?.nodeType===3||focus.nextSibling?.nodeType===3))
         rebalance(s,true,focus,at);
       else rebalance(s);
     }else rebalance(s);
@@ -1097,7 +1098,7 @@
   // Snapshot its target before author listeners run, then perform rich-text
   // edits only if the event was not cancelled. The plain value editor
   // cannot represent DOM ranges or line boundaries.
-  const edits=new WeakMap(),softBreak=new WeakSet();
+  const edits=new WeakMap(),softBreak=new WeakSet(),typing=new WeakMap();
   window.addEventListener("keydown",event=>{
     if(!event.isTrusted||event.key!=="Enter")return;
     if(event.shiftKey)softBreak.add(event.target);
@@ -1145,12 +1146,20 @@
     if(!s.rangeCount||host(doc,s)!==root||busy.has(doc))return;
     busy.add(doc);
     try{
+      const previous=typing.get(root);
+      typing.delete(root);
       if(deleting){
         // Author handlers can move the selection during beforeinput.
         // The StaticRange remains a snapshot, but the edit uses the live caret.
         if(deleteSelection(doc,s,root,back,deletionRange(s,root,back)))emit(root,event.inputType);
       }else if(event.inputType==="insertText"){
+        // Replacing a selection in a link or continuing to type inside
+        // it retains the typing style until the insertion point moves.
+        if(!previous||previous.node!==s.focusNode||previous.offset!==s.focusOffset)
+          outsideLink(s,root);
         apply(doc,"inserttext",event.data??"");
+        if(s.isCollapsed&&s.focusNode?.parentElement?.closest("a[href]"))
+          typing.set(root,{node:s.focusNode,offset:s.focusOffset});
       }else{
         const soft=softBreak.has(root)||root.getAttribute("contenteditable")==="plaintext-only"||
           blockOf(s.focusNode,root)?.localName==="pre";
@@ -1236,6 +1245,56 @@
     edge(false);
   }
 
+  // Keyboard typing at either outer edge of a link should not extend
+  // the hyperlink. Respect text on the other side of inline boundaries
+  // and never move out of the current editing host.
+  function outsideLink(s,root){
+    if(!s.isCollapsed)return;
+    let node=s.focusNode;
+    let start=s.focusOffset===0;
+    let end=s.focusOffset===(node.nodeType===3?node.length:node.childNodes.length);
+    while(node&&node!==root&&(start||end)){
+      if(node.localName==="a"&&node.hasAttribute("href")){
+        const parent=node.parentNode;
+        if(editorFor(root.ownerDocument,parent)!==root||style(node).display!=="inline")return;
+        const index=Array.prototype.indexOf.call(parent.childNodes,node);
+        s.collapse(parent,start?index:index+1);
+        return;
+      }
+      start=start&&!node.previousSibling;
+      end=end&&!node.nextSibling;
+      node=node.parentNode;
+    }
+  }
+
+  // A DOM range can point inside a void element. Map it to a visible
+  // caret before the element instead of creating unrendered children.
+  function beforeVoid(r,root){
+    const node=r.startContainer;
+    if(!r.collapsed||node===root||!node.parentNode||
+       !/^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/.test(node.localName))return;
+    const block=style(node).display==="block";
+    let prev=node.previousSibling,stop=node;
+    if(!block){
+      if(prev?.nodeType===3&&/^[ \n\t]+$/.test(prev.data)&&!preservesLines(prev)){
+        if(node.localName==="br"||node.localName==="wbr") {
+          const ws=prev;
+          prev=prev.previousSibling;
+          ws.remove();
+        }else prev.data=" ";
+      }
+      while(prev&&inlineTags.test(prev.localName)&&!prev.firstChild&&
+            style(prev).display==="inline"&&editorFor(root.ownerDocument,prev)===root){
+        stop=prev;
+        prev=prev.previousSibling;
+      }
+      while(prev&&inlineTags.test(prev.localName)&&prev.lastChild)prev=prev.lastChild;
+    }
+    if(!block&&prev?.nodeType===3&&editorFor(root.ownerDocument,prev)===root)r.setStart(prev,prev.length);
+    else r.setStartBefore(node.localName==="br"||node.localName==="input"?node:stop);
+    r.collapse(true);
+  }
+
   function apply(doc,key,value) {
     if(modes[key]){
       const state=config(doc);
@@ -1258,6 +1317,7 @@
     }
     if(!s.rangeCount)s.collapse(el,el.childNodes.length);
     let r=s.getRangeAt(0);
+    if(key==="inserttext")beforeVoid(r,el);
     if(key==="inserttext"&&eraseLines(s,r,el))r=s.getRangeAt(0);
     if(key==="delete"||key==="forwarddelete"){
       const back=key==="delete";

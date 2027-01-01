@@ -18,6 +18,43 @@ fn is_html_whitespace(c: char) -> bool {
 pub use crate::dnd::is_draggable;
 pub(crate) use catpaw_dom::parse_integer;
 
+/// Return a live NodeList that tracks label association and tree order.
+pub fn labels(cx: &Cx<'_>, element: NodeId) -> ObjectId {
+    use crate::collections::{ListSource, node_list};
+    node_list(cx.page, ListSource::Labels(element))
+}
+
+/// Descendants of the requested HTML type in tree order, live across
+/// insertions, moves, and removals (map.areas and datalist.options).
+pub fn descendants(cx: &Cx<'_>, root: NodeId, local: &str) -> ObjectId {
+    use crate::collections::{ListSource, html_collection};
+    html_collection(
+        cx.page,
+        ListSource::TagNameNS {
+            root,
+            namespace: catpaw_dom::ns!(html).to_string(),
+            local: local.to_owned(),
+        },
+    )
+}
+
+fn progress(dom: &catpaw_dom::Dom, node: NodeId) -> (Option<f64>, f64) {
+    let max = dom
+        .attr(node, "max")
+        .and_then(parse_float)
+        .filter(|n| *n > 0.)
+        .unwrap_or(1.);
+    let value = dom
+        .attr(node, "value")
+        .map(|s| parse_float(s).unwrap_or(0.).clamp(0., max));
+    (value, max)
+}
+
+pub fn progress_position(cx: &Cx<'_>, node: NodeId) -> f64 {
+    let (value, max) = progress(&cx.dom(), node);
+    value.map_or(-1., |v| v / max)
+}
+
 /// The obsolete color properties on Document forward only to a body,
 /// never to a frameset or to a detached body from an earlier document.
 pub fn color_body(cx: &Cx<'_>, document: NodeId) -> Option<NodeId> {
@@ -169,7 +206,16 @@ pub fn get_form_enctype(cx: &mut Cx<'_>, this: NodeId) -> Fallible<String> {
 }
 
 pub fn set_string(cx: &mut Cx<'_>, this: NodeId, attr: &str, value: String) -> Fallible<()> {
-    element::set_attr(cx, this, attr, value)
+    // Setting a source via the IDL is a relevant mutation even when
+    // the resolved URL and density are unchanged.
+    if matches!(attr, "src" | "srcset" | "sizes") && cx.dom().is_html_element(this, "img") {
+        crate::canvas::discard_image(cx.page, this);
+    }
+    element::set_attr(cx, this, attr, value)?;
+    if attr == "src" && cx.dom().is_html_element(this, "input") {
+        crate::canvas::queue_source_update(cx.page, this, attr);
+    }
+    Ok(())
 }
 
 pub fn get_nullable_string(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<Option<String>> {
@@ -247,6 +293,13 @@ pub fn get_unsigned_long(
     default: u32,
     limit: &str,
 ) -> Fallible<u32> {
+    if matches!(attr, "width" | "height") && cx.dom().is_html_element(this, "input") {
+        if !crate::canvas::image_button(&cx.dom(), this) {
+            return Ok(0);
+        }
+        let (width, height) = crate::canvas::image_dimensions(cx.page, this);
+        return Ok(if attr == "width" { width } else { height });
+    }
     let positive = limit != "none";
     let default = if positive && default == 0 { 1 } else { default };
     let minimum = if positive { 1 } else { 0 };
@@ -292,6 +345,14 @@ pub fn get_double(
     default: f64,
     limit: &str,
 ) -> Fallible<f64> {
+    if cx.dom().is_html_element(this, "progress") {
+        let (value, max) = progress(&cx.dom(), this);
+        return Ok(if attr == "max" {
+            max
+        } else {
+            value.unwrap_or(0.)
+        });
+    }
     if cx.dom().is_html_element(this, "meter") {
         // Each fallback or bound uses the already normalized endpoints.
         let dom = cx.dom();

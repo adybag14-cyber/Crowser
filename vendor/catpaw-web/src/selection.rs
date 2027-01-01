@@ -339,6 +339,24 @@ fn anchor_and_focus(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<(Boundar
     }))
 }
 
+/// An unmodified horizontal arrow collapses a non-empty selection to
+/// its visual edge. Use the live range rather than the direction in
+/// which the author selected it.
+pub(crate) fn collapse_horizontal(cx: &mut Cx<'_>, host: NodeId, right: bool) -> Fallible<()> {
+    let this = selection(cx);
+    let Some(id) = current(cx, this)? else {
+        return Ok(());
+    };
+    let (start, end) = range::bounds_of(cx, id)?;
+    let inside = |node| node == host || cx.dom().ancestors(node).any(|n| n == host);
+    if start != end && inside(start.node) && inside(end.node) {
+        let rtl = crate::stylesheets::computed_value(cx.page, host, None, "direction") == "rtl";
+        let point = if right != rtl { end } else { start };
+        select(cx, this, point, point)?;
+    }
+    Ok(())
+}
+
 /// Selects from `anchor` to `focus`, whichever comes first in the tree.
 fn select(cx: &mut Cx<'_>, this: ObjectId, anchor: Boundary, focus: Boundary) -> Fallible<()> {
     // Points in different trees (one inside a shadow tree) cannot bound

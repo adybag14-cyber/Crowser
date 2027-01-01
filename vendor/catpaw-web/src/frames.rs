@@ -10,11 +10,14 @@
 //! They are materialized in the receiving realm with local prototypes.
 
 mod features;
+mod geometry;
+pub use geometry::{document_hits, offsets};
 mod policy;
+pub use crate::fetch::cache_storage;
 pub use features::Features;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use catpaw_dom::NodeId;
@@ -398,6 +401,11 @@ pub struct FrameState {
     /// The `iframe` elements whose frames the embedder has been asked to
     /// open and has not reported loaded: each delays the document's `load`.
     pending: RefCell<HashSet<NodeId>>,
+    /// Limit simultaneous network navigations, independently of the
+    /// embedder's cap on live browsing contexts. Queued children still
+    /// have a WindowProxy and block load until completion or removal.
+    fetching: RefCell<HashSet<NodeId>>,
+    waiting: RefCell<VecDeque<FrameCommand>>,
     /// URLs are resolved at attribute assignment, before a later base change.
     lazy: RefCell<HashMap<NodeId, (Option<Url>, Option<String>)>>,
     hidden_embeds: RefCell<HashSet<NodeId>>,
@@ -1013,6 +1021,30 @@ impl FrameState {
         {
             if let Some(element) = self.element_of(frame) {
                 let was_lazy = self.lazy.borrow_mut().remove(&element).is_some();
+                if request.method == "GET"
+                    && let Some(FrameCommand::Open { url, initiator, .. }) = self
+                        .waiting
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|c| matches!(c,FrameCommand::Open{frame:id,..} if *id==frame))
+                {
+                    *url = Some(request.url);
+                    *initiator = request.initiator;
+                    return;
+                }
+                // A form POST needs its entire navigation request. Publish
+                // the pending child before sending that request to it.
+                if request.method != "GET" {
+                    let mut waiting = self.waiting.borrow_mut();
+                    if let Some(index) = waiting
+                        .iter()
+                        .position(|c| matches!(c,FrameCommand::Open{frame:id,..} if *id==frame))
+                        && let Some(command) = waiting.remove(index)
+                    {
+                        self.fetching.borrow_mut().insert(element);
+                        self.push(command);
+                    }
+                }
                 let mut commands = self.commands.borrow_mut();
                 let queued = commands
                     .iter()
@@ -1036,6 +1068,29 @@ impl FrameState {
     pub(crate) fn stop_navigation(&self) {
         self.before_unload_sent.set(false);
         self.push(FrameCommand::Stop);
+    }
+
+    fn cancel_waiting(&self, element: NodeId) {
+        self.waiting
+            .borrow_mut()
+            .retain(|c| !matches!(c, FrameCommand::Open { element: el, .. } if *el == element));
+    }
+
+    fn start_waiting(&self) {
+        // Keep requests in insertion order. Giving load handlers a turn
+        // before admitting another navigation lets them release a context.
+        const PARALLEL_LOADS: usize = 12;
+        let mut fetching = self.fetching.borrow_mut();
+        let mut waiting = self.waiting.borrow_mut();
+        while fetching.len() < PARALLEL_LOADS {
+            let Some(command) = waiting.pop_front() else {
+                break;
+            };
+            if let FrameCommand::Open { element, .. } = &command {
+                fetching.insert(*element);
+            }
+            self.push(command);
+        }
     }
 
     fn push(&self, command: FrameCommand) {
@@ -1648,6 +1703,9 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
         !matches!(c,
         FrameCommand::Open{frame:id,..}|FrameCommand::Navigate{frame:id,..} if *id==frame)
     });
+    if page.frames.pending.borrow().contains(&el) {
+        page.frames.cancel_waiting(el);
+    }
     if deferred {
         page.frames.lazy.borrow_mut().insert(el, (url, srcdoc));
         settle_pending(page, el);
@@ -1657,13 +1715,23 @@ fn open_child(page: &PageState, me: FrameId, el: NodeId, url: Option<Url>, srcdo
     if page.frames.pending.borrow_mut().insert(el) {
         crate::scripting::block_load(page);
     }
-    page.frames.push(FrameCommand::Open {
+    let network = srcdoc.is_none()
+        && url
+            .as_ref()
+            .is_some_and(|u| matches!(u.scheme(), "http" | "https"));
+    let command = FrameCommand::Open {
         frame,
         element: el,
         url,
         srcdoc,
         initiator: None,
-    });
+    };
+    if network && !page.frames.fetching.borrow().contains(&el) {
+        page.frames.waiting.borrow_mut().push_back(command);
+        page.frames.start_waiting();
+    } else {
+        page.frames.push(command);
+    }
 }
 
 /// Check after runnable document tasks, so style, visibility and scroll
@@ -2701,6 +2769,10 @@ pub(crate) fn is_frame_element(dom: &catpaw_dom::Dom, el: NodeId) -> bool {
 /// The element is no longer waiting for its frame.
 fn settle_pending(page: &PageState, el: NodeId) {
     if page.frames.pending.borrow_mut().remove(&el) {
+        page.frames.cancel_waiting(el);
+        if page.frames.fetching.borrow_mut().remove(&el) {
+            page.frames.start_waiting();
+        }
         crate::scripting::unblock_load(page);
     }
 }
@@ -2749,10 +2821,10 @@ pub(crate) fn subtree_removed(page: &PageState, removed: NodeId) {
             .collect()
     };
     for el in elements {
-        settle_pending(page, el);
         if let Some(frame) = page.frames.detach_child(el) {
             page.frames.push(FrameCommand::Close { frame });
         }
+        settle_pending(page, el);
     }
 }
 
