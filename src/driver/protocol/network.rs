@@ -420,7 +420,7 @@ impl Network {
         let result = if remove {
             json!({})
         } else {
-            wire_bytes(&body.data)
+            json!({"bytes": wire_bytes(&body.data)})
         };
         if let Some(key) = collector
             && disown
@@ -1228,6 +1228,37 @@ mod tests {
             assert!(Pattern::parse(&json!({"type":"pattern",key:value})).is_err());
         }
     }
+    #[test]
+    fn get_data_wraps_bytes_and_disowns_only_one_collector() {
+        let mut network = Network::default();
+        for id in ["one", "two"] {
+            network.collectors.insert(
+                id.into(),
+                Collector {
+                    scope: Scope::Global,
+                    kinds: BTreeSet::from(["response".into()]),
+                    limit: 1024,
+                },
+            );
+        }
+        network.bodies.push_back(Body {
+            id: "req".into(),
+            kind: "response",
+            owners: network.collectors.keys().cloned().collect(),
+            data: vec![0xff, 0],
+        });
+        let mut params =
+            json!({"request":"req","collector":"one","dataType":"response","disown":true});
+        assert_eq!(
+            network.data(&params, false).unwrap(),
+            json!({"bytes":{"type":"base64","value":"/wA="}})
+        );
+        assert!(network.data(&params, false).is_err());
+        params["collector"] = "two".into();
+        assert_eq!(network.data(&params, true).unwrap(), json!({}));
+        assert!(network.bodies.is_empty());
+    }
+
     #[test]
     fn header_bytes() {
         for value in ["X\nY", " x", "x\t", "\0"] {

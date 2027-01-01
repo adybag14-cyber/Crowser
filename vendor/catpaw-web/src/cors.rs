@@ -442,7 +442,145 @@ pub(crate) fn resource_allowed(origin: &Origin, response: &NetResponse) -> bool 
         || (!site_key(host).is_empty() && site_key(host) == site_key(resource_host))
 }
 
+fn timing_allowed(origin: &Origin, response: &NetResponse) -> bool {
+    if response.url.origin() == *origin {
+        return true;
+    }
+    let serialized = origin.ascii_serialization();
+    response
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("timing-allow-origin"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(|v| v.trim_matches([' ', '\t']))
+        .any(|v| v == "*" || v == serialized)
+}
+
+fn site_relation(origin: &Origin, url: &Url) -> &'static str {
+    let target = url.origin();
+    if *origin == target {
+        return "same-origin";
+    }
+    if let (Origin::Tuple(scheme, host, _), Origin::Tuple(other, target, _)) = (origin, &target)
+        && scheme == other
+        && (host == target || !site_key(host).is_empty() && site_key(host) == site_key(target))
+    {
+        "same-site"
+    } else {
+        "cross-site"
+    }
+}
+
+/// The classic script and stylesheet loaders need the original headers
+/// and bytes. Route their GET redirects through the same Fetch state
+/// machine, without exposing this internal response to a script caller.
+pub(crate) struct Subresource {
+    transfer: Transfer,
+    reject_redirect: Option<fn(&Url) -> bool>,
+}
+
+impl Subresource {
+    pub(crate) fn prepare(page: &PageState, request: &mut NetRequest) -> Option<Self> {
+        if request.chain != 0
+            || !request.follow_redirects
+            || request.method != "GET"
+            || !matches!(request.url.scheme(), "http" | "https")
+        {
+            return None;
+        }
+        let destination = match request.kind {
+            RequestKind::Script => "script",
+            RequestKind::Style => "style",
+            _ => return None,
+        };
+        let cors = request
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("origin"));
+        let transfer = Transfer::new(
+            page,
+            Outgoing {
+                kind: request.kind,
+                destination,
+                method: request.method.clone(),
+                url: request.url.clone(),
+                force_preflight: false,
+                blob: None,
+                headers: request
+                    .headers
+                    .iter()
+                    .filter(|(k, _)| !k.eq_ignore_ascii_case("origin"))
+                    .cloned()
+                    .collect(),
+                mode: if cors { Mode::Cors } else { Mode::NoCors },
+                credentials: if request.credentials {
+                    Credentials::Include
+                } else {
+                    Credentials::SameOrigin
+                },
+                redirect: Redirect::Follow,
+                referrer: request.referrer.clone(),
+                referrer_policy: ReferrerPolicy::Empty,
+                site: request.site.clone(),
+                body: None,
+            },
+        )
+        .ok()?;
+        // The loader has already applied its per-element referrer policy.
+        request.follow_redirects = false;
+        request.url = without_fragment(transfer.current_url());
+        transfer.fetch_metadata(&mut request.headers, false);
+        Some(Self {
+            transfer,
+            reject_redirect: request.reject_redirect,
+        })
+    }
+
+    pub(crate) fn handle(
+        &mut self,
+        page: &PageState,
+        result: &mut crate::net::NetResult,
+    ) -> Option<NetRequest> {
+        let transfer = &mut self.transfer;
+        let mut info = transfer.timing(page);
+        if let Ok(response) = result {
+            transfer.timing_failed |= !timing_allowed(&transfer.page_origin, response);
+            if is_redirect_status(response.status) && response.header("location").is_some() {
+                let response = std::mem::replace(result, Err("Blocked redirect".into())).ok()?;
+                match transfer.on_response(response) {
+                    Step::Next => {
+                        let (mut request, preflight) = transfer.requests(page);
+                        if preflight.is_none()
+                            && !self
+                                .reject_redirect
+                                .is_some_and(|blocked| blocked(&request.url))
+                        {
+                            request.reject_redirect = self.reject_redirect;
+                            return Some(request);
+                        }
+                    }
+                    Step::Deliver(Err(err)) => *result = Err(err),
+                    Step::Deliver(Ok(readable)) => *result = Ok(readable.response),
+                }
+            } else {
+                response.redirected |= transfer.urls.len() > 1;
+                response.cross_origin_redirect |= transfer
+                    .urls
+                    .windows(2)
+                    .any(|p| p[0].origin() != p[1].origin());
+                let readable = transfer.tainting == Tainting::Basic
+                    || transfer.tainting == Tainting::Cors && transfer.cors_check(response).is_ok();
+                info.response(response, !transfer.timing_failed, readable, false);
+            }
+        }
+        crate::performance::record(page, info);
+        None
+    }
+}
+
 struct Transfer {
+    timing_start: f64,
+    timing_failed: bool,
     mixed: crate::mixed_content::Policy,
     // Only the internal resource decoder may consume opaque bytes.
     decoder: bool,
@@ -495,6 +633,8 @@ impl Transfer {
             });
         }
         let mut transfer = Self {
+            timing_start: page.clock.peek(),
+            timing_failed: false,
             cache: RequestCache::Default,
             stream_body: false,
             chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -679,26 +819,16 @@ impl Transfer {
         if !crate::window::is_secure(self.current_url()) {
             return;
         }
-        fn registrable(url: &Url) -> Option<&str> {
-            let host = url.host_str()?;
-            match url.host()? {
-                url::Host::Domain(host) => Some(psl::domain_str(host).unwrap_or(host)),
-                _ => Some(host),
-            }
-        }
         let mut site = "same-origin";
         for url in &self.urls {
-            if url.origin() == self.page_origin {
-                continue;
+            match site_relation(&self.page_origin, url) {
+                "cross-site" => {
+                    site = "cross-site";
+                    break;
+                }
+                "same-site" => site = "same-site",
+                _ => {}
             }
-            if url.scheme() != self.page_url.scheme()
-                || registrable(url).is_none()
-                || registrable(url) != registrable(&self.page_url)
-            {
-                site = "cross-site";
-                break;
-            }
-            site = "same-site";
         }
         let mode = if preflight {
             "cors"
@@ -890,6 +1020,41 @@ impl Transfer {
             cache.push((self.preflight_key(), until, deadline));
         }
         Ok(())
+    }
+
+    fn timing(&self, page: &PageState) -> crate::navigation_timing::Resource {
+        let initiator = match self.kind {
+            RequestKind::Fetch => "fetch",
+            RequestKind::Xhr => "xmlhttprequest",
+            RequestKind::Beacon => "beacon",
+            RequestKind::Script => "script",
+            RequestKind::Style => "link",
+            _ if self.destination == "image" => "img",
+            _ => self.destination,
+        };
+        crate::navigation_timing::Resource::new(page, &self.urls[0], self.timing_start, initiator)
+    }
+
+    /// Capture timing before Fetch filters the response. TAO failure is
+    /// sticky for the entire redirect chain, including cached redirects.
+    fn timed_response(&mut self, page: &PageState, response: NetResponse, cached: bool) -> Step {
+        self.timing_failed |= !timing_allowed(&self.page_origin, &response);
+        let mut info = self.timing(page);
+        let readable = self.tainting == Tainting::Basic
+            || self.tainting == Tainting::Cors && self.cors_check(&response).is_ok();
+        let opaque_redirect =
+            is_redirect_status(response.status) && self.redirect == Redirect::Manual;
+        if !opaque_redirect {
+            info.response(&response, !self.timing_failed, readable, cached);
+        }
+        let step = self.on_response(response);
+        if let Step::Deliver(outcome) = &step {
+            if outcome.is_err() {
+                info = self.timing(page);
+            }
+            crate::performance::record(page, info);
+        }
+        step
     }
 
     /// What a response to the current URL leads to; for a redirect,
@@ -1228,7 +1393,10 @@ fn start_hop(page: &PageState, mut transfer: Transfer, pending: &Pending, done: 
             let token = start_request(page, preflight, move |cx, result| {
                 match result.and_then(|r| transfer.check_preflight(cx.page, &r)) {
                     Ok(()) => start_actual(cx.page, transfer, request, &after, done),
-                    Err(reason) => done(cx, Err(format!("CORS preflight failed: {reason}"))),
+                    Err(reason) => {
+                        crate::performance::record(cx.page, transfer.timing(cx.page));
+                        done(cx, Err(format!("CORS preflight failed: {reason}")));
+                    }
                 }
             });
             pending.token.set(token);
@@ -1252,11 +1420,14 @@ fn start_actual(
                     return;
                 }
                 match outcome {
-                    Ok(response) => match transfer.on_response(response) {
+                    Ok(response) => match transfer.timed_response(cx.page, response, true) {
                         Step::Deliver(result) => done(cx, result),
                         Step::Next => start_hop(cx.page, transfer, &after, done),
                     },
-                    Err(reason) => done(cx, Err(reason)),
+                    Err(reason) => {
+                        crate::performance::record(cx.page, transfer.timing(cx.page));
+                        done(cx, Err(reason));
+                    }
                 }
             });
             return;
@@ -1264,10 +1435,13 @@ fn start_actual(
         http_cache::Lookup::Network(update) => update,
     };
     let token = start_request(page, request, move |cx, result| match result {
-        Err(reason) => done(cx, Err(reason)),
+        Err(reason) => {
+            crate::performance::record(cx.page, transfer.timing(cx.page));
+            done(cx, Err(reason));
+        }
         Ok(response) => {
             let response = http_cache::finish(cx.page, update, response, unsafe_method);
-            match transfer.on_response(response) {
+            match transfer.timed_response(cx.page, response, false) {
                 Step::Deliver(outcome) => done(cx, outcome),
                 Step::Next => start_hop(cx.page, transfer, &after, done),
             }
@@ -1291,8 +1465,10 @@ pub fn send_blocking(page: &PageState, out: Outgoing) -> Result<Readable, String
                 .check_preflight(page, &response)
                 .map_err(|reason| format!("CORS preflight failed: {reason}"))?;
         }
-        let response = net.fetch_blocking(request)?;
-        match transfer.on_response(response) {
+        let response = net.fetch_blocking(request).inspect_err(|_| {
+            crate::performance::record(page, transfer.timing(page));
+        })?;
+        match transfer.timed_response(page, response, false) {
             Step::Deliver(outcome) => return outcome,
             Step::Next => {}
         }

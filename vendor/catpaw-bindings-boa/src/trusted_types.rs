@@ -142,7 +142,6 @@ fn required_type<'a>(
             "text" if html && script => Some((1, "HTMLScriptElement text")),
             "textContent" if html && script => Some((1, "HTMLScriptElement textContent")),
             "innerText" if html && script => Some((1, "HTMLScriptElement innerText")),
-            "textContent" if ns == SVG && script => Some((1, "SVGScriptElement textContent")),
             _ => None,
         };
     }
@@ -174,6 +173,51 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let op = string_from_js(arg(args, 0), ctx)?;
     let first = arg(args, 1);
     match op.as_str() {
+        // Attr setters have DOMString (or nullable DOMString) IDL, not
+        // TrustedType unions. Perform the string conversion before looking
+        // up the owner, since toString itself can detach the attribute.
+        "attributeValue" | "attachAttribute" => {
+            use catpaw_web::{Web, generated::AttrImpl};
+            let attach = op == "attachAttribute";
+            let attr = object_from_js(first, I::Attr, ctx)?;
+            let input = arg(args, 2);
+            let text = if attach {
+                ret(with_cx(ctx, |cx| Web::value(cx, attr)), ctx)?
+            } else if arg(args, 3).to_boolean() && input.is_null_or_undefined() {
+                JsString::default().into()
+            } else {
+                input.to_string(ctx)?.into()
+            };
+            let owner = if attach {
+                Some(node_from_js(input, I::Element, ctx)?)
+            } else {
+                with_cx(ctx, |cx| Web::owner_element(cx, attr))
+                    .map_err(|e| exception_to_js(e, ctx))?
+            };
+            let Some(owner) = owner else { return Ok(text) };
+            let (name, ns) = with_cx(ctx, |cx| {
+                Ok((Web::local_name(cx, attr)?, Web::namespace_uri(cx, attr)?))
+            })
+            .map_err(|e| exception_to_js(e, ctx))?;
+            let converted = attribute(owner, &name, ns.as_deref(), &text, ctx)?;
+            if attach {
+                // Conversion can run arbitrary script. Recheck ownership
+                // before writing, and let DOM handle InUseAttributeError
+                // and replacement using the *current* attribute list.
+                with_cx(ctx, |cx| {
+                    if Web::owner_element(cx, attr)?.is_none_or(|el| el == owner)
+                        && Web::value(cx, attr)? != converted
+                    {
+                        Web::set_value(cx, attr, converted)?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| exception_to_js(e, ctx))?;
+                Ok(JsValue::undefined())
+            } else {
+                Ok(JsString::from(converted.as_str()).into())
+            }
+        }
         "parserOptions" => {
             let policy = valid_policy(first)?;
             let callback = create_callback(&policy, 3)

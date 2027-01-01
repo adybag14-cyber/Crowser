@@ -66,10 +66,7 @@ impl FetchedDocument {
 
 /// Fetches `url` as a navigation request and decodes the body as HTML.
 pub async fn fetch_document(client: &NetClient, url: &Url) -> Result<FetchedDocument, NetError> {
-    let response = client.get(url).await?;
-    let charset = response.charset();
-    let decoded = decode_document(&response.body, charset.as_deref());
-    Ok(FetchedDocument { response, decoded })
+    fetch_document_with(client, "GET", url, None, None).await
 }
 
 /// A document request with a method and body (a form submission), the
@@ -90,6 +87,7 @@ pub async fn fetch_document_with(
         true,
         None,
         HopOptions::default(),
+        "document",
     )
     .await
 }
@@ -104,7 +102,18 @@ pub async fn fetch_document_hop(
     body: Option<(String, Vec<u8>)>,
     referrer: Option<&Url>,
 ) -> Result<FetchedDocument, NetError> {
-    fetch_document_hop_with(client, method, url, body, referrer, HopOptions::default()).await
+    fetch_document_opts(
+        client,
+        method,
+        url,
+        body,
+        referrer,
+        false,
+        None,
+        HopOptions::default(),
+        "document",
+    )
+    .await
 }
 
 /// How [`fetch_document_hop_with`] sends a hop.
@@ -128,7 +137,12 @@ pub async fn fetch_document_hop_with(
     referrer: Option<&Url>,
     options: HopOptions,
 ) -> Result<FetchedDocument, NetError> {
-    fetch_document_opts(client, method, url, body, referrer, false, None, options).await
+    // The engine's asynchronous frame loader reserves the recording
+    // position before dispatching each embedded-document request.
+    fetch_document_opts(
+        client, method, url, body, referrer, false, None, options, "iframe",
+    )
+    .await
 }
 
 /// [`fetch_document_hop`] for a navigation: a file it is answered with is
@@ -151,6 +165,7 @@ pub async fn fetch_navigation_hop(
         false,
         Some(download),
         HopOptions::default(),
+        "document",
     )
     .await
 }
@@ -165,10 +180,42 @@ async fn fetch_document_opts(
     follow_redirects: bool,
     download: Option<catpaw_net::DownloadRequest>,
     hop: HopOptions,
+    destination: &'static str,
 ) -> Result<FetchedDocument, NetError> {
     use catpaw_net::{HeaderValue, Method};
     let method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
     let mut options = catpaw_net::RequestOptions::default();
+    // Fetch Metadata is sent only to potentially trustworthy endpoints.
+    // A missing Referer can reflect a policy decision, not a user action.
+    // Do not synthesize Sec-Fetch-User or a "none" initiator from it.
+    let trustworthy = url.scheme() == "https"
+        || url.scheme() == "http"
+            && match url.host() {
+                Some(url::Host::Domain(h)) => h == "localhost" || h.ends_with(".localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+    if trustworthy {
+        options
+            .headers
+            .insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        options
+            .headers
+            .insert("sec-fetch-dest", HeaderValue::from_static(destination));
+        if let Some(source) = referrer {
+            let site = if source.origin() == url.origin() {
+                "same-origin"
+            } else if source.scheme() == url.scheme() && source.host() == url.host() {
+                "same-site"
+            } else {
+                "cross-site"
+            };
+            options
+                .headers
+                .insert("sec-fetch-site", HeaderValue::from_static(site));
+        }
+    }
     if let Some((content_type, bytes)) = body {
         if let Ok(value) = HeaderValue::from_str(&content_type) {
             options.headers.insert("content-type", value);

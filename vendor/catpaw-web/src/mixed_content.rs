@@ -55,10 +55,14 @@ pub(crate) enum Policy {
     Open,
     Block,
     Upgrade,
+    ExplicitUpgrade,
 }
 
 impl Policy {
     pub(crate) fn for_destination(page: &PageState, dest: &str) -> Self {
+        if crate::csp::upgrades_insecure_requests(page) {
+            return Self::ExplicitUpgrade;
+        }
         if !restricted(page) {
             return Self::Open;
         }
@@ -74,6 +78,14 @@ impl Policy {
     pub(crate) fn apply(self, url: &mut Url) -> Result<(), String> {
         if matches!(self, Self::Open) || !insecure(url) {
             return Ok(());
+        }
+        // Unlike passive mixed-content autoupgrades, an enforcing
+        // upgrade-insecure-requests directive also covers IP literals.
+        if matches!(self, Self::ExplicitUpgrade) {
+            let scheme = if url.scheme() == "ws" { "wss" } else { "https" };
+            return url
+                .set_scheme(scheme)
+                .map_err(|_| "Cannot upgrade insecure URL".into());
         }
         if matches!(self, Self::Upgrade)
             && url.scheme() == "http"

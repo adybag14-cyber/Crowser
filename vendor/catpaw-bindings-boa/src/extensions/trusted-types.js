@@ -44,6 +44,42 @@
       }
     });
   }
+  // Attribute nodes and NamedNodeMap use separate Web IDL entry points
+  // from setAttribute. Keep the original receiver and native DOM mutation
+  // algorithm, including when the default policy moves or removes an Attr.
+  if(typeof Attr!=="undefined"){
+    const descriptor=Object.getOwnPropertyDescriptor;
+    const define=Object.defineProperty;
+    const apply=Reflect.apply;
+    const owners=new WeakMap();
+    const attributes=descriptor(Element.prototype,"attributes");
+    define(Element.prototype,"attributes",{...attributes,get(){
+      const map=apply(attributes.get,this,[]);
+      owners.set(map,this);
+      return map;
+    }});
+    for(const key of ["value","nodeValue","textContent"]){
+      const original=descriptor(Attr.prototype,key);
+      define(Attr.prototype,key,{...original,set(input){
+        const value=host("attributeValue",this,input,key!=="value");
+        apply(original.set,this,[value]);
+      }});
+    }
+    for(const [proto,keys] of [
+      [Element.prototype,["setAttributeNode","setAttributeNodeNS"]],
+      [NamedNodeMap.prototype,["setNamedItem","setNamedItemNS"]]
+    ]){
+      for(const key of keys){
+        const original=descriptor(proto,key);
+        const method={[key](attr){
+          const owner=proto===Element.prototype?this:owners.get(this);
+          if(owner!==undefined)host("attachAttribute",attr,owner);
+          return apply(original.value,this,arguments);
+        }};
+        define(proto,key,{...original,value:method[key]});
+      }
+    }
+  }
   const secret=Symbol();
   function check(owner){if(owner!==trustedTypes)error()}
   class TrustedTypePolicyFactory{

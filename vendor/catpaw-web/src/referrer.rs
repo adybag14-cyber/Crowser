@@ -96,7 +96,7 @@ pub(crate) fn determine(policy: ReferrerPolicy, source: &Url, target: &Url) -> O
         full
     };
     let same_origin = source.origin() == target.origin();
-    let downgrade = source.scheme() == "https" && target.scheme() != "https";
+    let downgrade = crate::window::is_secure(source) && !crate::window::is_secure(target);
     match policy {
         ReferrerPolicy::NoReferrer => None,
         ReferrerPolicy::UnsafeUrl => Some(full),
@@ -137,7 +137,7 @@ pub(crate) fn from_token(token: &str) -> Option<ReferrerPolicy> {
 pub(crate) fn from_header(value: &str) -> Option<ReferrerPolicy> {
     value
         .split(',')
-        .filter_map(|token| from_token(token.trim()))
+        .filter_map(|token| from_token(&token.trim_matches([' ', '\t']).to_ascii_lowercase()))
         .next_back()
 }
 
