@@ -1203,3 +1203,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Freeze the release source, run project checks and repeat all seven groups from the pinned Chrome inventory.
 - [x] Prepare the full counts of URLs and named subtests, missed names, per-group breakdown and downloadable evidence. Keep previous snapshots separate.
 - [x] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, asset digests and latest release.
+
+### 0.3.3 stable release
+
+- [ ] Freeze the release source, run project checks and repeat all seven groups from the pinned Chrome inventory.
+- [ ] Report URL and named subtest counts, missed names and results by group. Publish the evidence separately from the 0.3.2 comparison.
+- [ ] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, asset digests and latest release.

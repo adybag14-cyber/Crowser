@@ -120,7 +120,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("directory",type=Path)
     parser.add_argument("revision",help="full 40-character Git commit used for the build")
-    parser.add_argument("--version",default="0.3.2")
+    parser.add_argument("--version",default="0.3.3")
     parser.add_argument("--targets",nargs="+",choices=PLATFORMS,default=sorted(PLATFORMS))
     parser.add_argument("--record",type=Path,help="Save or recheck the ten verified build records")
     args=parser.parse_args()

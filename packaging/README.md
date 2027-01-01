@@ -1,8 +1,8 @@
 # Crowser downloads
 
-## 0.3.2
+## 0.3.3
 
-The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
+The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 
 | Build | CPU | Runtime checks |
 | --- | --- | --- |
@@ -19,19 +19,19 @@ Android packages contain a command-line executable for an environment that allow
 Download the archive and SHA256SUMS from the same release. Compare the SHA-256 digest with the line naming your archive. On Windows PowerShell, run the following from the download directory.
 
 ```powershell
-$name = 'crowser-0.3.2-windows-x64.zip'
+$name = 'crowser-0.3.3-windows-x64.zip'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash
 if ((Get-Content -LiteralPath SHA256SUMS) -notcontains "$hash  $name") { throw 'Digest mismatch' }
 Expand-Archive -LiteralPath $name -DestinationPath .
-.\crowser-0.3.2-windows-x64\crowser.exe version
+.\crowser-0.3.3-windows-x64\crowser.exe version
 ```
 
 On Linux, using the static x64 example, run these commands from the download directory.
 
 ```sh
-grep '  crowser-0.3.2-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
-tar -xzf crowser-0.3.2-linux-musl-x64.tar.gz &&
-./crowser-0.3.2-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
+grep '  crowser-0.3.3-linux-musl-x64.tar.gz$' SHA256SUMS | sha256sum -c - &&
+tar -xzf crowser-0.3.3-linux-musl-x64.tar.gz &&
+./crowser-0.3.3-linux-musl-x64/crowser markdown --html '<h1>Ready</h1>'
 ```
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
