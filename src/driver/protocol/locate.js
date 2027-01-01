@@ -1,5 +1,5 @@
 (options, ...roots) => {
-  const {locator, maxNodeCount, frame, matches} = JSON.parse(options);
+  const {locator, maxNodeCount, frame, ownerPath, matches} = JSON.parse(options);
   // Document nodes share the Classic computed role and name algorithms.
   // A shadow root supplied as a start node has its own tree scope.
   let accessible;
@@ -63,10 +63,23 @@
       }
     } else if (type === "innerText") {
       for (const child of root.children) searchText(child, 0);
+    } else if (type === "context") {
+      let owner = ownerPath && document;
+      if (owner) {
+        for (const index of ownerPath)
+          owner = index === null ? owner?.shadowRoot : owner?.childNodes[index];
+      }
+      if (owner) {
+        let node = owner;
+        while (node && !root.contains(node)) node = node.getRootNode().host;
+        if (node) found.add(owner);
+      } else {
+        for (const el of root.querySelectorAll("iframe,frame"))
+          if (el.contentWindow === window[frame]) found.add(el);
+      }
     } else {
-      for (const el of root.querySelectorAll(type === "context" ? "iframe,frame" : "*")) {
-        if (type === "context" ? el.contentWindow === window[frame] :
-            el.getRootNode() === document ? accessible.has(el) :
+      for (const el of root.querySelectorAll("*")) {
+        if (el.getRootNode() === document ? accessible.has(el) :
               (value.role == null || role(el) === value.role) &&
               (value.name == null || name(el) === value.name)) found.add(el);
         if (found.size >= maxNodeCount) break;

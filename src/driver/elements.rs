@@ -2,8 +2,60 @@
 use super::*;
 use catpaw_dom::Dom;
 
+// Capitalization uses word boundaries, not whitespace splitting. In
+// particular punctuation can start another word, while connector
+// punctuation within a word preserves the following letter's case.
+fn capitalize(text: &str) -> String {
+    let words = icu_segmenter::WordSegmenter::new_dictionary(Default::default());
+    let mut output = String::with_capacity(text.len());
+    let mut start = 0;
+    for end in words.segment_str(text).skip(1) {
+        let word = &text[start..end];
+        if let Some((i, c)) = word.char_indices().find(|(_, c)| c.is_alphanumeric()) {
+            output.push_str(&word[..i]);
+            output.extend(c.to_uppercase());
+            output.push_str(&word[i + c.len_utf8()..]);
+        } else {
+            output.push_str(word);
+        }
+        start = end;
+    }
+    output
+}
+
+pub(super) fn text(b: &mut Browser, node: NodeId, job: &Job, nested: bool) -> Result<V> {
+    let (shadow, leaf) = b.tab()?.with_frame_dom(|d| {
+        (
+            d.containing_shadow_root(node).is_some(),
+            d.child_elements(node).next().is_none()
+                && d.element(node).and_then(|e| e.shadow_root).is_none(),
+        )
+    });
+    let rendered = if nested || shadow {
+        remote::read_element(b, node, "el.innerText ?? el.textContent")?
+    } else {
+        b.tab()?.read("text", job)?
+    };
+    // Only apply a uniform transformation to a single text run. Mixed
+    // descendants may each have a different computed text-transform.
+    if leaf && let Some(text) = rendered.as_str().filter(|s| !s.is_empty()) {
+        let transform = remote::read_element(
+            b,
+            node,
+            "getComputedStyle(el).getPropertyValue('text-transform')",
+        )?;
+        match transform.as_str() {
+            Some("capitalize") => return Ok(capitalize(text).into()),
+            Some("uppercase") => return Ok(text.to_uppercase().into()),
+            Some("lowercase") => return Ok(text.to_lowercase().into()),
+            _ => {}
+        }
+    }
+    Ok(rendered)
+}
+
 pub(super) fn enabled(d: &Dom, node: NodeId) -> bool {
-    if d.document_data().is_xml {
+    if d.document_data().is_xml && !d.element(node).is_some_and(|el| el.is_html()) {
         return false;
     }
     let disabled = |n| d.attr(n, "disabled").is_some() || d.disabled_by_fieldset(n);
@@ -180,7 +232,27 @@ pub(super) fn click(b: &mut Browser, node: NodeId) -> Result<()> {
         )?;
     } else {
         let page = b.tab_mut()?.live()?;
-        page.input_in(page.current_frame(), |cx| input::click_element(cx, node))?;
+        page.input_in(page.current_frame(), |cx| {
+            // WebDriver clicks the center of the in-view portion. Scrolling
+            // an already visible control can move it under a sticky header.
+            let (width, height) = agent::viewport(cx.page);
+            if let Some((x, y, w, h)) = agent::element_rect(cx.page, node) {
+                let left = x.max(0.);
+                let top = y.max(0.);
+                let right = (x + w).min(width as f32);
+                let bottom = (y + h).min(height as f32);
+                if left < right && top < bottom {
+                    let x = ((left + right) / 2.).floor();
+                    let y = ((top + bottom) / 2.).floor();
+                    if let Some(hit) = agent::element_at(cx.page, x, y)
+                        && (hit == node || cx.dom().ancestors(hit).any(|id| id == node))
+                    {
+                        return Ok(input::click_at(cx, x, y).unwrap_or(node));
+                    }
+                }
+            }
+            input::click_element(cx, node)
+        })?;
     }
     let tab = b.tab_mut()?;
     tab.url = tab.live()?.url();
@@ -305,4 +377,15 @@ pub(super) fn send_keys(b: &mut Browser, node: NodeId, text: &str, strict: bool)
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod text_tests {
+    #[test]
+    fn capitalization_preserves_word_interiors() {
+        assert_eq!(
+            super::capitalize("café-au-lait one_two l'été"),
+            "Café-Au-Lait One_two L'été"
+        );
+    }
 }

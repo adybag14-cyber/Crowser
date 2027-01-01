@@ -171,6 +171,17 @@ impl Connection {
         views: &[View],
     ) -> Result<V> {
         let mut j = b.config.clone();
+        if let Some(device) = b.devices.get(&item.tab) {
+            if let Some(width) = device["width"].as_u64() {
+                j.width = width as u32;
+            }
+            if let Some(height) = device["height"].as_u64() {
+                j.height = height as u32;
+            }
+            if let Some(scale) = device["scale"].as_f64() {
+                j.scale = scale as f32;
+            }
+        }
         j.full_page = match optional(p, "origin")? {
             None | Some("viewport") => false,
             Some("document") => true,

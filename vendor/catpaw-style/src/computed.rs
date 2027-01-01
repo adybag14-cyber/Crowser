@@ -128,6 +128,9 @@ pub fn longhand_names() -> &'static [&'static str] {
             .filter(|id| PropertyId::NonCustom(*id).enabled_for_all_content())
             .filter_map(|id| id.as_longhand())
             .map(|id| id.name())
+            // A computed declaration must expose a named getter for each
+            // enumerated property. Stylo also has engine-only longhands.
+            .filter(|name| crate::inline::idl_to_css_property(name).is_some())
             .collect();
         names.sort_unstable();
         names

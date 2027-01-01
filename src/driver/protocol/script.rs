@@ -306,6 +306,30 @@ impl Connection {
         if let Some(name) = &sandbox {
             page.select_inspector_world(Some(&format!("bidi:{name}")))
                 .map_err(crate::page::script_error)?;
+            let locale = self.settings.get(v, "locale");
+            let zone = self.settings.get(v, "timezone");
+            let prior = self.sandbox_intl.get(&realm);
+            if prior.map_or(!locale.is_null() || !zone.is_null(), |(l, z)| {
+                l != locale || z != zone
+            }) {
+                let source = format!("({})({locale},{zone},true);''", include_str!("locale.js"));
+                let update = page.begin_scope_inspection(
+                    scope,
+                    &source,
+                    "crowser:emulation",
+                    "()=>''",
+                    None,
+                    &limits,
+                    Some(limits.wall),
+                    false,
+                );
+                if let Err(e) = update {
+                    let _ = page.select_inspector_world(None);
+                    return Err(crate::page::script_error(e));
+                }
+                self.sandbox_intl
+                    .insert(realm.clone(), (locale.clone(), zone.clone()));
+            }
         }
         let result = page.begin_scope_inspection(
             scope,
@@ -383,7 +407,11 @@ impl Connection {
         {
             resolve_windows(&mut envelope, &v.tab, state);
         }
-        let realm = envelope["out"]["realm"].clone();
+        // Disown also drains queued channel messages but has an empty result.
+        let realm = envelope["out"]
+            .get("realm")
+            .cloned()
+            .unwrap_or_else(|| v.realm().into());
         if let Some(e) = envelope.get("failure") {
             let kind = match e["error"].as_str() {
                 Some("no such node") => "no such node",

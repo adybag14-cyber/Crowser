@@ -472,6 +472,50 @@ fn handle_prompts(b: &mut Browser, behavior: &V, handle_open: bool) -> Result<()
     Ok(())
 }
 
+// A window opened by script has a top-level browsing context, even
+// though its engine Page is shared with the opener. Use its BiDi context
+// id for the Classic handle, and register it with Browser for selection,
+// navigation and closing. Never expose ordinary child frames here.
+fn window_handles(b: &mut Browser) -> Vec<String> {
+    let mut handles = b.tabs.keys().cloned().collect::<Vec<_>>();
+    for (tab, content) in &b.tabs {
+        let crate::page::Content::Live(page) = &content.content else {
+            continue;
+        };
+        for frame in page.frames().into_iter().filter(|f| f.popup) {
+            let handle = protocol::context_id(tab, frame.id);
+            let parent =
+                protocol::context_id(tab, frame.parent.unwrap_or(catpaw_engine::FrameId(0)));
+            let opener = page
+                .frame_state(frame.id)
+                .and_then(|s| s.frames.opener())
+                .map(|_| parent.clone());
+            b.groups.insert(
+                handle.clone(),
+                b.groups.get(tab).cloned().unwrap_or_default(),
+            );
+            b.popups.insert(
+                handle.clone(),
+                crate::browser::Auxiliary {
+                    tab: tab.clone(),
+                    frame: frame.id,
+                    opener,
+                    parent,
+                },
+            );
+            handles.push(handle);
+        }
+    }
+    b.popups.retain(|id, _| {
+        let live = handles.contains(id);
+        if !live {
+            b.groups.remove(id);
+        }
+        live
+    });
+    handles
+}
+
 fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
     let b = &mut tools.browser;
     let parts: Vec<_> = path.split('/').collect();
@@ -483,6 +527,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         (method, parts.as_slice()),
         ("POST", ["window"]) | (_, ["window", "handles"]) | (_, ["timeouts"])
     );
+    if b.popups.contains_key(&b.current) && !window_handles(b).contains(&b.current) {
+        b.current.clear();
+    }
     if needs_window && b.current.is_empty() {
         bail!("no such window: the current window is closed");
     }
@@ -566,6 +613,25 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 .webdriver
                 .navigate(b, Navigation::Goto(url.to_owned()))?;
         }
+        ("GET", ["url"]) if b.popups.contains_key(&b.current) => {
+            let frame = b.root_frame();
+            return Ok(b
+                .tab_mut()?
+                .live()?
+                .url_of(frame)
+                .context("no such window: closed")?
+                .to_string()
+                .into());
+        }
+        (_, ["title"]) if b.popups.contains_key(&b.current) => {
+            let frame = b.root_frame();
+            let state = b
+                .tab_mut()?
+                .live()?
+                .frame_state(frame)
+                .context("no such window: closed")?;
+            return Ok(read::title(&state.dom.borrow()).into());
+        }
         ("GET", ["url"]) => return Ok(b.tab()?.url.as_str().into()),
         (_, ["title"]) => return Ok(b.tab()?.title().into()),
         ("GET", ["source"]) => {
@@ -591,6 +657,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             let handle = p["handle"]
                 .as_str()
                 .context("invalid argument: handle must be a string")?;
+            if !b.tabs.contains_key(handle) {
+                window_handles(b);
+            }
             b.switch(handle).context("no such window: unknown handle")?;
             tools.webdriver.frame = None;
             let root = b.root_frame();
@@ -608,9 +677,9 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             b.close(&b.current.clone())?;
             // WebDriver leaves the closed context selected until the client switches.
             b.current.clear();
-            return Ok(json!(b.tabs.keys().collect::<Vec<_>>()));
+            return Ok(json!(window_handles(b)));
         }
-        ("GET", ["window", "handles"]) => return Ok(json!(b.tabs.keys().collect::<Vec<_>>())),
+        ("GET", ["window", "handles"]) => return Ok(json!(window_handles(b))),
         ("POST", ["window", "new"]) => {
             ensure!(
                 p["type"].is_null() || p["type"].is_string(),
@@ -650,7 +719,10 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
         ("POST", ["element" | "elements"])
         | ("POST", ["element" | "shadow", _, "element" | "elements"]) => {
             ensure!(
-                p["using"].is_string() && p["value"].is_string(),
+                matches!(
+                    p["using"].as_str(),
+                    Some("css selector" | "xpath" | "tag name" | "link text" | "partial link text")
+                ) && p["value"].is_string(),
                 "invalid argument: expected selector strings"
             );
             let end = Instant::now()
@@ -749,15 +821,16 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
                 ..b.config.clone()
             };
             match *command {
-                "text"
-                    if tools.webdriver.frame.is_some()
-                        || b.tab()?
-                            .with_frame_dom(|d| d.containing_shadow_root(node).is_some()) =>
-                {
-                    return remote::read_element(b, node, "el.innerText ?? el.textContent");
+                "text" => return elements::text(b, node, &j, tools.webdriver.frame.is_some()),
+                "name" => {
+                    return Ok(b.tab()?.with_frame_dom(|d| {
+                        let local = tag(d, node);
+                        match d.element(node).and_then(|e| e.name.prefix.as_ref()) {
+                            Some(prefix) => V::String(format!("{prefix}:{local}")),
+                            None => local.into(),
+                        }
+                    }));
                 }
-                "text" => return b.tab()?.read("text", &j),
-                "name" => return Ok(b.tab()?.with_frame_dom(|d| tag(d, node).into())),
                 "computedrole" => {
                     return Ok(b.tab()?.with_frame_dom(|d| computed::role(d, node).into()));
                 }

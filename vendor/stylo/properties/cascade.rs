@@ -400,6 +400,23 @@ where
             if using_cached_reset_properties {
                 LonghandIdSet::late_group_only_inherited()
             } else {
+                // The shared reset structs contain the unzoomed initial values.
+                // Compute medium in the element's coordinate space before the
+                // late cascade, so omitted, unset and initial widths agree.
+                #[cfg(feature = "servo")]
+                if !context.builder.effective_zoom.is_one() {
+                    use crate::values::computed::ToComputedValue;
+                    let width = crate::values::specified::BorderSideWidth::medium()
+                        .to_computed_value(&context);
+                    context.builder.set_border_top_width(width.clone());
+                    context.builder.set_border_right_width(width.clone());
+                    context.builder.set_border_bottom_width(width.clone());
+                    context.builder.set_border_left_width(width.clone());
+                    context.builder.set_outline_width(width.clone());
+                    let rule = computed::RuleWidth::one(width);
+                    context.builder.set_column_rule_width(rule.clone());
+                    context.builder.set_row_rule_width(rule);
+                }
                 LonghandIdSet::late_group()
             }
         },

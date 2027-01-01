@@ -200,6 +200,9 @@
       if(known) {
         known.internalId??=session+"-ref-"+(++sequence);
         const result={__proto__:null,type:known.type,internalId:known.internalId};
+        // A WindowProxy always carries its browsing context, including
+        // repeated references inside maps and other containers.
+        if(known.type==="window")result.value=known.value;
         if(known.sharedId)result.sharedId=known.sharedId;
         return result;
       }

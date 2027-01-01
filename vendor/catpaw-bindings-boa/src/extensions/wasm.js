@@ -312,7 +312,10 @@
       if (imports === undefined && required.some(row => row[3] !== constants)) throw new TypeError("Missing import object");
       const bindings = [], states = [], exports = Object.create(null);
       const objects = {memory:[], global:[], function:[], table:[], tag:[]};
-      for (const [name,kind,,source,type,mutable,min,max,wide,slot] of required) {
+      for (const [name,kind,,source,type,mutable,min,max,wide,slot,bindingKind] of required) {
+        // Wasmi uses a numeric export slot here. The reference interpreter
+        // marks import-only store bindings explicitly with a boolean.
+        const storeRef = bindingKind === true;
         const namespace = source === constants ? null : imports[source];
         if (source !== constants && Object(namespace) !== namespace) throw new TypeError("Missing WebAssembly import namespace");
         const value = source === constants ? name : namespace[name];
@@ -334,11 +337,13 @@
           bindings[slot] = state;
         } else if (kind === "table") {
           const state=tables.get(value);
-          if (!state || state.gc || state.wide!==wide || state.slots.length<min ||
-              (state.element==="externref") !== (type==="externref") ||
+          const size = state?.gc ? host("tableSize",state.instance,state.name) : state?.slots.length;
+          const element = state?.element==="anyfunc" ? "funcref" : state?.element;
+          if (!state || state.wide!==wide || size<min ||
+              (state.gc ? !storeRef : element!==type && !(element==="funcref" && type==="anyfunc")) ||
               (max!==undefined && (state.maximum===undefined || state.maximum>max))) throw new LinkError("Incompatible table import");
           objects.table.push(value);
-          bindings[slot] = state;
+          bindings[slot] = storeRef && !state.gc ? {__proto__:null} : state;
         } else if (kind === "global") {
           let global = value;
           if (!globals.has(global)) {
@@ -349,7 +354,14 @@
           }
           const info = globals.get(global);
           const actual = info.kind === "anyfunc" ? "funcref" : info.kind;
-          if (actual !== type || info.mutable !== mutable) throw new LinkError("Global type mismatch");
+          if (info.mutable !== mutable || (!(storeRef && info.gc) && actual !== type)) throw new LinkError("Global type mismatch");
+          if (storeRef) {
+            // Only the GC linker has access to the canonical type arena.
+            // Never force a reference through the global's JS value getter.
+            bindings[slot] = info.gc ? info : {__proto__:null};
+            objects.global.push(global);
+            continue;
+          }
           objects.global.push(global);
           bindings[slot] = info.instance && type !== "v128" ? {__proto__:null, value:host("global",info.instance,info.name)} : info;
         } else throw new LinkError("Unsupported WebAssembly import");
