@@ -279,6 +279,7 @@ struct Name<'a> {
     dom: &'a Dom,
     live: Option<(&'a PageState, &'a StyleEngine)>,
     path: HashSet<NodeId>,
+    referenced_nodes: HashSet<NodeId>,
     root: NodeId,
 }
 
@@ -288,6 +289,7 @@ impl<'a> Name<'a> {
             dom: d,
             live,
             path: HashSet::new(),
+            referenced_nodes: HashSet::new(),
             root: n,
         };
         collapse(&name.walk(n, false, false))
@@ -324,7 +326,13 @@ impl<'a> Name<'a> {
                 .any(|e| self.dom.is_element(e) && self.hidden(e))
     }
     fn walk(&mut self, n: NodeId, referenced: bool, include_hidden: bool) -> String {
-        if self.path.len() >= 128 || !include_hidden && self.hidden(n) || !self.path.insert(n) {
+        // A node reached through an IDREF can also occur later in the
+        // rendered subtree. Its alternative contributes only once.
+        if (!referenced && self.referenced_nodes.contains(&n))
+            || self.path.len() >= 128
+            || !include_hidden && self.hidden(n)
+            || !self.path.insert(n)
+        {
             return String::new();
         }
         let s = self.alternative(n, referenced, include_hidden);
@@ -370,7 +378,9 @@ impl<'a> Name<'a> {
                 names.push(if e == n {
                     self.alternative(e, true, hidden)
                 } else {
-                    self.walk(e, true, hidden)
+                    let text = self.walk(e, true, hidden);
+                    self.referenced_nodes.insert(e);
+                    text
                 });
             }
             let name = names.join(" ");
@@ -596,7 +606,27 @@ impl<'a> Name<'a> {
             if let Some(s) = d.node(e).as_text() {
                 if hidden || !matches!(self.style(n, "visibility").as_str(), "hidden" | "collapse")
                 {
-                    out.push_str(s);
+                    match self.style(n, "text-transform").as_str() {
+                        "uppercase" => out.push_str(&s.to_uppercase()),
+                        "lowercase" => out.push_str(&s.to_lowercase()),
+                        "capitalize" => {
+                            let mut first = out.chars().next_back().is_none_or(char::is_whitespace);
+                            for c in s.chars() {
+                                if first && c.is_alphabetic() {
+                                    out.extend(c.to_uppercase());
+                                } else {
+                                    out.push(c);
+                                }
+                                if c.is_alphanumeric() {
+                                    first = false;
+                                }
+                                if c.is_whitespace() {
+                                    first = true;
+                                }
+                            }
+                        }
+                        _ => out.push_str(s),
+                    }
                 }
             } else if d.is_element(e) {
                 // Unlike display:none, visibility can be overridden by a child.

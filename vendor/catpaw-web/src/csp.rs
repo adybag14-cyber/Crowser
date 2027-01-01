@@ -48,9 +48,21 @@ pub(crate) fn install(page: &PageState, value: &str, report_only: bool) {
     if page.config.ignore_source_policy {
         return;
     }
-    for text in value.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+    for text in value
+        .split(',')
+        .map(str::trim_ascii)
+        .filter(|v| !v.is_empty())
+    {
         let mut directives = HashMap::new();
         for directive in text.split(';') {
+            // CSP directive values allow ASCII whitespace and VCHAR.
+            // A forbidden byte invalidates the entire directive.
+            if !directive
+                .bytes()
+                .all(|b| b.is_ascii_whitespace() || b.is_ascii_graphic())
+            {
+                continue;
+            }
             let mut parts = directive.split_ascii_whitespace();
             let Some(name) = parts.next() else { continue };
             directives
@@ -87,6 +99,12 @@ pub(crate) fn meta(page: &PageState, node: NodeId) {
         install(page, policy, false);
     }
 }
+pub(crate) fn upgrades_insecure_requests(page: &PageState) -> bool {
+    page.scripts.csp.policies.borrow().iter().any(|policy| {
+        !policy.report_only && policy.directives.contains_key("upgrade-insecure-requests")
+    })
+}
+
 pub(crate) fn active(page: &PageState) -> bool {
     !page.scripts.csp.policies.borrow().is_empty()
 }
@@ -413,6 +431,9 @@ fn matches_host(source: &str, owner: &Url, target: &Url) -> bool {
 }
 
 pub(crate) fn external(page: &PageState, directive: &str, url: &Url, nonce: Option<&str>) -> bool {
+    if matches!(directive, "script-src-elem" | "style-src-elem") {
+        crate::performance::observe_subresources(page);
+    }
     check(
         page,
         directive,

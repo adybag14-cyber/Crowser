@@ -203,7 +203,7 @@ impl Connection {
             if let Some(result) = result {
                 let result = result
                     .map_err(crate::page::script_error)
-                    .and_then(|s| self.finish_script(&job.view, &s));
+                    .and_then(|s| self.finish_script(b, &job.view, &s));
                 self.events.push(super::response(&id, result));
             } else {
                 self.waiting.push((id, job));
@@ -258,13 +258,6 @@ impl Connection {
         options["context"] = v.id.clone().into();
         options["topWindow"] = v.tab.clone().into();
         options["parentWindow"] = json!(v.parent);
-        options["childWindows"] = json!(
-            views
-                .iter()
-                .filter(|child| child.parent.as_ref() == Some(&v.id))
-                .map(|child| &child.id)
-                .collect::<Vec<_>>()
-        );
         let id = b.id("remote-");
         let encoded = options.to_string();
         let tab = b.tab_mut()?;
@@ -280,6 +273,19 @@ impl Connection {
             let active = state.has_transient_activation();
             let _ = page.eval(&format!(
                 r#"(()=>{{
+                if (!('maxTouchPoints' in navigator))
+                    Reflect.defineProperty(navigator,'maxTouchPoints',{{configurable:true,value:0}});
+                if (window.screen && !('orientation' in screen)) {{
+                    Reflect.defineProperty(screen,'orientation',{{configurable:true,get() {{
+                        const orientation=new EventTarget();
+                        Object.defineProperties(orientation,{{
+                            type:{{configurable:true,value:screen.width>=screen.height?'landscape-primary':'portrait-primary'}},
+                            angle:{{configurable:true,value:0}}
+                        }});
+                        Reflect.defineProperty(screen,'orientation',{{configurable:true,value:orientation}});
+                        return orientation;
+                    }}}});
+                }}
                 const prior=navigator.userActivation;
                 if(!prior || Object.hasOwn(navigator,'userActivation')) {{
                     const hasBeenActive={active} || !!prior?.hasBeenActive;
@@ -366,11 +372,17 @@ impl Connection {
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
-        self.finish_script(v, &raw)
+        self.finish_script(b, v, &raw)
     }
 
-    fn finish_script(&mut self, v: &View, raw: &str) -> Result<V> {
+    fn finish_script(&mut self, b: &Browser, v: &View, raw: &str) -> Result<V> {
         let mut envelope = unpack(raw)?;
+        if let Some(tab) = b.tabs.get(&v.tab)
+            && let crate::page::Content::Live(page) = &tab.content
+            && let Some(state) = page.frame_state(v.frame)
+        {
+            resolve_windows(&mut envelope, &v.tab, state);
+        }
         let realm = envelope["out"]["realm"].clone();
         if let Some(e) = envelope.get("failure") {
             let kind = match e["error"].as_str() {
@@ -396,5 +408,32 @@ impl Connection {
             }
         }
         Ok(envelope["out"].take())
+    }
+}
+
+/// Only the mapper emits numeric window indices. Author objects are
+/// represented as arrays of key/value pairs and cannot impersonate them.
+fn resolve_windows(value: &mut V, tab: &str, state: &catpaw_web::PageState) {
+    match value {
+        V::Object(obj) => {
+            if obj.get("type").and_then(V::as_str) == Some("window")
+                && let Some(ctx) = obj.get_mut("value").and_then(|v| v.get_mut("context"))
+                && let Some(index) = ctx.as_u64().and_then(|i| i.checked_sub(1))
+                && let Some(id) = state
+                    .frames
+                    .named_child(&state.dom.borrow(), &index.to_string())
+            {
+                *ctx = super::context_id(tab, id).into();
+            }
+            for field in obj.values_mut() {
+                resolve_windows(field, tab, state);
+            }
+        }
+        V::Array(items) => {
+            for item in items {
+                resolve_windows(item, tab, state);
+            }
+        }
+        _ => {}
     }
 }

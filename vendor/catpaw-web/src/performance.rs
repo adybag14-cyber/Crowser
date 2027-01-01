@@ -1,10 +1,7 @@
 //! User timing and the performance timeline: `performance.mark()` and
 //! `measure()`, the entries they leave, and `PerformanceObserver`.
-//!
-//! Marks, measures and the one navigation entry are the entries there
-//! are. Resources and rendering are not timed, and
-//! `PerformanceObserver.supportedEntryTypes` says so.
 
+use crate::navigation_timing::Resource;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,6 +19,7 @@ enum Kind {
     Measure,
     /// The document's own loading; see `navigation_timing`.
     Navigation,
+    Resource,
 }
 
 impl Kind {
@@ -30,6 +28,7 @@ impl Kind {
             Kind::Mark => "mark",
             Kind::Measure => "measure",
             Kind::Navigation => "navigation",
+            Kind::Resource => "resource",
         }
     }
 
@@ -38,6 +37,7 @@ impl Kind {
             "mark" => Some(Kind::Mark),
             "measure" => Some(Kind::Measure),
             "navigation" => Some(Kind::Navigation),
+            "resource" => Some(Kind::Resource),
             _ => None,
         }
     }
@@ -51,6 +51,7 @@ struct Entry {
     start: f64,
     duration: f64,
     detail: Value,
+    resource: Option<Rc<Resource>>,
 }
 
 pub struct EntryObject {
@@ -60,6 +61,7 @@ platform_object!(EntryObject, |e| match e.entry.kind {
     Kind::Mark => InterfaceId::PerformanceMark,
     Kind::Measure => InterfaceId::PerformanceMeasure,
     Kind::Navigation => InterfaceId::PerformanceNavigationTiming,
+    Kind::Resource => InterfaceId::PerformanceResourceTiming,
 });
 
 /// Checks that `this` is the navigation entry.
@@ -82,6 +84,7 @@ fn ensure_navigation(page: &PageState) {
     }
     let entry = Rc::new(Entry {
         kind: Kind::Navigation,
+        resource: None,
         name: page.url.borrow().to_string(),
         start: 0.0,
         duration: 0.0,
@@ -122,6 +125,11 @@ pub(crate) struct Timeline {
     task_queued: Cell<bool>,
     /// The navigation entry is on the timeline.
     has_navigation: Cell<bool>,
+    timing_installed: Cell<bool>,
+    install_pending: Cell<bool>,
+    host_installed: Cell<bool>,
+    resources: Cell<usize>,
+    discarded: Cell<usize>,
 }
 
 /// The script object for `entry`: the same one for as long as script holds
@@ -193,7 +201,14 @@ fn queue(page: &PageState, entry: Rc<Entry>) {
         });
         interested |= added == Some(true);
     }
-    page.timeline.entries.borrow_mut().push(entry);
+    if entry.kind != Kind::Resource || page.timeline.resources.get() < 250 {
+        if entry.kind == Kind::Resource {
+            page.timeline.resources.update(|n| n + 1);
+        }
+        page.timeline.entries.borrow_mut().push(entry);
+    } else {
+        page.timeline.discarded.update(|n| n + 1);
+    }
     if interested {
         schedule(page);
     }
@@ -218,10 +233,17 @@ fn notify(cx: &mut Cx<'_>) {
         if entries.is_empty() {
             continue;
         }
+        let dropped = if entries.iter().any(|e| e.kind == Kind::Resource) {
+            page.timeline.discarded.get()
+        } else {
+            0
+        };
         let list = Value::Object(page.alloc(EntryListObject { entries }));
-        // Nothing is ever dropped: the buffers have no limit.
         let options = Value::Record(if reports_dropped {
-            vec![("droppedEntriesCount".to_string(), Value::Number(0.0))]
+            vec![(
+                "droppedEntriesCount".to_string(),
+                Value::Number(dropped as f64),
+            )]
         } else {
             Vec::new()
         });
@@ -288,6 +310,7 @@ fn new_mark(
     };
     Ok(Rc::new(Entry {
         kind: Kind::Mark,
+        resource: None,
         name,
         start,
         duration: 0.0,
@@ -393,6 +416,7 @@ pub(crate) fn measure(
     };
     let entry = Rc::new(Entry {
         kind: Kind::Measure,
+        resource: None,
         name,
         start,
         duration: end - start,
@@ -510,6 +534,14 @@ impl web::PerformanceObserverImpl for Web {
         this: ObjectId,
         options: web::PerformanceObserverInit,
     ) -> Fallible<()> {
+        if options.type_.as_deref() == Some("resource")
+            || options
+                .entry_types
+                .as_ref()
+                .is_some_and(|types| types.iter().any(|t| t == "resource"))
+        {
+            timing_bindings(cx);
+        }
         let page = cx.page;
         if options.entry_types.is_none() && options.type_.is_none() {
             return Err(Exception::type_error(
@@ -611,6 +643,7 @@ impl web::PerformanceObserverImpl for Web {
             Kind::Mark.as_str().to_string(),
             Kind::Measure.as_str().to_string(),
             Kind::Navigation.as_str().to_string(),
+            Kind::Resource.as_str().to_string(),
         ])
     }
 }
@@ -647,5 +680,228 @@ impl web::PerformanceObserverEntryListImpl for Web {
         type_: Option<String>,
     ) -> Fallible<Vec<ObjectId>> {
         listed(cx, this, Some(&name), type_.as_deref())
+    }
+}
+pub(crate) fn resource(cx: &Cx<'_>, id: ObjectId) -> Fallible<Option<Rc<Resource>>> {
+    let entry = cx
+        .page
+        .with::<EntryObject, _>(id, |obj| obj.entry.clone())?;
+    match entry.kind {
+        Kind::Resource | Kind::Navigation => Ok(entry.resource.clone()),
+        _ => Err(Exception::type_error("Illegal invocation")),
+    }
+}
+
+/// Extra attributes not in the generated IDL. Expose immutable snapshots
+/// from the native entry, never interpolate response bytes into script.
+fn timing_bindings(cx: &mut Cx<'_>) {
+    if cx.page.timeline.timing_installed.replace(true) {
+        return;
+    }
+    let result = cx.script.eval_script(r#"(()=>{
+        const proto = PerformanceResourceTiming.prototype, snapshot = proto.toJSON;
+        const data = new WeakMap(), arrays = new WeakMap();
+        Object.defineProperty(proto,"toJSON",{value:({toJSON(){
+            const result = snapshot.call(this);
+            result.serverTiming = this.serverTiming;
+            return result;
+        }}).toJSON});
+        const get = self => {
+            const result = data.get(self);
+            if (!result) throw new TypeError("Illegal invocation");
+            return result;
+        };
+        class PerformanceServerTiming {
+            constructor(){throw new TypeError("Illegal constructor")}
+            get name(){return get(this).name}
+            get description(){return get(this).description}
+            get duration(){return get(this).duration}
+            toJSON(){return {...get(this)}}
+        }
+        const metric = PerformanceServerTiming.prototype;
+        for(const key of ["name","description","duration","toJSON"])
+            Object.defineProperty(metric,key,{enumerable:true});
+        Object.defineProperty(metric,Symbol.toStringTag,{value:"PerformanceServerTiming",configurable:true});
+        Object.defineProperty(globalThis,"PerformanceServerTiming",{value:PerformanceServerTiming,configurable:true,writable:true});
+        for(const key of ["responseStatus","contentType","contentEncoding","renderBlockingStatus",
+            "finalResponseHeadersStart","firstInterimResponseStart","workerRouterEvaluationStart",
+            "workerCacheLookupStart","workerMatchedSourceType","workerFinalSourceType","serverTiming"]){
+            const desc=Object.getOwnPropertyDescriptor({get [key](){
+                if(key==="serverTiming" && arrays.has(this)) return arrays.get(this);
+                const field=snapshot.call(this)[key];
+                if(key!=="serverTiming")return field;
+                const result=Object.freeze(field.map(row=>{
+                    const obj=Object.create(metric);
+                    data.set(obj,row);
+                    return obj;
+                }));
+                arrays.set(this,result);
+                return result;
+            }},key);
+            Object.defineProperty(proto,key,desc);
+        }
+    })()"#,"crowser:resource-timing",1);
+    if result.is_err() {
+        cx.page.timeline.timing_installed.set(false);
+    }
+}
+
+pub(crate) fn record(page: &PageState, info: Resource) {
+    // Only materialize the extra IDL for an interested page. A normal
+    // parser fetch incurs no JavaScript initialization.
+    if !page.timeline.timing_installed.get()
+        && page.singletons.borrow().performance.is_some()
+        && (!info.metrics.is_empty() || matches!(info.initiator, "fetch" | "xmlhttprequest"))
+        && !page.timeline.install_pending.replace(true)
+    {
+        event_loop::queue_task(page, "server timing", |cx| {
+            cx.page.timeline.install_pending.set(false);
+            timing_bindings(cx);
+        });
+    }
+    queue(
+        page,
+        Rc::new(Entry {
+            kind: Kind::Resource,
+            name: info.name.clone(),
+            start: info.start,
+            duration: info.end - info.start,
+            resource: Some(Rc::new(info)),
+            detail: Value::Null,
+        }),
+    );
+}
+
+/// Classic scripts and links bypass the CORS transfer state machine.
+/// Instrument their existing transport, keeping its tokens and ownership
+/// intact. Only the active document can receive the resulting entries.
+pub(crate) fn observe_subresources(page: &PageState) {
+    if page.timeline.host_installed.get() {
+        return;
+    }
+    let Some(host) = page.net() else { return };
+    let Some(id) = page.frames.id() else { return };
+    let Some(active) = page
+        .frames
+        .tree()
+        .try_borrow()
+        .ok()
+        .and_then(|tree| tree.active_document(id))
+    else {
+        return;
+    };
+    if !std::ptr::eq(page, &*active) {
+        return;
+    }
+    page.set_net(Rc::new(ResourceHost {
+        host,
+        page: Rc::downgrade(&active),
+        pending: RefCell::default(),
+    }));
+    page.timeline.host_installed.set(true);
+}
+
+use crate::cors::Subresource;
+use crate::net::{BodyEvent, NetHost, NetRequest, NetResult, WsEvent, WsOutbound};
+use std::time::Duration;
+use url::Url;
+
+struct ResourceHost {
+    host: Rc<dyn NetHost>,
+    page: std::rc::Weak<PageState>,
+    // Current transport token -> (original page token, redirect state).
+    pending: RefCell<HashMap<u64, (u64, Subresource)>>,
+}
+
+impl ResourceHost {
+    fn token(&self, original: u64) -> u64 {
+        self.pending
+            .borrow()
+            .iter()
+            .find_map(|(&token, (id, _))| (*id == original).then_some(token))
+            .unwrap_or(original)
+    }
+}
+
+impl NetHost for ResourceHost {
+    fn fetch_blocking(&self, mut request: NetRequest) -> NetResult {
+        let Some(page) = self.page.upgrade() else {
+            return self.host.fetch_blocking(request);
+        };
+        let mut load = Subresource::prepare(&page, &mut request);
+        loop {
+            let mut result = self.host.fetch_blocking(request);
+            match load
+                .as_mut()
+                .and_then(|load| load.handle(&page, &mut result))
+            {
+                Some(next) => request = next,
+                None => return result,
+            }
+        }
+    }
+    fn prefetch(&self, mut request: NetRequest) {
+        if let Some(page) = self.page.upgrade() {
+            Subresource::prepare(&page, &mut request);
+        }
+        self.host.prefetch(request)
+    }
+    fn start(&self, mut request: NetRequest) -> u64 {
+        let load = self
+            .page
+            .upgrade()
+            .and_then(|page| Subresource::prepare(&page, &mut request));
+        let id = self.host.start(request);
+        if let Some(load) = load {
+            self.pending.borrow_mut().insert(id, (id, load));
+        }
+        id
+    }
+    fn poll(&self, wait: Option<Duration>) -> Vec<(u64, NetResult)> {
+        let mut replies = self.host.poll(wait);
+        replies.retain_mut(|(id, result)| {
+            let Some((original, mut load)) = self.pending.borrow_mut().remove(id) else {
+                return true;
+            };
+            if let Some(page) = self.page.upgrade()
+                && let Some(request) = load.handle(&page, result)
+            {
+                let next = self.host.start(request);
+                self.pending.borrow_mut().insert(next, (original, load));
+                return false;
+            }
+            *id = original;
+            true
+        });
+        replies
+    }
+    fn abort(&self, id: u64) {
+        let id = self.token(id);
+        self.pending.borrow_mut().remove(&id);
+        self.host.abort(id);
+    }
+    fn inflight(&self) -> usize {
+        self.host.inflight()
+    }
+    fn is_held(&self, id: u64) -> bool {
+        self.host.is_held(self.token(id))
+    }
+    fn cookies_for(&self, url: &Url) -> String {
+        self.host.cookies_for(url)
+    }
+    fn set_cookie(&self, url: &Url, cookie: &str) {
+        self.host.set_cookie(url, cookie)
+    }
+    fn ws_connect(&self, url: Url, protocols: Vec<String>, origin: String) -> Option<u64> {
+        self.host.ws_connect(url, protocols, origin)
+    }
+    fn ws_send(&self, id: u64, message: WsOutbound) {
+        self.host.ws_send(id, message)
+    }
+    fn poll_body_events(&self) -> Vec<BodyEvent> {
+        self.host.poll_body_events()
+    }
+    fn poll_sockets(&self) -> Vec<(u64, WsEvent)> {
+        self.host.poll_sockets()
     }
 }

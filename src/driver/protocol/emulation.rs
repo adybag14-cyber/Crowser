@@ -271,7 +271,10 @@ impl Settings {
             return Err(invalid("scripting scope"));
         }
         self.store(&scope, key, value);
-        for v in views.iter().filter(|v| v.frame.0 == 0 && scope.applies(v)) {
+        for v in views.iter().filter(|v| {
+            scope.applies(v)
+                && (v.frame.0 == 0 || matches!(key, "maxTouchPoints" | "screenOrientation"))
+        }) {
             self.apply(b, v, key)?;
         }
         Ok(json!({}))
@@ -303,7 +306,7 @@ impl Settings {
         self.tabs.retain(|id, _| b.tabs.contains_key(id));
         for v in new
             .iter()
-            .filter(|v| v.frame.0 == 0 && !old.iter().any(|o| o.id == v.id && o.epoch == v.epoch))
+            .filter(|v| !old.iter().any(|o| o.id == v.id && o.epoch == v.epoch))
         {
             let keys: BTreeSet<_> = self
                 .global
@@ -313,7 +316,9 @@ impl Settings {
                 .copied()
                 .collect();
             for key in keys {
-                let _ = self.apply(b, v, key);
+                if v.frame.0 == 0 || matches!(key, "maxTouchPoints" | "screenOrientation") {
+                    let _ = self.apply(b, v, key);
+                }
             }
         }
     }
@@ -324,6 +329,31 @@ impl Settings {
         let permissions = tab.options.page.permissions.clone();
         let log = tab.options.net.inspection.clone();
         let page = tab.live()?;
+        // The override belongs to the top-level context, but each frame
+        // has its own Navigator and Screen. Restore the inspector selection
+        // even if a page's own property descriptor rejects the update.
+        if matches!(key, "maxTouchPoints" | "screenOrientation") {
+            let source = if key == "maxTouchPoints" {
+                let points = val.as_u64().unwrap_or(0);
+                device["touches"] = points.into();
+                format!(
+                    "Reflect.defineProperty(navigator,'maxTouchPoints',{{configurable:true,value:{points}}})"
+                )
+            } else {
+                format!(
+                    "({})(\"screenOrientation\",{})",
+                    include_str!("media.js"),
+                    val
+                )
+            };
+            let previous = page.current_frame();
+            page.select_inspector_frame(v.frame)
+                .map_err(|_| no_context(&v.id))?;
+            let result = page.eval(&source);
+            let _ = page.select_inspector_frame(previous);
+            result.map_err(crate::page::script_error)?;
+            return Ok(());
+        }
         match key {
             "locale" => {
                 page.set_locale(val.as_str()).map_err(|_| invalid(key))?;
@@ -337,7 +367,6 @@ impl Settings {
             "userAgent" => {
                 device["userAgent"] = val.as_str().unwrap_or(&b.config.user_agent).into()
             }
-            "maxTouchPoints" => device["touches"] = val.as_u64().unwrap_or(0).into(),
             "screenArea" => {
                 device["screenWidth"] = val["width"]
                     .as_u64()
@@ -378,7 +407,7 @@ impl Settings {
                 page.eval(&script).map_err(crate::page::script_error)?;
                 return Ok(());
             }
-            "screenOrientation" | "clientHints" => {
+            "clientHints" => {
                 let script = format!("({})({},{})", include_str!("media.js"), json!(key), val);
                 page.eval(&script).map_err(crate::page::script_error)?;
                 return Ok(());

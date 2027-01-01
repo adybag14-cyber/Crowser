@@ -5,10 +5,12 @@
   const getDescriptor=Object.getOwnPropertyDescriptor;
   const objectPrototype=Object.prototype, arrayPrototype=Array.prototype;
   const thisWindow=globalThis;
-  let childWindows=[], parentWindow, topWindow;
+  let parentWindow, topWindow;
   const contextOf=(v,own)=>{
     if(v===thisWindow)return own;
-    for(let i=0;i<childWindows.length;i++)if(v===thisWindow[i])return childWindows[i];
+    // A promise can create, replace or remove children after dispatch.
+    // Resolve live WindowProxy indices against the frame tree at completion.
+    for(let i=0,n=thisWindow.length;i<n && i<65536;i++)if(v===thisWindow[i])return i+1;
     if(parentWindow && v===thisWindow.parent)return parentWindow;
     if(topWindow && v===thisWindow.top)return topWindow;
   };
@@ -43,6 +45,26 @@
   const iso=Function.call.bind(Date.prototype.toISOString);
   const split=Function.call.bind(String.prototype.split);
   const nativeNode=typeof Node==="function"?Node:null;
+  const nodeType=nativeNode && getDescriptor(nativeNode.prototype,"nodeType")?.get;
+  // Attr is represented by a platform object and has a distinct native
+  // nodeType accessor. Node.prototype's getter accepts only DOM tree IDs.
+  const nativeAttr=typeof Attr==="function"?Attr:null;
+  const attrType=nativeAttr && getDescriptor(nativeAttr.prototype,"nodeType")?.get;
+  function isNode(value){
+    if(!nativeNode || !(value instanceof nativeNode))return false;
+    const getter=nativeAttr && value instanceof nativeAttr ? attrType : nodeType;
+    try{return (getter?apply(getter,value,[]):value.nodeType)>0;}catch{return false;}
+  }
+  // Platform objects have no serializable properties unless BiDi defines
+  // a more specific remote value. An inherited Node prototype alone does
+  // not confer a node's internal slots.
+  const getPrototypeOf=Object.getPrototypeOf, toStringTag=Symbol.toStringTag;
+  function isPlatform(value,label){
+    if(!label || label==="Object" || (nativeNode && value instanceof nativeNode))return false;
+    const proto=getPrototypeOf(value);
+    return proto && getDescriptor(proto,toStringTag)?.value===label &&
+      getDescriptor(proto,"constructor")?.value?.name===label;
+  }
   const nativeShadow=typeof ShadowRoot==="function"?ShadowRoot:null;
   const pending=[];
   let deep=false;
@@ -147,7 +169,7 @@
         windowContext=contextOf(value,session);
         if(!windowContext)try{label=tag(value).slice(8,-1);}catch{}
         if(windowContext)type="window";
-        else if(nativeNode&&value instanceof nativeNode)type="node";
+        else if(isNode(value))type="node";
         else if(isArray(value)) type="array";
         else if(label==="Set")type="set";
         else if(label==="Map")type="map";
@@ -218,6 +240,7 @@
             break;
           }
           case "object": {
+            if(isPlatform(value,label))break;
             out.value=[];
             const names=keys(value);
             for(let i=0;i<names.length;i++){
@@ -243,7 +266,6 @@
   return (value, thrown, url, id, encoded) => {
     const options=parse(encoded), messages=pending, realm=options.realm;
     deep=false;
-    childWindows=options.childWindows||[];
     parentWindow=options.parentWindow;
     topWindow=options.topWindow;
     if(!salt)salt=id;

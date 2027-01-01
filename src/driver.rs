@@ -84,6 +84,9 @@ pub(crate) struct Session {
     authenticators: webauthn::Store,
     frame: Option<catpaw_engine::FrameId>,
     gpc: bool,
+    // The browser drops its node bindings on navigation. WebDriver still
+    // distinguishes previously issued references from unknown identifiers.
+    issued: std::collections::HashMap<String, (String, catpaw_engine::FrameId)>,
     strict_files: bool,
     defer_loads: bool,
     pending: Option<Navigation>,
@@ -99,6 +102,7 @@ impl Default for Session {
             authenticators: webauthn::Store::default(),
             frame: None,
             gpc: false,
+            issued: Default::default(),
             strict_files: false,
             defer_loads: false,
             pending: None,
@@ -109,6 +113,34 @@ impl Default for Session {
 }
 
 impl Session {
+    fn remember(&mut self, b: &Browser, value: &V) {
+        match value {
+            V::Object(fields) => {
+                for (key, v) in fields {
+                    if let Some(id) = v.as_str()
+                        && ((key == ELEMENT && b.node(id).is_ok())
+                            || (key == remote::SHADOW && b.shadow(id).is_ok()))
+                    {
+                        self.issued.entry(id.to_owned()).or_insert_with(|| {
+                            (
+                                b.current.clone(),
+                                self.frame.unwrap_or_else(|| b.root_frame()),
+                            )
+                        });
+                    } else {
+                        self.remember(b, v);
+                    }
+                }
+            }
+            V::Array(items) => {
+                for v in items {
+                    self.remember(b, v);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn navigate(&mut self, browser: &mut Browser, nav: Navigation) -> Result<()> {
         self.frame = None;
         if self.defer_loads {
@@ -231,7 +263,10 @@ pub fn request(state: &State, r: &Request) -> Result<Response> {
     }
     let close_window = rest == "window" && method == "DELETE";
     let reply = actor.call(move |tools| match classic(tools, &method, &rest, &params) {
-        Ok(v) => json!([200, v]),
+        Ok(v) => {
+            tools.webdriver.remember(&tools.browser, &v);
+            json!([200, v])
+        }
         Err(e) => {
             let msg = e.to_string();
             let (s, code) = if let Some(code) = protocol::fault_code(&e) {
@@ -482,6 +517,18 @@ fn classic(tools: &mut Tools, method: &str, path: &str, p: &V) -> Result<V> {
             &tools.webdriver.prompt_behavior,
             !(method == "GET" && path == "window"),
         )?;
+    }
+    if let [kind @ ("element" | "shadow"), id, _, ..] = parts.as_slice()
+        && let Some((tab, frame)) = tools.webdriver.issued.get(*id)
+        && *tab == b.current
+        && *frame == tools.webdriver.frame.unwrap_or_else(|| b.root_frame())
+    {
+        if *kind == "shadow" && id.starts_with('s') && b.shadow(id).is_err() {
+            bail!("detached shadow root: no longer attached");
+        }
+        if *kind == "element" && id.starts_with('e') && b.node(id).is_err() {
+            bail!("stale element reference: no longer attached");
+        }
     }
     match (method, parts.as_slice()) {
         ("GET" | "POST", ["privacy"]) => {

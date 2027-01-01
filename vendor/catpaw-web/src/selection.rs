@@ -62,6 +62,7 @@ pub struct SelectionObject {
     document: NodeId,
     change_pending: bool,
     editor_initialized: bool,
+    cleared_in: Option<NodeId>,
     /// The one range, pinned while selected.
     pub(crate) range: Option<ObjectId>,
     backwards: bool,
@@ -78,6 +79,7 @@ pub(crate) fn selection(cx: &mut Cx<'_>) -> ObjectId {
                 document: page.document(),
                 change_pending: false,
                 editor_initialized: false,
+                cleared_in: None,
                 range: None,
                 backwards: false,
             })
@@ -113,6 +115,7 @@ pub(crate) fn for_document(cx: &mut Cx<'_>, document: NodeId) -> Option<ObjectId
         document,
         change_pending: false,
         editor_initialized: false,
+        cleared_in: None,
         range: None,
         backwards: false,
     });
@@ -149,6 +152,13 @@ fn set_range(
     let (old, notify) = with(cx, this, |s| {
         let old = s.range;
         let notify = !s.change_pending && (!same_bounds || backwards != s.backwards);
+        // Explicitly emptying the selection while focused must not make
+        // a subsequent read recreate the caret in the same host.
+        s.cleared_in = if range.is_none() {
+            cx.page.document_state.borrow().focused
+        } else {
+            None
+        };
         s.range = range;
         s.backwards = backwards;
         s.change_pending |= notify;
@@ -224,8 +234,100 @@ fn check_offset(cx: &Cx<'_>, node: NodeId, offset: u32) -> Fallible<()> {
     Ok(())
 }
 
-fn anchor_and_focus(cx: &Cx<'_>, this: ObjectId) -> Fallible<Option<(Boundary, Boundary)>> {
-    let Some(range) = current(cx, this)? else {
+/// Find the first rendered caret stop. Empty inline boxes and collapsed
+/// leading white space do not create positions. Never descend into an
+/// atomic control or a non-editable island.
+fn first_caret(cx: &Cx<'_>, host: NodeId) -> Boundary {
+    let dom = cx.dom();
+    let start = |node| Boundary { node, offset: 0 };
+    let style = |node, key| crate::stylesheets::computed_value(cx.page, node, None, key);
+    for node in dom.descendants(host) {
+        let Some(parent) = dom.parent(node) else {
+            continue;
+        };
+        if dom
+            .ancestors(node)
+            .take_while(|&a| a != host)
+            .any(|a| style(a, "display") == "none")
+        {
+            continue;
+        }
+        if let Some(text) = dom.node(node).as_text() {
+            if matches!(style(parent, "visibility").as_str(), "hidden" | "collapse") {
+                continue;
+            }
+            let whitespace = style(parent, "white-space");
+            let skip = match whitespace.as_str() {
+                "pre" | "pre-wrap" | "break-spaces" => 0,
+                "pre-line" => text
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count(),
+                _ => text
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 12))
+                    .count(),
+            };
+            if skip < text.len() {
+                return Boundary {
+                    node,
+                    offset: skip as u32,
+                };
+            }
+        } else if dom.is_element(node) && style(node, "display") != "none" {
+            let atomic = dom
+                .attr(node, "contenteditable")
+                .is_some_and(|s| s.eq_ignore_ascii_case("false"))
+                || matches!(
+                    dom.local_name(node).map(|name| name.as_ref() as &str),
+                    Some(
+                        "br" | "hr"
+                            | "img"
+                            | "input"
+                            | "textarea"
+                            | "select"
+                            | "iframe"
+                            | "video"
+                            | "canvas"
+                            | "object"
+                            | "embed"
+                    )
+                );
+            if atomic {
+                return start(parent);
+            }
+        }
+    }
+    start(host)
+}
+
+/// Materialize the initial caret on demand, leaving an existing selection
+/// alone across blur/focus and keeping child-document selections separate.
+fn observed(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<ObjectId>> {
+    if let Some(range) = current(cx, this)? {
+        return Ok(Some(range));
+    }
+    let focused = cx.page.document_state.borrow().focused;
+    if let Some(host) = focused
+        && with(cx, this, |s| {
+            s.document == cx.page.document() && s.cleared_in != focused
+        })?
+        && cx.dom().attr(host, "contenteditable").is_some_and(|v| {
+            v.is_empty()
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("plaintext-only")
+        })
+    {
+        let point = first_caret(cx, host);
+        let range = range::new_range(cx, point, point);
+        set_range(cx, this, Some(range), false)?;
+        return Ok(Some(range));
+    }
+    Ok(None)
+}
+
+fn anchor_and_focus(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Option<(Boundary, Boundary)>> {
+    let Some(range) = observed(cx, this)? else {
         return Ok(None);
     };
     let (start, end) = range::bounds_of(cx, range)?;
@@ -462,7 +564,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn range_count(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u32> {
-        Ok(u32::from(current(cx, this)?.is_some()))
+        Ok(u32::from(observed(cx, this)?.is_some()))
     }
 
     fn type_(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
@@ -475,7 +577,8 @@ impl web::SelectionImpl for Web {
     }
 
     fn direction(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        let (has_range, backwards) = with(cx, this, |s| (s.range.is_some(), s.backwards))?;
+        let has_range = observed(cx, this)?.is_some();
+        let backwards = with(cx, this, |s| s.backwards)?;
         Ok(match (has_range, backwards) {
             (false, _) => "none",
             (true, true) => "backward",
@@ -485,7 +588,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn get_range_at(cx: &mut Cx<'_>, this: ObjectId, index: u32) -> Fallible<ObjectId> {
-        match current(cx, this)? {
+        match observed(cx, this)? {
             Some(range) if index == 0 => Ok(range),
             _ => Err(Exception::index_size(
                 "The index is not 0, or there is no range.",
@@ -495,7 +598,7 @@ impl web::SelectionImpl for Web {
 
     /// Adds a range if there is none: a selection holds one.
     fn add_range(cx: &mut Cx<'_>, this: ObjectId, range: ObjectId) -> Fallible<()> {
-        if current(cx, this)?.is_some() {
+        if observed(cx, this)?.is_some() {
             return Ok(());
         }
         let (start, _) = range::bounds_of(cx, range)?;
@@ -506,7 +609,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn remove_range(cx: &mut Cx<'_>, this: ObjectId, range: ObjectId) -> Fallible<()> {
-        if current(cx, this)? != Some(range) {
+        if observed(cx, this)? != Some(range) {
             return Err(Exception::not_found(
                 "The range is not part of the selection.",
             ));
@@ -549,7 +652,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn collapse_to_start(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        let Some(range) = current(cx, this)? else {
+        let Some(range) = observed(cx, this)? else {
             return Err(Exception::invalid_state(
                 "There is no selection to collapse.",
             ));
@@ -559,7 +662,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn collapse_to_end(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        let Some(range) = current(cx, this)? else {
+        let Some(range) = observed(cx, this)? else {
             return Err(Exception::invalid_state(
                 "There is no selection to collapse.",
             ));
@@ -673,7 +776,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn delete_from_document(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<()> {
-        match current(cx, this)? {
+        match observed(cx, this)? {
             Some(range) => <Web as web::RangeImpl>::delete_contents(cx, range),
             None => Ok(()),
         }
@@ -687,7 +790,7 @@ impl web::SelectionImpl for Web {
         allow_partial_containment: bool,
     ) -> Fallible<bool> {
         node::check(cx, node)?;
-        let Some(range) = current(cx, this)? else {
+        let Some(range) = observed(cx, this)? else {
             return Ok(false);
         };
         let (start, end) = range::bounds_of(cx, range)?;
@@ -711,7 +814,7 @@ impl web::SelectionImpl for Web {
     }
 
     fn stringify(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-        match current(cx, this)? {
+        match observed(cx, this)? {
             Some(range) => {
                 let (start, end) = range::bounds_of(cx, range)?;
                 if start == end {

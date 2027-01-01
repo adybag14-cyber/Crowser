@@ -4,8 +4,7 @@
 //!
 //! The page knows when it parsed and fired its events; what the network
 //! did before the document arrived is told to it by the embedder through
-//! [`PageState::set_fetch_timing`], and reads as zero otherwise. No other
-//! resource is timed.
+//! [`PageState::set_fetch_timing`], and reads as zero otherwise. Subresource entries are immutable snapshots.
 
 use std::cell::Cell;
 
@@ -33,6 +32,275 @@ pub struct DocumentTiming {
     pub decoded_size: Cell<u64>,
 }
 
+/// A single subresource fetch. Timing exposure (TAO) and body/status
+/// exposure (response tainting) are independent.
+pub(crate) struct Resource {
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+    pub initiator: &'static str,
+    pub cached: bool,
+    transfer_size: u64,
+    pub timing_allowed: bool,
+    pub encoded: u64,
+    pub decoded: u64,
+    pub status: u16,
+    pub content_type: String,
+    pub encoding: String,
+    pub metrics: Vec<Value>,
+}
+
+impl Resource {
+    pub fn new(page: &PageState, url: &url::Url, start: f64, initiator: &'static str) -> Self {
+        Self {
+            name: url.to_string(),
+            start,
+            end: page.clock.peek().max(start),
+            initiator,
+            cached: false,
+            transfer_size: 0,
+            timing_allowed: false,
+            encoded: 0,
+            decoded: 0,
+            status: 0,
+            content_type: String::new(),
+            encoding: String::new(),
+            metrics: Vec::new(),
+        }
+    }
+
+    pub fn response(
+        &mut self,
+        response: &crate::net::NetResponse,
+        timing: bool,
+        readable: bool,
+        cached: bool,
+    ) {
+        self.timing_allowed = timing;
+        self.cached = cached && timing;
+        let decoded = response.body.len() as u64;
+        let encoded = response
+            .header("content-length")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(decoded);
+        if timing && !cached {
+            self.transfer_size = encoded.saturating_add(300);
+        }
+        if timing {
+            for (_, value) in response
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("server-timing"))
+            {
+                parse_server_timing(value, &mut self.metrics);
+            }
+        }
+        if readable {
+            self.status = response.status;
+            self.content_type = minimized_mime(response);
+            self.decoded = decoded;
+            self.encoded = encoded;
+            let mut values = response
+                .headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("content-encoding"))
+                .flat_map(|(_, field)| field.split(','));
+            if let Some(value) = values.next() {
+                let codec = value.trim_matches([' ', '\t']).to_ascii_lowercase();
+                self.encoding = match codec.as_str() {
+                    _ if values.next().is_some() => "multiple".into(),
+                    "" | "gzip" | "br" | "deflate" | "zstd" | "dcb" | "dcz" => codec,
+                    _ => "@unknown".into(),
+                };
+            }
+        }
+    }
+
+    fn timestamp(&self, key: &str) -> f64 {
+        match key {
+            "fetchStart" => self.start,
+            "responseEnd" => self.end,
+            _ if !self.timing_allowed => 0.,
+            "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd"
+            | "requestStart" => self.start,
+            "responseStart" | "finalResponseHeadersStart" => self.end,
+            _ => 0.,
+        }
+    }
+
+    fn json(&self) -> Value {
+        let mut fields = vec![
+            ("name".into(), self.name.clone().into()),
+            ("entryType".into(), "resource".into()),
+            ("startTime".into(), self.start.into()),
+            ("duration".into(), (self.end - self.start).into()),
+            ("initiatorType".into(), self.initiator.into()),
+            (
+                "deliveryType".into(),
+                if self.cached { "cache" } else { "" }.into(),
+            ),
+            ("nextHopProtocol".into(), "".into()),
+            ("transferSize".into(), (self.transfer_size as f64).into()),
+            ("encodedBodySize".into(), (self.encoded as f64).into()),
+            ("decodedBodySize".into(), (self.decoded as f64).into()),
+            ("contentType".into(), self.content_type.clone().into()),
+            ("contentEncoding".into(), self.encoding.clone().into()),
+            ("responseStatus".into(), (self.status as u32).into()),
+            ("renderBlockingStatus".into(), "non-blocking".into()),
+            ("workerMatchedSourceType".into(), "".into()),
+            ("workerFinalSourceType".into(), "".into()),
+            ("serverTiming".into(), Value::Array(self.metrics.clone())),
+        ];
+        for key in [
+            "workerStart",
+            "redirectStart",
+            "redirectEnd",
+            "fetchStart",
+            "domainLookupStart",
+            "domainLookupEnd",
+            "connectStart",
+            "connectEnd",
+            "secureConnectionStart",
+            "requestStart",
+            "responseStart",
+            "responseEnd",
+            "finalResponseHeadersStart",
+            "firstInterimResponseStart",
+            "workerRouterEvaluationStart",
+            "workerCacheLookupStart",
+        ] {
+            fields.push((key.into(), self.timestamp(key).into()));
+        }
+        Value::Record(fields)
+    }
+}
+
+fn minimized_mime(response: &crate::net::NetResponse) -> String {
+    let Some(essence) = response
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("content-type"))
+        .flat_map(|(_, field)| crate::cors::split_header_value(field))
+        .filter_map(|v| crate::mime::parse(&v))
+        .map(|mime| mime.essence())
+        .filter(|s| s != "*/*")
+        .last()
+    else {
+        return String::new();
+    };
+    match essence.as_str() {
+        s if crate::scripting::JAVASCRIPT_MIME_TYPES.contains(&s) => "text/javascript".into(),
+        s if crate::scripting::json_mime(s) => "application/json".into(),
+        "image/svg+xml" => essence,
+        "text/xml" | "application/xml" => "application/xml".into(),
+        s if s.ends_with("+xml") => "application/xml".into(),
+        "application/pdf"
+        | "application/wasm"
+        | "text/plain"
+        | "text/html"
+        | "text/css"
+        | "text/vtt"
+        | "image/png"
+        | "image/jpg"
+        | "image/jpeg"
+        | "image/gif"
+        | "image/webp"
+        | "image/bmp"
+        | "image/avif"
+        | "image/x-icon"
+        | "image/vnd.microsoft.icon"
+        | "audio/mpeg"
+        | "video/mp4"
+        | "audio/mp4"
+        | "video/webm"
+        | "audio/webm"
+        | "video/ogg"
+        | "audio/ogg"
+        | "font/woff"
+        | "font/woff2"
+        | "font/ttf"
+        | "font/otf" => essence,
+        _ => String::new(),
+    }
+}
+
+/// W3C Server Timing, parsing the Server-Timing header field. Only
+/// delimiters outside quoted strings separate parameters and metrics.
+fn parse_server_timing(mut input: &str, metrics: &mut Vec<Value>) {
+    fn token<'a>(input: &mut &'a str) -> &'a str {
+        let s = input.trim_start_matches([' ', '\t']);
+        let len = s
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+            .count();
+        *input = s[len..].trim_start_matches([' ', '\t']);
+        &s[..len]
+    }
+    fn value(input: &mut &str) -> String {
+        let Some(s) = input.strip_prefix('"') else {
+            return token(input).to_owned();
+        };
+        let mut chars = s.chars();
+        let mut text = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => {
+                    *input = chars.as_str();
+                    return text;
+                }
+                '\\' => {
+                    if let Some(pair) = chars.next() {
+                        text.push(pair)
+                    }
+                }
+                _ => text.push(c),
+            }
+        }
+        *input = "";
+        String::new()
+    }
+    while !input.is_empty() {
+        let name = token(&mut input);
+        let mut duration = None;
+        let mut description = None;
+        loop {
+            let Some(pos) = input.find([';', ',']) else {
+                input = "";
+                break;
+            };
+            let comma = input.as_bytes()[pos] == b',';
+            input = &input[pos + 1..];
+            if comma {
+                break;
+            }
+            let param = token(&mut input);
+            let text = if let Some(rest) = input.strip_prefix('=') {
+                input = rest.trim_start_matches([' ', '\t']);
+                value(&mut input)
+            } else {
+                String::new()
+            };
+            if param.eq_ignore_ascii_case("dur") && duration.is_none() {
+                duration = Some(
+                    text.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.),
+                );
+            } else if param.eq_ignore_ascii_case("desc") && description.is_none() {
+                description = Some(text);
+            }
+        }
+        if !name.is_empty() {
+            metrics.push(Value::Record(vec![
+                ("name".into(), name.into()),
+                ("duration".into(), duration.unwrap_or_default().into()),
+                ("description".into(), description.unwrap_or_default().into()),
+            ]));
+        }
+    }
+}
+
 /// The fields of the navigation entry, in the order they are reported.
 fn fields(page: &PageState) -> Vec<(&'static str, Value)> {
     let t = &page.timing;
@@ -44,6 +312,20 @@ fn fields(page: &PageState) -> Vec<(&'static str, Value)> {
         ("duration", ms(&t.load_end)),
         ("initiatorType", Value::String("navigation".to_string())),
         ("deliveryType", Value::String(String::new())),
+        ("serverTiming", Value::Array(Vec::new())),
+        (
+            "contentType",
+            page.document_state.borrow().content_type.clone().into(),
+        ),
+        ("contentEncoding", "".into()),
+        ("responseStatus", 0.into()),
+        ("renderBlockingStatus", "non-blocking".into()),
+        ("workerMatchedSourceType", "".into()),
+        ("workerFinalSourceType", "".into()),
+        ("finalResponseHeadersStart", ms(&t.response_start)),
+        ("firstInterimResponseStart", 0.into()),
+        ("workerRouterEvaluationStart", 0.into()),
+        ("workerCacheLookupStart", 0.into()),
         ("nextHopProtocol", Value::String(String::new())),
         ("workerStart", Value::Number(0.0)),
         ("redirectStart", Value::Number(0.0)),
@@ -109,37 +391,49 @@ macro_rules! resource_fields {
     ($($method:ident => $name:literal),* $(,)?) => {
         impl web::PerformanceResourceTimingImpl for Web {
             fn initiator_type(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.initiator.to_owned());
+                }
                 Ok("navigation".to_string())
             }
 
             fn delivery_type(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(if r.cached { "cache".to_owned() } else { String::new() });
+                }
                 Ok(String::new())
             }
 
             fn next_hop_protocol(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                crate::performance::resource(cx, this)?;
                 Ok(String::new())
             }
 
             fn transfer_size(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u64> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.transfer_size);
+                }
                 Ok(cx.page.timing.encoded_size.get())
             }
 
             fn encoded_body_size(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u64> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.encoded);
+                }
                 Ok(cx.page.timing.encoded_size.get())
             }
 
             fn decoded_body_size(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<u64> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.decoded);
+                }
                 Ok(cx.page.timing.decoded_size.get())
             }
 
             fn to_json(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Value> {
-                crate::performance::is_navigation_entry(cx, this)?;
+                if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.json());
+                }
                 Ok(Value::Record(
                     fields(cx.page)
                         .into_iter()
@@ -150,7 +444,9 @@ macro_rules! resource_fields {
 
             $(
                 fn $method(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<f64> {
-                    crate::performance::is_navigation_entry(cx, this)?;
+                    if let Some(r) = crate::performance::resource(cx, this)? {
+                    return Ok(r.timestamp($name));
+                }
                     Ok(field(cx.page, $name))
                 }
             )*
@@ -187,6 +483,7 @@ macro_rules! navigation_fields {
             }
 
             fn to_json(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<Value> {
+                crate::performance::is_navigation_entry(cx, this)?;
                 <Web as web::PerformanceResourceTimingImpl>::to_json(cx, this)
             }
 

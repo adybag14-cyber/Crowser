@@ -43,6 +43,11 @@ impl Connection {
             let Some(tab) = b.tabs.get_mut(&v.tab) else {
                 continue;
             };
+            let file_limits = self
+                .subscriptions
+                .values()
+                .any(|s| s.events.contains("input.fileDialogOpened"))
+                .then(|| tab.options.limits.clone());
             let Ok(page) = tab.live() else { continue };
             let Some(state) = page.frame_state(v.frame).cloned() else {
                 continue;
@@ -54,11 +59,7 @@ impl Connection {
                 .unwrap_or(behavior);
             let handler = |kind: &str| {
                 let action = super::super::prompt_action(policy, kind);
-                if action.ends_with("notify") {
-                    "ignore"
-                } else {
-                    action
-                }
+                action.strip_suffix(" and notify").unwrap_or(action)
             };
             // Keep ignored prompts in the engine until either transport
             // answers them. A later command must not repeat the open event.
@@ -66,13 +67,11 @@ impl Connection {
             if dialog.is_none() {
                 self.prompts.remove(&v.id);
             }
-            let file = state.file_request.take();
-            let selection = file.map(|id| {
-                (
-                    state.dom.borrow().attr(id, "multiple").is_some(),
-                    handler("file").to_owned(),
-                )
-            });
+            let file = state
+                .file_request
+                .take()
+                .map(|node| (node, handler("file").to_owned()));
+
             if let Some(d) = dialog
                 && !self.prompts.contains_key(&v.id)
             {
@@ -89,8 +88,39 @@ impl Connection {
                     self.emit("browsingContext.userPromptClosed",v,json!({"context":v.id,"userContext":v.user,"type":d.kind,"accepted":action=="accept"}));
                 }
             }
-            if let Some((multiple, handler)) = selection {
-                self.emit("input.fileDialogOpened",v,json!({"context":v.id,"userContext":v.user,"multiple":multiple,"handler":handler}));
+            if let (Some((id, file_handler)), Some(limits)) = (file, file_limits) {
+                let multiple = state.dom.borrow().attr(id, "multiple").is_some();
+                let mut event = json!({"context":v.id,"userContext":v.user,"multiple":multiple,"handler":file_handler});
+                // Use the same realm-local reference table as script.evaluate
+                // so the event's element is usable by input.setFiles.
+                let index = {
+                    let dom = state.dom.borrow();
+                    dom.descendants(dom.document())
+                        .filter(|&node| dom.is_html_element(node, "input"))
+                        .position(|node| node == id)
+                };
+                if let Some(index) = index {
+                    let opts = json!({"context":v.id,"realm":v.realm(),"serializationOptions":{}})
+                        .to_string();
+                    let source = format!("document.getElementsByTagName('input')[{index}]");
+                    if let Ok(catpaw_engine::page::InspectionResult::Ready(raw)) = page
+                        .begin_scope_inspection(
+                            ScopeId::Frame(v.frame),
+                            &source,
+                            &v.url,
+                            script::MAPPER,
+                            Some((&v.realm(), &opts)),
+                            &limits,
+                            Some(limits.wall),
+                            false,
+                        )
+                        && let Ok(message) = serde_json::from_str::<V>(&raw)
+                        && let Some(shared) = message["out"]["result"]["sharedId"].as_str()
+                    {
+                        event["element"] = json!({"sharedId":shared});
+                    }
+                }
+                self.emit("input.fileDialogOpened", v, event);
             }
             if state.console_len() == 0
                 || !self.subscriptions.values().any(|s| {
@@ -101,7 +131,7 @@ impl Connection {
             {
                 continue;
             }
-            let opts=json!({"context":v.id,"realm":v.realm(),"serializationOptions":{"maxObjectDepth":2}}).to_string();
+            let opts=json!({"context":v.id,"realm":v.realm(),"serializationOptions":{"maxObjectDepth":null}}).to_string();
             let mapper = format!(
                 "(value,key,thrown)=>({})(value,thrown,'',key,{})",
                 script::MAPPER,
@@ -126,6 +156,19 @@ impl Connection {
                                 .map(std::mem::take)
                         })
                         .map_or_else(|| json!([{"type":"string","value":msg.text}]), V::Array);
+                }
+                if method == "log"
+                    && let Some([arg]) = entry["args"].as_array().map(Vec::as_slice)
+                    && let Some(label) = match arg["type"].as_str() {
+                        Some("array") => Some("Array"),
+                        Some("object") => Some("Object"),
+                        Some("set") => Some("Set"),
+                        Some("map") => Some("Map"),
+                        _ => None,
+                    }
+                    && let Some(items) = arg["value"].as_array()
+                {
+                    entry["text"] = format!("{label}({})", items.len()).into();
                 }
                 self.emit("log.entryAdded", v, entry);
             }
