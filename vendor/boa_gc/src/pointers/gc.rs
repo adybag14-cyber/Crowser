@@ -353,6 +353,16 @@ impl<T: Trace + ?Sized> Gc<T> {
 }
 
 impl<T: Trace + ?Sized> Gc<T> {
+    /// Identity of the static trace table actually used by this allocation.
+    /// Equal addresses imply equal concrete types. The converse need not
+    /// hold across code generation units.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn allocation_vtable(&self) -> usize {
+        std::ptr::from_ref(self.vtable()).addr()
+    }
+
     pub(crate) fn vtable(&self) -> &'static VTable {
         // SAFETY: The inner pointer is valid at all times.
         unsafe { self.inner_ptr.as_ref() }.vtable

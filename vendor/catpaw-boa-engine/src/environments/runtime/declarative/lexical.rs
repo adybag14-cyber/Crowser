@@ -4,6 +4,7 @@ use boa_gc::{Finalize, GcRefCell, Trace};
 use crate::JsValue;
 
 #[derive(Debug, Trace, Finalize)]
+#[repr(C)]
 pub(crate) struct LexicalEnvironment {
     bindings: GcRefCell<Bindings>,
 }

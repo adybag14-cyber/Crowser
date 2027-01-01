@@ -9,7 +9,7 @@ use crate::{
 };
 
 #[inline]
-fn fmt_i32_ascii(n: i32, buf: &mut [u8; 12]) -> &[u8] {
+pub(crate) fn fmt_i32_ascii(n: i32, buf: &mut [u8; 12]) -> &[u8] {
     let neg = n < 0;
     let mut v = n.unsigned_abs();
     let mut pos = buf.len();
@@ -738,7 +738,11 @@ impl JsValue {
         })?
     }
 
-    fn concat_integer(text: &boa_string::JsString, n: i32, prefix: bool) -> Option<Self> {
+    pub(crate) fn concat_integer(
+        text: &boa_string::JsString,
+        n: i32,
+        prefix: bool,
+    ) -> Option<Self> {
         use boa_string::{JsStr, JsStrVariant, JsString, Latin1JsStringBuilder};
         let mut buf = [0u8; 12];
         let digits = fmt_i32_ascii(n, &mut buf);

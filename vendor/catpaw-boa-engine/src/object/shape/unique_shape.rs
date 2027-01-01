@@ -80,7 +80,9 @@ impl UniqueShape {
     }
 
     fn note_change(&self) {
-        self.inner.layout_id.set(0);
+        if self.inner.layout_id.replace(0) != 0 {
+            crate::object::invalidate_prototypes();
+        }
     }
 
     pub(crate) fn override_internal(

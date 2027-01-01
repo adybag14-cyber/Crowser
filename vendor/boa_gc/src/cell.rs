@@ -93,12 +93,19 @@ impl Debug for BorrowFlag {
 /// that can be used inside of a garbage-collected pointer.
 ///
 /// This object is a `RefCell` that can be used inside of a `Gc<T>`.
+#[repr(C)]
 pub struct GcRefCell<T: ?Sized + 'static> {
     borrow: Cell<BorrowFlag>,
     cell: UnsafeCell<T>,
 }
 
 impl<T> GcRefCell<T> {
+    /// Byte offsets for checked accesses from native code.
+    #[doc(hidden)]
+    pub const BORROW_OFFSET: usize = std::mem::offset_of!(Self, borrow);
+    #[doc(hidden)]
+    pub const VALUE_OFFSET: usize = std::mem::offset_of!(Self, cell);
+
     /// Creates a new `GcCell` containing `value`.
     pub const fn new(value: T) -> Self {
         Self {

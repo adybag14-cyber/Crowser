@@ -18,6 +18,33 @@ enum Step {
     Binary(O, usize, usize, usize),
 }
 
+// Lower pure projections of a nonnegative induction variable once per
+// batch. Other expressions still use the ordinary register evaluator.
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    Counter,
+    Int(i32),
+    Text(&'a JsValue),
+    Concat(&'a JsValue, bool),
+    Rem(i32),
+    CompareRem(i32, i32, bool),
+}
+impl Projection<'_> {
+    fn at(self, n: i32) -> JsValue {
+        match self {
+            Self::Counter => n.into(),
+            Self::Int(i) => i.into(),
+            Self::Text(v) => v.clone(),
+            Self::Concat(v, prefix) => v
+                .with_string(|s| JsValue::concat_integer(s, n, prefix))
+                .flatten()
+                .expect("guarded short string"),
+            Self::Rem(d) => (n % d).into(),
+            Self::CompareRem(d, k, eq) => ((n % d == k) == eq).into(),
+        }
+    }
+}
+
 struct Expression {
     steps: ArrayVec<Step, N>,
     // Separate invariant reads from the temporaries overwritten each trip.
@@ -82,6 +109,46 @@ impl Expression {
             bytes = args.get(width..)?;
         }
         Some(())
+    }
+
+    fn project(
+        &self,
+        counter: usize,
+        fields: &[(crate::JsString, RecordValue)],
+    ) -> Option<[Projection<'_>; 4]> {
+        use Projection as P;
+        let mut values = [None; N];
+        values[counter] = Some(P::Counter);
+        for step in &self.steps {
+            let (dst, value) = match *step {
+                Step::Copy(d, s) => (d, values[s]?),
+                Step::Constant(d, ref v) if v.with_string(|s| s.len() <= 32) == Some(true) => {
+                    (d, P::Text(v))
+                }
+                Step::Constant(d, ref v) => (d, P::Int(v.as_i32()?)),
+                Step::Binary(op, d, a, b) => (
+                    d,
+                    match (op, values[a]?, values[b]?) {
+                        (O::Add, P::Text(v), P::Counter) => P::Concat(v, false),
+                        (O::Add, P::Counter, P::Text(v)) => P::Concat(v, true),
+                        (O::Mod, P::Counter, P::Int(k)) if k > 0 => P::Rem(k),
+                        (O::StrictEq | O::StrictNotEq, P::Rem(k), P::Int(c)) => {
+                            P::CompareRem(k, c, op == O::StrictEq)
+                        }
+                        _ => return None,
+                    },
+                ),
+            };
+            values[dst] = Some(value);
+        }
+        let [a, b, c, d] = fields else { return None };
+        let mut field = |(_, source): &(_, RecordValue)| match *source {
+            RecordValue::Temporary(r) => values.get_mut(r as usize)?.take(),
+            RecordValue::Local(r) => *values.get(r as usize)?,
+            RecordValue::Integer(n) => Some(P::Int(n)),
+            _ => None,
+        };
+        Some([field(a)?, field(b)?, field(c)?, field(d)?])
     }
 
     fn eval(&self, regs: &mut [JsValue; N]) -> Option<()> {
@@ -222,7 +289,26 @@ pub(super) fn run(
     // allocation in a trip is the ordinary object budgeted above.
     let mut banks = [work.clone(), work];
     let mut done = 0;
-    for _ in 0..count {
+    // Run the final trip normally to materialize *all* live-out registers.
+    // The bounded range and positive divisors exclude overflow and -0.
+    if current >= 0
+        && delta == 1
+        && count >= 8
+        && let Some(template) = layout.cached_template(prototype)
+        && let Some(fields) = expr.project(counter, &layout.fields)
+    {
+        if template.create_batch(
+            count - 1,
+            || {
+                current += 1;
+                fields.map(|f| f.at(current))
+            },
+            elements,
+        ) {
+            done = (count - 1) as u32;
+        }
+    }
+    for _ in done as usize..count {
         let work = &mut banks[(done & 1) as usize];
         let next = current + delta as i32;
         work[counter] = next.into();

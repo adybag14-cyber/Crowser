@@ -45,6 +45,7 @@ mod hash;
 mod inner;
 mod integer;
 mod operations;
+pub(crate) use operations::fmt_i32_ascii;
 mod r#type;
 mod variant;
 

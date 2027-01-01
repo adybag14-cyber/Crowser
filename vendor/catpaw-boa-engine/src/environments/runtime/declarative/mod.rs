@@ -39,16 +39,30 @@ pub(crate) struct DeclarativeEnvironment {
     /// Supplied once when entering the scope. The link is traced along
     /// with the bindings, including when an inner function outlives it.
     pub(super) outer: Option<super::Environment>,
-    kind: DeclarativeEnvironmentKind,
+    // The traced outer link pins this non-owning shortcut. It is only
+    // installed when pushing a fresh, immutable scope chain. An object
+    // scope ends the shortcut and forces full name resolution.
     #[unsafe_ignore_trace]
-    poisoned: Cell<bool>,
-    with: bool,
+    pub(crate) parent: *const Self,
+    pub(crate) index: u32,
+    pub(crate) kind: DeclarativeEnvironmentKind,
+    #[unsafe_ignore_trace]
+    pub(crate) poisoned: Cell<bool>,
+    pub(crate) with: bool,
 }
 
 impl DeclarativeEnvironment {
+    #[allow(dead_code)]
+    pub(crate) const BINDING_CELL: (usize, usize) = (
+        boa_gc::GcRefCell::<bindings::Bindings>::BORROW_OFFSET,
+        boa_gc::GcRefCell::<bindings::Bindings>::VALUE_OFFSET,
+    );
+
     /// Creates a new global `DeclarativeEnvironment`.
     pub(crate) fn global() -> Self {
         Self {
+            parent: std::ptr::null(),
+            index: 0,
             kind: DeclarativeEnvironmentKind::Global(GlobalEnvironment::new()),
             outer: None,
             poisoned: Cell::new(false),
@@ -59,6 +73,8 @@ impl DeclarativeEnvironment {
     /// Creates a new `DeclarativeEnvironment` from its kind and compile environment.
     pub(crate) fn new(kind: DeclarativeEnvironmentKind, poisoned: bool, with: bool) -> Self {
         Self {
+            parent: std::ptr::null(),
+            index: 0,
             kind,
             outer: None,
             poisoned: Cell::new(poisoned),
@@ -162,6 +178,7 @@ impl DeclarativeEnvironment {
 
 /// The kind of the declarative environment.
 #[derive(Debug, Trace, Finalize)]
+#[repr(C, u8)]
 pub(crate) enum DeclarativeEnvironmentKind {
     /// Only stores lexical bindings.
     Lexical(LexicalEnvironment),

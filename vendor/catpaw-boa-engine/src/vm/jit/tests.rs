@@ -224,3 +224,150 @@ fn aliased_registers_and_long_control_flow() {
     "#,
     );
 }
+
+#[test]
+fn inline_slot_ownership_and_mutating_prototypes() {
+    differential(
+        r#"
+    "use strict";
+    const log=[], proto={}, keys=["x","a","b","c","d","e"];
+    function write(o,v) { o.x=v; return o.x; }
+    function read(o) { return o.x; }
+    const objects=[{x:1},{a:1,x:2},{a:1,b:2,c:3,x:4},{a:1,b:2,c:3,d:4,x:5}];
+    const values=[1,undefined,null,true,-2.5,"text",Symbol("key"),123n,{p:1}];
+    collect();
+    for (let i=0;i<350;i++) {
+        let o=objects[i%4], v=values[i%values.length];
+        if(i===89) Object.seal(objects[1]);
+        if(i===102) Object.freeze(objects[3]);
+        if(i===134) Object.defineProperty(objects[2],"x",{writable:false});
+        if(i===172) {
+            delete objects[0].x;
+            Object.setPrototypeOf(objects[0],proto);
+            Object.defineProperty(proto,"x",{configurable:true,get(){collect();return this.z},set(v){this.z=v}});
+        }
+        if(i===214) Object.defineProperty(proto,"x",{value:13,writable:false});
+        if(i===260) objects[0]=new Proxy({}, {set(t,k,v){log.push(k);return Reflect.set(t,k,v)},get(t,k){return t[k]}});
+        try { log.push(write(o,v)===v); } catch(e) { log.push(e.name); }
+        if(i%11===0)collect();
+        log.push(String(read(o)));
+    }
+    return log.join();
+    "#,
+    );
+}
+
+#[test]
+fn closures_tdz_dense_elements_and_scalar_calls() {
+    differential(
+        r#"
+    const log=[];
+    let f=(a,b)=>a+b;
+    function invoke(a,b){return f(a,b)}
+    function factory(seed){
+        let value=seed;
+        function get(){return value}
+        return (arg)=>{value=arg;return get()};
+    }
+    const closures=[factory(1),factory(2)];
+    function slot(a,i,v){a[i]=v;return a[i]}
+    function tdz(){function read(){return x}let r;try{r=read()}catch(e){r=e.name}let x=33;return r+read()}
+    let a=[1,2,3];
+    for(let i=0;i<400;i++){
+        if(i===85)f=(x,y)=>x*y;
+        if(i===139)f=(x,y)=>x-y;
+        if(i===212)f=(x,y)=>{if(x%2)throw Error("odd");return [x,y]};
+        try{log.push(String(invoke(i,i%7===0?2147483647:-i)))}catch(e){log.push(e.message)}
+        if(i===92)a[1]=1.5;
+        if(i===149)delete a[2];
+        if(i===195)a[50000]=9;
+        if(i===250)Object.freeze(a);
+        const v=i<120?i:{i};
+        log.push(slot(a,i%3,v)===v,tdz(),closures[i%2](v)===v);
+        if(i%23===0)collect();
+    }
+    return log.join();
+    "#,
+    );
+}
+
+#[test]
+fn counted_edges_survive_collections_in_hot_code() {
+    differential(
+        r#"
+        const base={}, out=[], array=[null,null], old={a:1,b:1,c:1,d:1,x:null};
+        function add(o,v){o.item=v;return o.item}
+        function set(o,v){o.x=v;array[1]=v;return o.x}
+        collect();
+        for(let i=0;i<300;i++){
+            let x={i}; x.self=x;
+            let o={};
+            if(i===150)Object.defineProperty(Object.prototype,'item',{
+                set(v){this.saved=v},get(){return this.saved},configurable:true
+            });
+            const r=add(o,x);
+            out.push(set(old,r)===r);
+            if(i%10===0)collect();
+            out.push(old.x.self.i,array[1].i,o.item.i);
+        }
+        delete Object.prototype.item;
+        return out.join();
+    "#,
+    );
+}
+
+#[test]
+fn dense_callbacks_reentry_and_record_batches() {
+    differential(
+        r#"
+        const out=[];
+        function index(_,i){return i}
+        function plus(a,b){return a+b}
+        function batch(n){
+            const a=[];
+            for(let i=0;i<n;i++)a.push({n:i,s:"x"+i,r:i%31,b:i%5!==3});
+            return a
+        }
+        const a=batch(2300);
+        collect();
+        for(let i=0;i<a.length;i++){
+            const o=a[i];
+            if(o.n!==i||o.s!=="x"+i||o.r!==i%31||o.b!==(i%5!==3))throw Error("projection")
+        }
+        for(let j=0;j<90;j++){
+            let reads=0;
+            const src={length:128};
+            if(j%2) Object.setPrototypeOf(src,{get 61(){reads++;return 9}});
+            const arr=Array.from(src,index);
+            out.push(reads,arr.reduce(plus,0),arr.reduce(plus,2147483640));
+            out.push(arr.join(j%2?"":","));
+            out.push(arr.join({toString(){arr[17]=-2147483648;delete arr[80];return "-"}}));
+            out.push(arr.reduce((a,b,i)=>a+b+i,0));
+        }
+        return out.join("|");
+        "#,
+    );
+}
+
+#[test]
+fn scanning_dense_records_reuses_owning_temporaries() {
+    differential(
+        r#"
+        function find(array, key, i) {
+            for(;i < array.length;){
+                const item=array[i++];
+                if(item!=null && (2 & item.flags)===0 && key==item.key)return i-1;
+            }
+            return -1
+        }
+        const a=Array.from({length:200},(_,i)=>i%7===0?null:{key:i,flags:i%4});
+        let out=[];
+        for(let j=0;j<600;j++){
+            if(j===326)delete a[132];
+            if(j%60===0)collect();
+            out.push(find(a,j%3===0?String(j%200):j%200,0));
+        }
+        return out.join();
+        "#,
+    );
+}

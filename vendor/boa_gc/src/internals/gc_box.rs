@@ -12,6 +12,23 @@ pub struct GcBox<T: Trace + ?Sized + 'static> {
 }
 
 impl<T: Trace> GcBox<T> {
+    /// Byte offsets used by the engine's non-moving native tier.
+    #[doc(hidden)]
+    pub const VALUE_OFFSET: usize = std::mem::offset_of!(Self, value);
+    #[doc(hidden)]
+    pub const COUNT_OFFSET: usize =
+        std::mem::offset_of!(Self, header) + std::mem::offset_of!(GcHeader, ref_count);
+
+    /// A positive pointer match implies the same concrete TypeId. Distinct
+    /// copies of the same vtable in different codegen units just miss.
+    #[doc(hidden)]
+    pub fn native_vtable() -> (usize, usize) {
+        (
+            std::mem::offset_of!(Self, vtable),
+            std::ptr::from_ref(vtable_of::<T>()).addr(),
+        )
+    }
+
     /// Returns a new `GcBox` with a rooted `GcBoxHeader`.
     pub(crate) fn new(value: T) -> Self {
         let vtable = vtable_of::<T>();

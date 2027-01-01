@@ -55,123 +55,21 @@ pub const PROTOTYPE: JsString = js_string!("prototype");
 /// A `None` values means that the prototype is the `null` value.
 pub type JsPrototype = Option<JsObject>;
 
+thread_local! {
+    pub(crate) static PROTOTYPE_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+#[inline]
+pub(crate) fn invalidate_prototypes() {
+    PROTOTYPE_EPOCH.with(|epoch| epoch.set(epoch.get().saturating_add(1)));
+}
+
 /// The internal storage of an object's property values.
 ///
 /// Keep small records, array length and function metadata inside the
 /// object. Four NaN-boxed values occupy 32 bytes, with no spill buffer.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 4]>);
-
-impl Finalize for ObjectStorage {}
-
-unsafe impl Trace for ObjectStorage {
-    #[inline]
-    unsafe fn trace(&self, tracer: &mut boa_gc::Tracer) {
-        for v in &self.0 {
-            // SAFETY: caller guarantees tracing validity.
-            unsafe {
-                v.trace(tracer);
-            }
-        }
-    }
-
-    #[inline]
-    unsafe fn trace_non_roots(&self) {
-        for v in &self.0 {
-            // SAFETY: caller guarantees tracing validity.
-            unsafe {
-                v.trace_non_roots();
-            }
-        }
-    }
-
-    #[inline]
-    fn run_finalizer(&self) {
-        for v in &self.0 {
-            v.run_finalizer();
-        }
-    }
-}
-
-impl ObjectStorage {
-    #[inline]
-    pub(crate) fn new() -> Self {
-        Self(smallvec::SmallVec::new())
-    }
-
-    #[inline]
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self(smallvec::SmallVec::with_capacity(capacity))
-    }
-
-    #[inline]
-    pub(crate) fn push(&mut self, value: JsValue) {
-        self.0.push(value);
-    }
-
-    #[inline]
-    pub(crate) fn insert(&mut self, index: usize, value: JsValue) {
-        self.0.insert(index, value);
-    }
-
-    #[inline]
-    pub(crate) fn remove(&mut self, index: usize) -> JsValue {
-        self.0.remove(index)
-    }
-}
-
-impl std::ops::Deref for ObjectStorage {
-    type Target = [JsValue];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for ObjectStorage {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl From<Vec<JsValue>> for ObjectStorage {
-    #[inline]
-    fn from(v: Vec<JsValue>) -> Self {
-        Self(smallvec::SmallVec::from_vec(v))
-    }
-}
-
-// Function length and name dominate intrinsic initialization. Construct
-// these slots in place instead of allocating and immediately freeing a Vec.
-impl From<[JsValue; 2]> for ObjectStorage {
-    #[inline]
-    fn from(values: [JsValue; 2]) -> Self {
-        Self(smallvec::SmallVec::from_iter(values))
-    }
-}
-
-impl From<[JsValue; 4]> for ObjectStorage {
-    #[inline]
-    fn from(values: [JsValue; 4]) -> Self {
-        Self(smallvec::SmallVec::from_buf(values))
-    }
-}
-
-impl From<[JsValue; 1]> for ObjectStorage {
-    #[inline]
-    fn from([value]: [JsValue; 1]) -> Self {
-        Self(smallvec::smallvec![value])
-    }
-}
-
-impl FromIterator<JsValue> for ObjectStorage {
-    #[inline]
-    fn from_iter<I: IntoIterator<Item = JsValue>>(iter: I) -> Self {
-        Self(smallvec::SmallVec::from_iter(iter))
-    }
-}
+mod storage;
+pub(crate) use storage::ObjectStorage;
 
 /// This trait allows Rust types to be passed around as objects.
 ///
@@ -290,11 +188,15 @@ pub struct Object<T: ?Sized> {
     pub(crate) extensible: bool,
     // Fits next to extensible in the repr(C) padding. Only intrinsic
     // placeholders with a private unique shape can have this flag.
-    pending_intrinsic: bool,
+    pub(crate) pending_intrinsic: bool,
+    // Objects on cached prototype paths invalidate the thread-local
+    // epoch before granting a mutable loan. Fits in repr(C) padding.
+    #[unsafe_ignore_trace]
+    pub(crate) watched: std::cell::Cell<bool>,
     /// The `[[PrivateElements]]` internal slot.
     private_elements: ThinVec<(PrivateName, PrivateElement)>,
     /// The inner object data
-    data: ObjectData<T>,
+    pub(crate) data: ObjectData<T>,
 }
 
 impl<T: Default> Default for Object<T> {
@@ -303,6 +205,7 @@ impl<T: Default> Default for Object<T> {
             properties: PropertyMap::default(),
             extensible: true,
             pending_intrinsic: false,
+            watched: std::cell::Cell::new(false),
             private_elements: ThinVec::new(),
             data: ObjectData::default(),
         }
@@ -751,6 +654,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 properties: PropertyMap::default(),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             },
             prototype: Object {
@@ -758,6 +662,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 properties: PropertyMap::default(),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             },
             length: 0,
@@ -1026,6 +931,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 properties: self.constructor_object.properties,
                 extensible: self.constructor_object.extensible,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: self.constructor_object.private_elements,
                 data: ObjectData::new(data),
             };

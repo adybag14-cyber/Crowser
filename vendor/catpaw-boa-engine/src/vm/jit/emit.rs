@@ -1,6 +1,8 @@
 //! Small SysV x86-64 emitter. r12 = Vm, r13 = register base, r14d =
-//! remaining interpreter fuel. No other registers survive a helper.
+//! remaining interpreter fuel, r15 = current declarative environment,
+//! ebx = stack room for a two-argument leaf. Transfers refresh all bases.
 //! Each side exit names the first uncharged instruction.
+mod inline;
 use super::{
     Program,
     helpers::{self, Helper},
@@ -21,6 +23,9 @@ struct Asm {
     branches: Vec<(usize, usize)>,
     exits: Vec<(usize, usize)>,
     pc: usize,
+    copy_entry: usize,
+    types: Option<Box<[crate::JsValue; 8]>>,
+    cold: Vec<(Vec<usize>, usize, usize, Helper, u64)>,
 }
 
 impl Asm {
@@ -79,13 +84,19 @@ impl Asm {
     // strings, or a destination owning a handle). Try the corresponding
     // specialized helper before handing a coercion to full dispatch.
     fn slow(&mut self, guards: usize, f: Helper, packed: u64) {
-        let next = self.rel(0);
-        while self.exits.len() > guards {
-            let (from, _) = self.exits.pop().expect("emitted guard");
-            self.bind(from);
+        let guards = self.exits.drain(guards..).map(|(pos, _)| pos).collect();
+        self.cold.push((guards, self.pc, self.buf.len(), f, packed));
+    }
+    fn call_stubs(&mut self) {
+        for (guards, pc, continuation, f, packed) in std::mem::take(&mut self.cold) {
+            self.pc = pc;
+            for from in guards {
+                self.bind(from);
+            }
+            self.helper(f, packed, None);
+            let back = self.rel(0);
+            self.patch(back, continuation);
         }
-        self.helper(f, packed, None);
-        self.bind(next);
     }
     fn call(&mut self, addr: usize) {
         self.bytes(&[0x48, 0xb8]);
@@ -117,11 +128,18 @@ impl Asm {
     }
     fn store(&mut self, dst: u8, known_number: bool) {
         if !known_number {
-            // Pointer tags 0x7ffc..=0x7fff own a reference. Leave the
-            // overwrite (including Drop) to the interpreter in that case.
+            // A scalar often reuses a register holding a temporary array
+            // or receiver. As in emit_copy, a GC handle only needs a counted
+            // release. Leave strings, symbols and bigints to typed Drop.
             self.tag(dst);
             self.bytes(&[0x81, 0xea, 0xfc, 0x7f, 0, 0, 0x83, 0xfa, 3]);
-            self.exit(0x86); // jbe
+            let scalar = self.rel(0x87); // ja
+            self.bytes(&[0x85, 0xd2]);
+            self.exit(NE);
+            self.bytes(&[0x49, 0x8b, 0x8d]);
+            self.imm(u32::from(dst) * 8);
+            self.release_object();
+            self.bind(scalar);
         }
         self.bytes(&[0x49, 0x89, 0x85]);
         self.imm(u32::from(dst) * 8);
@@ -376,7 +394,21 @@ impl Asm {
                 if valid(a) && valid(b) && valid(c) =>
             {
                 let guards = self.exits.len();
-                self.arithmetic(op, a, b, c);
+                if matches!(op, O::StrictEq | O::StrictNotEq) {
+                    self.identity(b, c);
+                    self.bytes(&[
+                        0x0f,
+                        if op == O::StrictEq { 0x94 } else { 0x95 },
+                        0xc0,
+                        0x0f,
+                        0xb6,
+                        0xc0,
+                    ]);
+                    self.box_int(BOOL);
+                    self.store(a, false);
+                } else {
+                    self.arithmetic(op, a, b, c);
+                }
                 self.slow(guards, helper(op)?, packed);
             }
             O::Inc | O::Dec | O::Neg if valid(a) && valid(b) => {
@@ -472,50 +504,157 @@ impl Asm {
                 self.bytes(&[0x83, 0xf8, c]);
                 self.branch(cc ^ u8::from(d == 0), target);
             }
-            O::GetPropertyByName | O::SetPropertyByName => {
+            O::GetPropertyByName | O::SetPropertyByName | O::GetLengthProperty
+                if valid(a) && valid(b) =>
+            {
                 let site = code.ic.get(usize::from(c))?;
-                let mut args = packed;
-                if let Some((layout, index)) = site.primary_slot(op == O::SetPropertyByName) {
-                    args |= u64::from(index) << 24 | u64::from(layout) << 32;
+                let guards = self.exits.len();
+                self.named(
+                    site,
+                    a,
+                    b,
+                    op == O::SetPropertyByName,
+                    op == O::GetLengthProperty,
+                );
+                // Accessors need Context and can reenter. Go directly to
+                // the getter dispatch instead of walking the path here.
+                if op != O::GetPropertyByName || !site.has_getter.get() {
+                    self.slow(guards, helper(op)?, packed);
                 }
-                self.helper(helper(op)?, args, None);
+            }
+            O::GetPropertyByValue | O::GetPropertyByValuePush | O::SetPropertyByValue
+                if valid(a) && valid(b) && valid(d) && (op != O::SetPropertyByValue || c == d) =>
+            {
+                let guards = self.exits.len();
+                self.indexed(a, b, d, op == O::SetPropertyByValue);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::GetLocator
+                if let Some(&[set, r]) =
+                    code.bytecode.bytes.get(self.pc + 2..)?.first_chunk::<2>()
+                    && set == O::SetNameByLocator as u8
+                    && r < 254
+                    && valid(r)
+                    && let Some(locator) = code.bindings.get(usize::from(a))
+                    && let boa_ast::scope::BindingLocatorScope::Stack(index) = locator.scope() =>
+            {
+                // No intervening bytecode can observe the locator stack.
+                // Guard both instructions before committing the write.
+                self.bytes(&[0x41, 0x83, 0xfe, 2]);
+                self.exit(0x82);
+                self.binding(index, locator.binding_index(), r, true);
+                self.bytes(DEC);
+                self.branch(0, self.pc + 4);
+            }
+            O::PushBinding if b == 1 && self.scalar_call(code, a) => {}
+            O::GetName | O::SetName if valid(a) => {
+                let binding = code.bindings.get(usize::from(b))?;
+                if let boa_ast::scope::BindingLocatorScope::Stack(index) = binding.scope() {
+                    let guards = self.exits.len();
+                    self.binding(index, binding.binding_index(), a, op == O::SetName);
+                    self.slow(guards, helper(op)?, packed);
+                } else {
+                    self.helper(helper(op)?, packed, None);
+                }
             }
             O::Move if valid(a) && valid(b) => {
-                if a == b {
-                    self.bytes(DEC);
+                if a != b {
+                    self.reg_addr(a, true);
+                    self.reg_addr(b, false);
+                    self.copy();
+                }
+                self.bytes(DEC);
+            }
+            O::LogicalNot | O::TestType | O::TypeOf
+                if valid(a) && (op != O::TestType || valid(b)) =>
+            {
+                let guards = self.exits.len();
+                if op == O::LogicalNot {
+                    self.truth(a);
+                    self.bytes(&[0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0]);
+                    self.box_int(BOOL);
+                    self.store(a, false);
+                } else if op == O::TestType {
+                    let cc = self.type_test(b, c);
+                    self.bytes(&[0x0f, cc + 16, 0xc0, 0x0f, 0xb6, 0xc0]);
+                    self.box_int(BOOL);
+                    self.store(a, false);
                 } else {
-                    // Both indices are valid and distinct. The typed
-                    // assignment handles references and has no VM or GC
-                    // callout, so r13 remains valid across the call.
-                    self.bytes(&[0x49, 0x8d, 0xbd]); // lea rdi,[r13+dst]
-                    self.imm(u32::from(a) * 8);
-                    self.bytes(&[0x49, 0x8d, 0xb5]); // lea rsi,[r13+src]
-                    self.imm(u32::from(b) * 8);
-                    self.call(helpers::assign as *const () as usize);
+                    self.type_id(a);
+                    let types = self.types.get_or_insert_with(|| {
+                        Box::new(
+                            crate::vm::opcode::TYPE_NAMES.map(|s| crate::JsString::from(s).into()),
+                        )
+                    });
+                    let table = types.as_ptr().addr();
+                    self.bytes(&[0x48, 0xbe]);
+                    self.wide(table as u64);
+                    self.bytes(&[0x48, 0x8d, 0x34, 0xc6]);
+                    self.reg_addr(a, true);
+                    self.copy();
                     self.bytes(DEC);
                 }
+                self.slow(guards, helper(op)?, packed);
             }
-            O::JumpIfTrue | O::JumpIfFalse | O::LogicalAnd | O::LogicalOr if valid(a) => {
-                // Boolean and i32 share a low-word truth test. Objects,
-                // floats and other tags need the full ToBoolean operation.
-                self.tag(a);
-                self.bytes(&[0x81, 0xea, 0xf9, 0x7f, 0, 0, 0x83, 0xfa, 1]);
-                let other = self.rel(0x87);
-                self.bytes(DEC);
-                self.lhs(a);
-                self.bytes(&[0x85, 0xc0]);
-                self.branch(
-                    if matches!(op, O::JumpIfTrue | O::LogicalOr) {
-                        NE
-                    } else {
-                        EQ
-                    },
-                    target,
-                );
-                let done = self.rel(0);
-                self.bind(other);
-                self.helper(helper(op)?, packed, Some(target));
-                self.bind(done);
+            O::JumpIfTrue
+            | O::JumpIfFalse
+            | O::LogicalAnd
+            | O::LogicalOr
+            | O::Case
+            | O::JumpIfStrictDifferent
+            | O::JumpIfLooseEqual
+            | O::JumpIfLooseDifferent
+            | O::JumpIfType
+            | O::JumpIfLooseNull
+            | O::JumpIfNotLooseNull
+                if valid(a)
+                    && (!matches!(
+                        op,
+                        O::Case
+                            | O::JumpIfStrictDifferent
+                            | O::JumpIfLooseEqual
+                            | O::JumpIfLooseDifferent
+                    ) || valid(b)) =>
+            {
+                let guards = self.exits.len();
+                let cc = match op {
+                    O::Case | O::JumpIfStrictDifferent => {
+                        self.identity(a, b);
+                        if op == O::Case { EQ } else { NE }
+                    }
+                    O::JumpIfLooseEqual | O::JumpIfLooseDifferent => {
+                        self.int(a);
+                        self.int(b);
+                        self.lhs(a);
+                        self.rhs(b);
+                        self.bytes(&[0x39, 0xc8]);
+                        if op == O::JumpIfLooseEqual { EQ } else { NE }
+                    }
+                    O::JumpIfType => self.type_test(a, b),
+                    O::JumpIfLooseNull | O::JumpIfNotLooseNull => self.type_test(
+                        a,
+                        crate::vm::opcode::NULL_LOOSE + u8::from(op == O::JumpIfNotLooseNull),
+                    ),
+                    _ => {
+                        self.truth(a);
+                        self.bytes(&[0x85, 0xc0]);
+                        if matches!(op, O::JumpIfTrue | O::LogicalOr) {
+                            NE
+                        } else {
+                            EQ
+                        }
+                    }
+                };
+                self.bytes(&[0x45, 0x8d, 0x76, 0xff]); // lea r14d,[r14-1] preserves flags
+                self.branch(cc, target);
+                if self.exits.len() > guards {
+                    let done = self.rel(0);
+                    for (from, _) in self.exits.split_off(guards) {
+                        self.bind(from);
+                    }
+                    self.helper(helper(op)?, packed, Some(target));
+                    self.bind(done);
+                }
             }
             O::IncrementLoopIteration => {
                 // The reducer can execute hundreds of iterations within a
@@ -565,14 +704,31 @@ impl Asm {
                 self.bytes(&[0x48, 0x83, 0xc4, 0x10, 0x48, 0x85, 0xd2]); // add rsp,16; test rdx,rdx
                 let local = self.rel(EQ);
                 self.bytes(&[
-                    0x4c, 0x8b, 0x6c, 0x24, 0xf0, 0x41, 0x89, 0xc6, 0x3e, 0xff, 0xe2,
+                    0x4c, 0x8b, 0x6c, 0x24, 0xf0, 0x4c, 0x8b, 0x7c, 0x24, 0xf8, 0x41, 0x89, 0xc6,
+                    0x48, 0xc1, 0xe8, 32, 0x89, 0xc3, 0x3e, 0xff, 0xe2,
                 ]); // mov r13,[rsp-16]; mov r14d,eax; notrack jmp rdx
                 self.bind(local);
                 self.bytes(&[0x85, 0xc0]);
                 self.exit(EQ);
                 self.bytes(&[0x41, 0x89, 0xc6]);
             }
-            _ => self.helper(helper(op)?, packed, branch.then_some(target)),
+            _ => {
+                // Loading arguments and other register-only helpers cannot
+                // invalidate the caller's checked stack and recursion room.
+                // Keep the proof until an operand push or a frame transfer.
+                if matches!(
+                    op,
+                    O::PushBinding
+                        | O::PushFromRegister
+                        | O::TakeToStack
+                        | O::TakeCallTarget
+                        | O::PushRegisterPair
+                        | O::PrepareNamedCall
+                ) {
+                    self.bytes(&[0x31, 0xdb]);
+                }
+                self.helper(helper(op)?, packed, branch.then_some(target));
+            }
         }
         Some(())
     }
@@ -592,12 +748,14 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         return None;
     }
     let mut asm = Asm::default();
-    // endbr64; save three callee-saves (rsp is now 16-byte aligned);
+    // endbr64; save five callee-saves (rsp is now 16-byte aligned);
     // mov r12,rdi; mov r13,rsi; mov r14d,edx; notrack jmp rcx.
     asm.bytes(&[
-        0xf3, 0x0f, 0x1e, 0xfa, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x49, 0x89, 0xfc, 0x49, 0x89,
-        0xf5, 0x41, 0x89, 0xd6, 0x3e, 0xff, 0xe1,
+        0xf3, 0x0f, 0x1e, 0xfa, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x53, 0x44, 0x89,
+        0xcb, 0x4d, 0x89, 0xc7, 0x49, 0x89, 0xfc, 0x49, 0x89, 0xf5, 0x41, 0x89, 0xd6, 0x3e, 0xff,
+        0xe1,
     ]);
+    asm.emit_copy();
     let mut labels = vec![0; bytes.len() + 1];
     let mut entries = vec![0; bytes.len() + 1];
     let mut instructions = InstructionIterator::new(&code.bytecode);
@@ -638,6 +796,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         }
         asm.patch(from, offset);
     }
+    asm.call_stubs();
     // Share the epilogue and each instruction's cold side exits.
     let mut returns = Vec::new();
     let mut last = None;
@@ -660,10 +819,46 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
     }
     // shl r14,32; or rax,r14; restore r14,r13,r12; ret.
     asm.bytes(&[
-        0x49, 0xc1, 0xe6, 0x20, 0x4c, 0x09, 0xf0, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0xc3,
+        0x49, 0xc1, 0xe6, 0x20, 0x4c, 0x09, 0xf0, 0x5b, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41,
+        0x5c, 0xc3,
     ]);
     Some(Program {
         code: Mapping::publish(&asm.buf)?,
+        _types: asm.types,
         entries: entries.into_boxed_slice(),
     })
+}
+
+// Private leaf ABI: two unboxed i32 arguments in edi/esi, boxed result
+// in rax, additional fuel in r10d (zero on a restartable arithmetic miss).
+pub(super) fn scalar(op: O, cost: u32) -> Option<Mapping> {
+    let mut asm = Asm::default();
+    asm.bytes(&[0xf3, 0x0f, 0x1e, 0xfa, 0x89, 0xf8]);
+    match op {
+        O::Add => asm.bytes(&[0x01, 0xf0]),
+        O::Sub => asm.bytes(&[0x29, 0xf0]),
+        O::Mul => asm.bytes(&[0x0f, 0xaf, 0xc6]),
+        O::BitOr => asm.bytes(&[0x09, 0xf0]),
+        O::BitAnd => asm.bytes(&[0x21, 0xf0]),
+        O::BitXor => asm.bytes(&[0x31, 0xf0]),
+        _ => return None,
+    }
+    if matches!(op, O::Add | O::Sub | O::Mul) {
+        asm.exit(0x80);
+    }
+    if op == O::Mul {
+        asm.bytes(&[0x85, 0xc0]);
+        asm.exit(EQ);
+    }
+    asm.box_int(INT);
+    asm.bytes(&[0x41, 0xba]);
+    // Four fused caller operations plus the same extra step as try_local_call.
+    // The destination store has already consumed one.
+    asm.imm(cost + 4);
+    asm.bytes(&[0xc3]);
+    for (from, _) in std::mem::take(&mut asm.exits) {
+        asm.bind(from);
+    }
+    asm.bytes(&[0x45, 0x31, 0xd2, 0xc3]);
+    Mapping::publish(&asm.buf)
 }

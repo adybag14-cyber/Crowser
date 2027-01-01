@@ -128,6 +128,14 @@ impl Drop for DropGuard {
     }
 }
 
+/// Native code uses the same counted edges as a mutable cell loan.
+/// If re-entered during finalization, request a recount before sweeping.
+#[doc(hidden)]
+#[inline]
+pub fn native_mutation() {
+    MUTATED.set(true);
+}
+
 /// Returns `true` if it is safe for a type to run [`Finalize::finalize`].
 #[must_use]
 #[inline]
@@ -681,6 +689,46 @@ impl Collector {
             let _unmarked_node = unsafe { Box::from_raw(node.as_ptr()) };
         }
     }
+}
+
+/// Allocate a bounded run of uniform records under one nursery loan.
+/// No callback is invoked on a miss. Both callbacks must be independent
+/// of the collector. In particular they may not run JS or allocate GC
+/// boxes. Each slot is accounted for before publishing its handle, even
+/// if the consumer subsequently unwinds.
+#[doc(hidden)]
+#[inline]
+pub fn try_slab_batch<T: Trace + 'static>(
+    count: usize,
+    mut make: impl FnMut() -> T,
+    mut publish: impl FnMut(Gc<T>),
+) -> bool {
+    if !slab::fits::<T>() || !finalizer_safe() {
+        return false;
+    }
+    BOA_GC.with(|state| {
+        let Ok(mut gc) = state.try_borrow_mut() else {
+            return false;
+        };
+        let size = size_of::<GcBox<T>>();
+        if count
+            > gc.config
+                .threshold
+                .saturating_sub(gc.runtime.bytes_allocated)
+                / size
+        {
+            return false;
+        }
+        for _ in 0..count {
+            let inner_ptr = gc.pages.allocate(GcBox::new(make()));
+            gc.runtime.bytes_allocated += size;
+            publish(Gc {
+                inner_ptr,
+                marker: std::marker::PhantomData,
+            });
+        }
+        true
+    })
 }
 
 /// Number of additional boxes of this type that fit before an automatic

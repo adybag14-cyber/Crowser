@@ -167,6 +167,14 @@ mod bits {
     pub(super) const MASK_SYMBOL: u64 = MASK_NAN | TAG_SYMBOL;
     pub(super) const MASK_BIGINT: u64 = MASK_NAN | TAG_BIGINT;
 
+    const _: () = {
+        assert!(MASK_INT32 == 0x7ff9_0000_0000_0000);
+        assert!(MASK_BOOLEAN == 0x7ffa_0000_0000_0000);
+        assert!(VALUE_NULL == 0x7ffb_0000_0000_0000 && VALUE_UNDEFINED == VALUE_NULL + 1);
+        assert!(MASK_OBJECT == 0x7ffc_0000_0000_0000);
+        assert!(MASK_POINTER_VALUE == 0x0000_ffff_ffff_ffff);
+    };
+
     // The masks for the different kinds of values.
     const MASK_INT32_VALUE: u64 = 0xFFFF_FFFF;
     const MASK_POINTER_VALUE: u64 = 0x0000_FFFF_FFFF_FFFF;

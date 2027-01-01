@@ -6,6 +6,7 @@ use crate::JsValue;
 use boa_gc::{Finalize, Trace};
 
 #[derive(Debug, Trace, Finalize)]
+#[repr(u8)]
 pub(super) enum Bindings {
     // The most common closures need no second heap allocation.
     Inline {
@@ -15,20 +16,28 @@ pub(super) enum Bindings {
     },
     Packed {
         init: u32,
-        slots: Box<[JsValue]>,
+        slots: thin_vec::ThinVec<JsValue>,
     },
     // Wide frames use one allocation, with at most seven unused slots.
     Wide {
         len: u32,
-        groups: Box<[SlotGroup]>,
+        groups: thin_vec::ThinVec<SlotGroup>,
     },
 }
 
 #[derive(Debug, Trace, Finalize)]
+#[repr(C)]
 pub(super) struct SlotGroup {
     init: u8,
     slots: [JsValue; 8],
 }
+
+#[cfg(all(target_pointer_width = "64", not(feature = "jsvalue-enum")))]
+const _: () = {
+    assert!(size_of::<Bindings>() == 24);
+    assert!(size_of::<SlotGroup>() == 72);
+    assert!(std::mem::offset_of!(SlotGroup, slots) == 8);
+};
 
 impl Bindings {
     pub(super) fn new(len: usize) -> Self {
@@ -40,7 +49,7 @@ impl Bindings {
             },
             3..=32 => Self::Packed {
                 init: 0,
-                slots: vec![JsValue::undefined(); len].into_boxed_slice(),
+                slots: thin_vec::thin_vec![JsValue::undefined(); len],
             },
             _ => Self::Wide {
                 len: u32::try_from(len).expect("compiler binding index"),

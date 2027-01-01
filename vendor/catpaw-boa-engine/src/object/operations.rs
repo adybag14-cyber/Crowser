@@ -451,9 +451,6 @@ impl JsObject {
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
         //                  that throws on call.
 
-        if let Some(value) = context.try_leaf_callback(self, args) {
-            return Ok(value);
-        }
         if !cfg!(feature = "native-backtrace")
             && let Some(native) = self.downcast_ref::<NativeFunctionObject>()
             && native.constructor.is_none()
@@ -468,6 +465,9 @@ impl JsObject {
                 .map_err(|err| err.inject_realm(context.realm().clone()));
             context.vm.native_active_function = outer;
             return result;
+        }
+        if let Some(value) = context.try_leaf_callback(self, args) {
+            return Ok(value);
         }
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func

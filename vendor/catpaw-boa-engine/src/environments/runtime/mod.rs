@@ -146,7 +146,7 @@ impl EnvironmentStack {
 
     /// Get the tip (most recently pushed) environment.
     #[inline]
-    fn last(&self) -> Option<&Environment> {
+    pub(crate) fn last(&self) -> Option<&Environment> {
         self.tip.as_ref()
     }
 
@@ -400,6 +400,11 @@ impl EnvironmentStack {
 
     fn push_declarative(&mut self, mut record: DeclarativeEnvironment) {
         let depth = self.len() as u32 + 1;
+        record.index = depth - 1;
+        record.parent = self
+            .last()
+            .and_then(Environment::as_declarative)
+            .map_or(std::ptr::null(), |parent| std::ptr::from_ref(&**parent));
         record.outer = self.tip.take();
         self.tip = Some(Environment::Declarative(Gc::new(record), depth));
     }

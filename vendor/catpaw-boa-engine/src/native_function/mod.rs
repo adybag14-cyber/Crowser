@@ -330,6 +330,14 @@ impl NativeFunction {
         matches!(self.inner, Inner::DeferredGlobal(_))
     }
 
+    pub(crate) fn pointer(&self) -> Option<NativeFunctionPointer> {
+        if let Inner::PointerFn(f) = self.inner {
+            Some(f)
+        } else {
+            None
+        }
+    }
+
     /// Calls this `NativeFunction`, forwarding the arguments to the corresponding function.
     #[inline]
     pub fn call(
@@ -385,7 +393,12 @@ pub(crate) fn native_function_call(
             .as_ref()
             .filter(|r| *r != context.realm())
             .cloned();
-        (native.f.clone(), native.name.clone(), native.constructor, swap)
+        (
+            native.f.clone(),
+            native.name.clone(),
+            native.constructor,
+            swap,
+        )
     };
 
     let pc = context.vm.frame().pc;
