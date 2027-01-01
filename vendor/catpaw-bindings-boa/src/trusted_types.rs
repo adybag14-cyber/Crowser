@@ -26,7 +26,7 @@ struct Token {
 #[derive(Trace, Finalize, JsData)]
 struct Policy {
     name: JsString,
-    callbacks: [Option<JsObject>; 3],
+    callbacks: [Option<JsObject>; 4],
 }
 
 pub(super) fn get(ctx: &mut Context, name: &str) -> JsResult<JsValue> {
@@ -75,7 +75,20 @@ fn create_callback(policy: &JsObject, kind: u8) -> Option<JsObject> {
         .clone()
 }
 
-fn event_attribute(name: &str) -> bool {
+pub(super) fn parser_callback(ctx: &Context) -> Option<JsObject> {
+    let rt = runtime(ctx);
+    if !csp::trusted_sinks(&rt.page) {
+        return None;
+    }
+    let policy = rt
+        .builtins
+        .borrow()
+        .get(DEFAULT)
+        .and_then(JsValue::as_object)?;
+    create_callback(&policy, 3)
+}
+
+pub(super) fn event_attribute(name: &str) -> bool {
     name.starts_with("on")
         && (crate::generated::INTERFACES.iter().any(|def| {
             matches!(
@@ -161,10 +174,18 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let op = string_from_js(arg(args, 0), ctx)?;
     let first = arg(args, 1);
     match op.as_str() {
+        "parserOptions" => {
+            let policy = valid_policy(first)?;
+            let callback = create_callback(&policy, 3)
+                .ok_or_else(|| type_error("Policy has no createParserOptions callback"))?;
+            let proto = arg(args, 2).as_object().ok_or_else(illegal_invocation)?;
+            let options = sanitizer::vet_options(&callback, arg(args, 3), &args[4..], ctx)?;
+            Ok(JsObject::from_proto_and_data(Some(proto), options).into())
+        }
         "policy" => {
             let name = first.to_string(ctx)?;
             let proto = arg(args, 2).as_object().ok_or_else(illegal_invocation)?;
-            let mut callbacks = [None, None, None];
+            let mut callbacks = [None, None, None, None];
             for (i, slot) in callbacks.iter_mut().enumerate() {
                 let callback = arg(args, i + 3);
                 if !callback.is_undefined() {

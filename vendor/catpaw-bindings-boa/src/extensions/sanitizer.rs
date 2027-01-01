@@ -1,0 +1,393 @@
+//! HTML sanitization. Configuration conversion can run user code, so
+//! snapshot it before parsing. Never serialize and reparse filtered nodes.
+use super::*;
+use catpaw_dom::{Dom, NodeKind, ns};
+use catpaw_web::{
+    Web,
+    generated::{ChildNodeImpl, NodeOrString, ParentNodeImpl},
+};
+use serde_json::Value as Json;
+
+const HTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
+const MATH: &str = "http://www.w3.org/1998/Math/MathML";
+
+pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
+    const KEY: &str = "[[Sanitizer]]";
+    let rt = runtime(ctx);
+    if let Some(api) = rt.builtins.borrow().get(KEY).and_then(JsValue::as_object) {
+        return Ok(api);
+    }
+    let api = extension_call(ctx, include_str!("sanitizer.js"), &[])?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    rt.builtins.borrow_mut().insert(KEY, api.clone().into());
+    Ok(api)
+}
+
+// Snapshot the policy result in a native object. The filter contains
+// only owned JSON, never JS references or mutable author dictionaries.
+#[derive(Trace, Finalize, JsData)]
+pub(super) struct ParserOptions {
+    #[unsafe_ignore_trace]
+    filter: Option<Filter>,
+}
+
+pub(super) fn vet_options(
+    callback: &JsObject,
+    input: &JsValue,
+    extra: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<ParserOptions> {
+    dictionary_object(input, "HTML parsing options")?;
+    let copy = api(ctx)?
+        .get(js_string!("copyOptions"), ctx)?
+        .as_callable()
+        .ok_or_else(illegal_invocation)?
+        .call(&JsValue::undefined(), std::slice::from_ref(input), ctx)?;
+    let mut args = vec![copy];
+    args.extend_from_slice(extra);
+    let value = callback.call(&JsValue::undefined(), &args, ctx)?;
+    if !value.is_object() {
+        return Err(type_error("Expected HTML parser options from policy"));
+    }
+    Ok(ParserOptions {
+        filter: Filter::read(&value, false, false, ctx)?,
+    })
+}
+
+#[derive(Clone)]
+struct Filter {
+    config: Json,
+    safe: bool,
+}
+
+fn entry<'a>(list: &'a Json, ns: &str, name: &str) -> Option<&'a Json> {
+    list.as_array()?
+        .iter()
+        .find(|e| e["name"] == name && e["namespace"].as_str().unwrap_or_default() == ns)
+}
+
+fn unsafe_element(ns: &str, tag: &str) -> bool {
+    matches!(
+        (ns, tag),
+        (
+            HTML,
+            "base" | "embed" | "frame" | "iframe" | "object" | "script"
+        ) | (SVG, "script" | "use")
+    )
+}
+
+fn unsafe_url(ns: &str, tag: &str, attr: &catpaw_dom::Attr) -> bool {
+    let plain = attr.name.ns.is_empty();
+    let name = &*attr.name.local;
+    if ns == SVG
+        && matches!(tag, "animate" | "animateTransform" | "set")
+        && plain
+        && name == "attributeName"
+    {
+        return attr.value.rsplit(':').next() == Some("href");
+    }
+    let navigates = match (ns, tag, name) {
+        (HTML, "a" | "area", "href")
+        | (HTML, "form", "action")
+        | (HTML, "button" | "input", "formaction") => plain,
+        (SVG, "a", "href") | (MATH, _, "href") => plain || attr.name.ns == ns!(xlink),
+        _ => false,
+    };
+    navigates && url::Url::parse(&attr.value).is_ok_and(|url| url.scheme() == "javascript")
+}
+
+impl Filter {
+    fn read(
+        options: &JsValue,
+        safe: bool,
+        fragment: bool,
+        ctx: &mut Context,
+    ) -> JsResult<Option<Self>> {
+        let options = dictionary_object(options, "HTML parsing options")?;
+        let value = dictionary_member(&options, "sanitizer", ctx)?;
+        if value.is_none() && !safe {
+            return Ok(None);
+        }
+        let config = api(ctx)?
+            .get(js_string!("snapshot"), ctx)?
+            .as_callable()
+            .ok_or_else(illegal_invocation)?
+            .call(
+                &JsValue::undefined(),
+                &[value.unwrap_or_default(), safe.into(), fragment.into()],
+                ctx,
+            )?
+            .to_json(ctx)?
+            .filter(Json::is_object)
+            .ok_or_else(|| type_error("Invalid sanitizer configuration"))?;
+        Ok(Some(Self { config, safe }))
+    }
+
+    fn keep(&self, ns: &str, tag: &str) -> bool {
+        let c = &self.config;
+        !(self.safe && unsafe_element(ns, tag))
+            && entry(&c["removeElements"], ns, tag).is_none()
+            && (!c["elements"].is_array() || entry(&c["elements"], ns, tag).is_some())
+    }
+
+    fn attribute(&self, local: &Json, ns: &str, name: &str) -> bool {
+        let c = &self.config;
+        if (self.safe && ns.is_empty() && trusted_types::event_attribute(name))
+            || entry(&c["removeAttributes"], ns, name).is_some()
+            || entry(&local["removeAttributes"], ns, name).is_some()
+        {
+            return false;
+        }
+        (!c["attributes"].is_array() && !local["attributes"].is_array())
+            || (ns.is_empty() && name.starts_with("data-") && c["dataAttributes"] == true)
+            || entry(&c["attributes"], ns, name).is_some()
+            || entry(&local["attributes"], ns, name).is_some()
+    }
+
+    fn declarative(&self) -> bool {
+        let local = entry(&self.config["elements"], HTML, "template").unwrap_or(&Json::Null);
+        self.keep(HTML, "template")
+            && self.attribute(local, "", "shadowrootmode")
+            && entry(
+                &self.config["replaceWithChildrenElements"],
+                HTML,
+                "template",
+            )
+            .is_none()
+    }
+
+    fn apply(&self, dom: &mut Dom, root: NodeId) {
+        let c = &self.config;
+        let remove_urls = self.safe || c["javascriptURLs"] != true;
+        let mut parents = vec![root];
+        while let Some(parent) = parents.pop() {
+            let mut next = dom.first_child(parent);
+            let mut previous_text = None;
+            while let Some(id) = next {
+                next = dom.next_sibling(id);
+                let remove = match dom.kind(id) {
+                    NodeKind::Text(_) => {
+                        if let Some(prev) = previous_text {
+                            let text = dom.node(id).as_text().unwrap().to_owned();
+                            if let NodeKind::Text(value) = &mut dom.node_mut(prev).kind {
+                                value.push_str(&text);
+                            }
+                            dom.remove_subtree(id);
+                        } else {
+                            previous_text = Some(id);
+                        }
+                        continue;
+                    }
+                    NodeKind::Comment(_) => c["comments"] != true,
+                    NodeKind::ProcessingInstruction { target, .. } => {
+                        let has = |items: &Json| {
+                            items.as_array().is_some_and(|list| {
+                                list.iter().any(|v| v["target"].as_str() == Some(target))
+                            })
+                        };
+                        has(&c["removeProcessingInstructions"])
+                            || (c["processingInstructions"].is_array()
+                                && !has(&c["processingInstructions"]))
+                    }
+                    NodeKind::Element(el) => {
+                        let ns = &*el.name.ns;
+                        let tag = &*el.name.local;
+                        if entry(&c["replaceWithChildrenElements"], ns, tag).is_some()
+                            && !(self.safe && unsafe_element(ns, tag))
+                        {
+                            let first = dom.first_child(id);
+                            while let Some(child) = dom.first_child(id) {
+                                dom.insert_before(parent, child, Some(id));
+                            }
+                            next = first.or(next);
+                            true
+                        } else if !self.keep(ns, tag) {
+                            true
+                        } else {
+                            let local = entry(&c["elements"], ns, tag).unwrap_or(&Json::Null);
+                            parents.push(id);
+                            parents.extend(el.template_contents);
+                            parents.extend(el.shadow_root);
+                            if !el.attrs.is_empty() {
+                                let el = dom.element_mut(id).unwrap();
+                                let ns = &*el.name.ns;
+                                let tag = &*el.name.local;
+                                el.attrs.retain(|a| {
+                                    self.attribute(local, &a.name.ns, &a.name.local)
+                                        && !(remove_urls && unsafe_url(ns, tag, a))
+                                });
+                                if el.is_value.is_some() && !el.has_attr("is") {
+                                    dom.set_is_value(id, None);
+                                }
+                            }
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if remove {
+                    dom.remove_subtree(id);
+                } else {
+                    previous_text = None;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn install(ctx: &Context, holder: &JsObject, iface: I, names: &[&'static str]) {
+    for &method in names {
+        let op = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            parse(this, args, ctx, iface, method)
+        });
+        holder.insert_property(
+            JsString::from(method),
+            method_descriptor(function(ctx, op, method, 1, false)),
+        );
+    }
+}
+
+fn parse(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    iface: I,
+    method: &'static str,
+) -> JsResult<JsValue> {
+    let document = iface == I::Document;
+    let safe = !method.ends_with("Unsafe");
+    let op = method.strip_suffix("Unsafe").unwrap_or(method);
+    require_args(args, 1, method)?;
+    let receiver = if document {
+        None
+    } else {
+        Some(this_node(this, iface, ctx)?)
+    };
+    let rt = runtime(ctx);
+    let label = format!("{} {method}", iface.name());
+    let input = arg(args, 1);
+    let trusted = if safe {
+        None
+    } else if let Some(obj) = input.as_object()
+        && let Some(data) = obj.downcast_ref::<ParserOptions>()
+    {
+        Some(data.filter.clone())
+    } else if let Some(callback) = trusted_types::parser_callback(ctx) {
+        let extra = [
+            js_string!("TrustedHTMLParserOptions").into(),
+            JsString::from(label.as_str()).into(),
+        ];
+        Some(vet_options(&callback, input, &extra, ctx)?.filter.clone())
+    } else {
+        None
+    };
+    let vetted = trusted.is_some();
+    let filter = match trusted {
+        Some(filter) => filter,
+        None => Filter::read(input, safe, op == "setHTML", ctx)?,
+    };
+    let markup = if safe || vetted {
+        string_from_js(arg(args, 0), ctx)?
+    } else {
+        if filter.is_some()
+            && catpaw_web::csp::trusted_sinks(&rt.page)
+            && !catpaw_web::csp::report_untrusted_input(&rt.page, &label, "")
+        {
+            return Err(type_error("Trusted HTML parser options required"));
+        }
+        trusted_types::sink(arg(args, 0), 0, &label, false, ctx)?
+    };
+    let arena = &rt.page.dom;
+    let version = arena.borrow().version();
+    let value = if let Some(node) = receiver {
+        with_ce_reactions(ctx, |ctx| {
+            if filter.is_none() && op == "setHTML" {
+                let result = with_cx(ctx, |cx| {
+                    catpaw_web::element::set_html_unsafe(cx, node, &markup)
+                });
+                return ret(result, ctx);
+            }
+            let adjacent = matches!(op, "beforeHTML" | "afterHTML" | "replaceWithHTML");
+            let (parent, context, target, blocked) = {
+                let dom = arena.borrow();
+                let parent = if adjacent {
+                    let Some(parent) = dom.parent(node) else {
+                        return Ok(JsValue::undefined());
+                    };
+                    parent
+                } else {
+                    node
+                };
+                let context = dom.shadow_host(parent).unwrap_or(parent);
+                let el = dom.element(context).ok_or_else(illegal_invocation)?;
+                let target = dom
+                    .element(parent)
+                    .and_then(|e| e.template_contents)
+                    .unwrap_or(parent);
+                (
+                    parent,
+                    context,
+                    target,
+                    safe && unsafe_element(&el.name.ns, &el.name.local),
+                )
+            };
+            let fragment = catpaw_dom::html::parse_fragment_with_shadow(
+                arena,
+                if blocked { "" } else { &markup },
+                context,
+                true,
+                filter.as_ref().is_none_or(Filter::declarative),
+            );
+            if let Some(filter) = filter {
+                filter.apply(&mut arena.borrow_mut(), fragment);
+            }
+            let result = with_cx(ctx, |cx| {
+                Web::prepare_html_fragment(cx, fragment, parent);
+                let nodes = vec![NodeOrString::Node(fragment)];
+                match op {
+                    "beforeHTML" => Web::before(cx, node, nodes),
+                    "afterHTML" => Web::after(cx, node, nodes),
+                    "replaceWithHTML" => Web::replace_with(cx, node, nodes),
+                    "appendHTML" => Web::append(cx, target, nodes),
+                    "prependHTML" => Web::prepend(cx, target, nodes),
+                    _ => Web::replace_children(cx, target, nodes),
+                }
+            });
+            ret(result, ctx)
+        })?
+    } else {
+        let doc = if filter.as_ref().is_some_and(|f| !f.declarative()) {
+            let doc = arena
+                .borrow_mut()
+                .create_document(catpaw_dom::DocumentData {
+                    url: Some(rt.page.url.borrow().clone()),
+                    ..Default::default()
+                });
+            catpaw_dom::html::parse_document_with_shadow(
+                arena,
+                doc,
+                &markup,
+                &catpaw_dom::HtmlParseOptions {
+                    scripting_enabled: false,
+                    ..Default::default()
+                },
+                false,
+            );
+            doc
+        } else {
+            with_cx(ctx, |cx| {
+                catpaw_web::element::parse_html_unsafe(cx, &markup)
+            })
+        };
+        if let Some(filter) = filter {
+            filter.apply(&mut arena.borrow_mut(), doc);
+        }
+        rt.wrap_node(doc, ctx)
+    };
+    if markup.contains("shadowrootreferencetarget") {
+        remember_reference_targets(&rt, version);
+    }
+    Ok(value)
+}

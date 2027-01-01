@@ -52,6 +52,17 @@ fn color(value: &str) -> Option<String> {
 fn svg_hints(el: &catpaw_dom::ElementData) -> String {
     use svgtypes::{LengthUnit, Transform, TransformOrigin};
     let mut css = String::new();
+    // These presentation attributes are inherited. Let Stylo handle the
+    // keywords and cascade (including overrides of pointer-events="none").
+    for key in ["pointer-events", "visibility", "display", "fill-rule"] {
+        if let Some(value) = el
+            .attr(key)
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'))
+        {
+            let _ = write!(css, "{key}:{value};");
+        }
+    }
     // A bare SVG font size is a user-unit length. Do not splice an
     // unchecked family list or a length expression into the hint block.
     if let Some(size) = el
@@ -127,12 +138,16 @@ fn svg_hints(el: &catpaw_dom::ElementData) -> String {
             );
         }
     }
-    if let Some(w) = el
-        .attr("stroke-width")
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|w| w.is_finite() && *w >= 0.)
+    if let Some(raw) = el.attr("stroke-width").map(str::trim)
+        && let Ok(w) = raw.parse::<svgtypes::Length>()
+        && w.number.is_finite()
+        && w.number >= 0.
     {
-        let _ = write!(css, "stroke-width:{w}px;");
+        if w.unit == LengthUnit::None {
+            let _ = write!(css, "stroke-width:{}px;", w.number);
+        } else {
+            let _ = write!(css, "stroke-width:{raw};");
+        }
     }
     if let Some(t) = el
         .attr("transform")

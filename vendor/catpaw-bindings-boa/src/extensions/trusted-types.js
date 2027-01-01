@@ -19,6 +19,7 @@
     toString(){return host("read",this,2)}
     toJSON(){return host("read",this,2)}
   }
+  class TrustedHTMLParserOptions{constructor(){error()}}
   class TrustedTypePolicy{
     constructor(){error()}
     get name(){return host("name",this)}
@@ -35,6 +36,14 @@
       return host("create",this,2,TrustedScriptURL.prototype,input,...args);
     }
   }
+  if(typeof document!=="undefined"){
+    Object.defineProperty(TrustedTypePolicy.prototype,"createParserOptions",{
+      configurable:true,writable:true,enumerable:true,
+      value:function createParserOptions(options={},...args){
+        return host("parserOptions",this,TrustedHTMLParserOptions.prototype,options,...args);
+      }
+    });
+  }
   const secret=Symbol();
   function check(owner){if(owner!==trustedTypes)error()}
   class TrustedTypePolicyFactory{
@@ -50,7 +59,7 @@
         if(f!==undefined && typeof f!=="function")throw new TypeError("Bad policy callback");
         return f;
       };
-      return host("policy",text,TrustedTypePolicy.prototype,read("createHTML"),read("createScript"),read("createScriptURL"));
+      return host("policy",text,TrustedTypePolicy.prototype,read("createHTML"),read("createScript"),read("createScriptURL"),read("createParserOptions"));
     }
     get defaultPolicy(){check(this);return host("default")}
     get emptyHTML(){check(this);return emptyHTML}
@@ -72,11 +81,11 @@
   const emptyHTML=host("empty",null,0,TrustedHTML.prototype);
   const emptyScript=host("empty",null,1,TrustedScript.prototype);
   const trustedTypes=new TrustedTypePolicyFactory(secret);
-  for(const Ctor of [TrustedTypePolicyFactory,TrustedTypePolicy,TrustedHTML,TrustedScript,TrustedScriptURL]){
+  for(const Ctor of [TrustedTypePolicyFactory,TrustedTypePolicy,TrustedHTMLParserOptions,TrustedHTML,TrustedScript,TrustedScriptURL]){
     Object.defineProperty(Ctor.prototype,Symbol.toStringTag,{value:Ctor.name,configurable:true});
     for(const key of Object.getOwnPropertyNames(Ctor.prototype)){
       if(key!=="constructor")Object.defineProperty(Ctor.prototype,key,{enumerable:true});
     }
   }
-  return {TrustedTypePolicyFactory,TrustedTypePolicy,TrustedHTML,TrustedScript,TrustedScriptURL,trustedTypes};
+  return {TrustedTypePolicyFactory,TrustedTypePolicy,TrustedHTMLParserOptions,TrustedHTML,TrustedScript,TrustedScriptURL,trustedTypes};
 }

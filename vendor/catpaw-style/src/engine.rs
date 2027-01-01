@@ -96,15 +96,20 @@ pub(crate) fn set_prefs() {
 }
 
 pub(crate) fn make_device(options: &StyleOptions) -> Device {
-    make_device_with_fonts(options, crate::fonts::CatFontMetricsProvider::new())
+    make_device_with_fonts(
+        options,
+        options,
+        crate::fonts::CatFontMetricsProvider::new(),
+    )
 }
 
-fn make_device_with_fonts(
+pub(crate) fn make_device_with_fonts(
     options: &StyleOptions,
+    screen: &StyleOptions,
     metrics: crate::fonts::CatFontMetricsProvider,
 ) -> Device {
     let viewport_size = euclid::Size2D::new(options.viewport_width, options.viewport_height);
-    let device_size = euclid::Size2D::new(options.viewport_width, options.viewport_height)
+    let device_size = euclid::Size2D::new(screen.viewport_width, screen.viewport_height)
         * options.device_pixel_ratio;
     let device_pixel_ratio = euclid::Scale::new(options.device_pixel_ratio);
     Device::new(
@@ -170,6 +175,7 @@ pub struct StyleEngine {
     pub(crate) snapshots: SnapshotMap,
     pub(crate) animations: style::animation::DocumentAnimationSet,
     pub(crate) animation_time: f64,
+    pub(crate) finished_transitions: std::cell::RefCell<Option<Vec<crate::motion::AnimationInfo>>>,
     pub(crate) url_data: UrlExtraData,
     pub(crate) quirks_mode: QuirksMode,
     /// The author stylesheets in cascade order, each with the key it was
@@ -283,11 +289,16 @@ impl StyleEngine {
     }
 
     pub fn new(options: &StyleOptions) -> Self {
+        Self::for_frame(options, options)
+    }
+
+    /// Embedded documents have their own viewport on the same output device.
+    pub fn for_frame(options: &StyleOptions, screen: &StyleOptions) -> Self {
         set_prefs();
         let lock = SharedRwLock::new();
         let metrics = crate::fonts::CatFontMetricsProvider::new();
         let mut stylist = Stylist::new(
-            make_device_with_fonts(options, metrics.clone()),
+            make_device_with_fonts(options, screen, metrics.clone()),
             QuirksMode::NoQuirks,
         );
         let url_data = UrlExtraData(Arc::new(options.base_url.clone()));
@@ -309,6 +320,7 @@ impl StyleEngine {
             snapshots: SnapshotMap::new(),
             animations: Default::default(),
             animation_time: 0.,
+            finished_transitions: Default::default(),
             url_data,
             quirks_mode: QuirksMode::NoQuirks,
             author_sheets: Vec::new(),

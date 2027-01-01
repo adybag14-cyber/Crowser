@@ -114,11 +114,25 @@ impl StyleEngine {
                         }
                     }
                 }
-                for tr in &mut set.transitions {
+                for (slot, tr) in set.transitions.iter_mut().enumerate() {
                     if tr.state == AnimationState::Pending && time >= tr.start_time {
                         tr.state = AnimationState::Running;
                     }
                     if tr.state == AnimationState::Running && tr.has_ended(time) {
+                        // Stylo prunes finished transitions during restyle.
+                        // A seek can cross both boundaries between event
+                        // loop turns, before the dispatcher saw any effect.
+                        if let Some(queue) = self.finished_transitions.get_mut() {
+                            queue.push(transition_info(
+                                el,
+                                key.pseudo_element
+                                    .as_ref()
+                                    .map(cssparser::ToCss::to_css_string)
+                                    .unwrap_or_default(),
+                                slot,
+                                tr,
+                            ));
+                        }
                         tr.state = AnimationState::Finished;
                     }
                 }
@@ -136,10 +150,35 @@ impl StyleEngine {
         self.timings(false)
     }
 
+    /// Keep final samples between dispatcher turns, even when several
+    /// style flushes advance the clock before a callback can run.
+    pub fn observe_transition_events(&self) {
+        self.finished_transitions
+            .borrow_mut()
+            .get_or_insert_with(Vec::new);
+    }
+
     /// Include final samples and pseudo-elements for event delivery.
     /// Event timing never needs serialized keyframe declaration blocks.
     pub fn event_timings(&self) -> Vec<AnimationInfo> {
-        self.timings(true)
+        let mut result = self.timings(true);
+        let finished = self
+            .finished_transitions
+            .replace(Some(Vec::new()))
+            .unwrap_or_default();
+        if !finished.is_empty() {
+            let mut seen: std::collections::HashSet<_> = result
+                .iter()
+                .filter(|a| a.transition)
+                .map(|a| (a.node, a.pseudo.clone(), a.name.clone()))
+                .collect();
+            result.extend(
+                finished
+                    .into_iter()
+                    .filter(|a| seen.insert((a.node, a.pseudo.clone(), a.name.clone()))),
+            );
+        }
+        result
     }
 
     fn timings(&self, events: bool) -> Vec<AnimationInfo> {
@@ -208,39 +247,19 @@ impl StyleEngine {
                 {
                     continue;
                 }
-                result.push(AnimationInfo {
-                    pseudo: pseudo.clone(),
-                    node,
-                    slot,
-                    script_id: None,
-                    keyframes: if events {
-                        vec![]
-                    } else {
-                        serialize_frames(t.resolved_steps())
-                    },
-                    name: t.property_animation.property_id().to_css_string(),
-                    transition: true,
-                    direction: "normal".into(),
-                    fill: "backwards".into(),
-                    easing: self
+                let mut info = transition_info(node, pseudo.clone(), slot, t);
+                if !events {
+                    info.keyframes = serialize_frames(t.resolved_steps());
+                    info.easing = self
                         .primary_style(node)
                         .map(|s| {
                             s.get_ui()
                                 .transition_timing_function_mod(slot)
                                 .to_css_string()
                         })
-                        .unwrap_or_else(|| "linear".into()),
-                    start_ms: (t.start_time - t.delay) * 1000.,
-                    duration_ms: t.property_animation.duration * 1000.,
-                    delay_ms: t.delay * 1000.,
-                    iterations: 1.,
-                    paused_at: match t.state {
-                        AnimationState::Paused(p) => {
-                            Some((p * t.property_animation.duration + t.delay) * 1000.)
-                        }
-                        _ => None,
-                    },
-                });
+                        .unwrap_or_else(|| "linear".into());
+                }
+                result.push(info);
             }
         }
         result
@@ -359,5 +378,30 @@ impl StyleEngine {
             }
         }
         self.restyle(dom);
+    }
+}
+
+fn transition_info(node: NodeId, pseudo: String, slot: usize, t: &Transition) -> AnimationInfo {
+    AnimationInfo {
+        node,
+        pseudo,
+        slot,
+        script_id: None,
+        keyframes: vec![],
+        name: t.property_animation.property_id().to_css_string(),
+        transition: true,
+        direction: "normal".into(),
+        fill: "backwards".into(),
+        easing: String::new(),
+        start_ms: (t.start_time - t.delay) * 1000.,
+        duration_ms: t.property_animation.duration * 1000.,
+        delay_ms: t.delay * 1000.,
+        iterations: 1.,
+        paused_at: match t.state {
+            AnimationState::Paused(p) => {
+                Some((p * t.property_animation.duration + t.delay) * 1000.)
+            }
+            _ => None,
+        },
     }
 }

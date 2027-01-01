@@ -8,7 +8,9 @@
   const alignment = {__proto__:null,justifyleft:"left",justifyright:"right",justifycenter:"center",justifyfull:"justify"};
   const lists = {__proto__:null,insertorderedlist:"ol",insertunorderedlist:"ul"};
   const modes = {__proto__:null,stylewithcss:true,usecss:true,defaultparagraphseparator:true};
-  const commands = {__proto__:null,...marks,...values,...alignment,...lists,...modes,
+  const history = new WeakMap();
+  const controlCommands = {__proto__:null,cut:true,copy:true,paste:true,undo:true,redo:true};
+  const commands = {__proto__:null,...controlCommands,...marks,...values,...alignment,...lists,...modes,
     selectall:true,inserttext:true,insertlinebreak:true,insertparagraph:true,insertimage:true,
     inserthorizontalrule:true,inserthtml:true,createlink:true,unlink:true,delete:true,forwarddelete:true,
     indent:true,outdent:true,formatblock:true,removeformat:true};
@@ -53,13 +55,27 @@
   }
   function enabled(doc,key) {
     if(!commands[key]) return false;
-    if(modes[key])return true;
+    if(modes[key]){
+      const el=doc.activeElement;
+      return !/^(INPUT|TEXTAREA)$/.test(el?.tagName)||!!editorFor(doc,el.parentNode);
+    }
     const s=doc.getSelection();
     if(!s)return false;
     if(key==="selectall")return true;
     const el=host(doc,s);
     if(!el)return false;
-    if(/^(INPUT|TEXTAREA)$/.test(el.tagName))return ["inserttext","delete","forwarddelete"].includes(key);
+    if(/^(INPUT|TEXTAREA)$/.test(el.tagName)){
+      if(key==="undo"||key==="redo"){
+        const h=history.get(el);
+        if(!h||el.value!==h.value){history.delete(el);return false;}
+        return !!h[key].length;
+      }
+      if(key==="copy"||key==="cut")return el.selectionStart!==el.selectionEnd&&el.type!=="password";
+      if(key==="paste")return config(doc).clipboard!==undefined;
+      if(key==="insertlinebreak"||key==="insertparagraph")return el.tagName==="TEXTAREA";
+      return ["inserttext","inserthtml","delete","forwarddelete"].includes(key);
+    }
+    if(controlCommands[key])return false;
     if(el.getAttribute("contenteditable")?.toLowerCase()==="plaintext-only")
       return ["inserttext","insertlinebreak","insertparagraph","delete","forwarddelete"].includes(key);
     return true;
@@ -437,6 +453,104 @@
     emit(root,"insertParagraph");
     return true;
   }
+  // Text controls have a selection and undo history independent of the
+  // document range. A programmatic value change invalidates the history.
+  function editControl(doc,el,key,value){
+    if(key==="selectall"){el.select();return true;}
+    let start=el.selectionStart,end=el.selectionEnd;
+    const before={value:el.value,start,end,direction:el.selectionDirection};
+    let h=history.get(el);
+    if(!h||h.value!==before.value){
+      h={undo:[],redo:[],value:before.value};
+      history.set(el,h);
+    }
+    if(key==="undo"||key==="redo"){
+      const snapshot=h[key].pop();
+      h[key==="undo"?"redo":"undo"].push(before);
+      el.value=h.value=snapshot.value;
+      history.set(el,h);
+      el.setSelectionRange(snapshot.start,snapshot.end,snapshot.direction);
+      emit(el,key==="undo"?"historyUndo":"historyRedo");
+      return true;
+    }
+    let input="insertText";
+    if(key==="copy"||key==="cut"){
+      // A document-local buffer never reads or writes the host clipboard.
+      config(doc).clipboard=before.value.slice(start,end);
+      if(key==="copy")return true;
+      input="deleteByCut";
+      value="";
+    }else if(key==="paste"){
+      input="insertFromPaste";
+      value=config(doc).clipboard;
+    }else if(key==="inserthtml"){
+      const template=doc.createElement("template");
+      template.innerHTML=value;
+      value=template.content.textContent;
+    }else if(key==="insertlinebreak"||key==="insertparagraph"){
+      input=key==="insertlinebreak"?"insertLineBreak":"insertParagraph";
+      value="\n";
+    }else if(key==="delete"||key==="forwarddelete"){
+      input=key==="delete"?"deleteContentBackward":"deleteContentForward";
+      if(start===end){
+        if(key==="delete"){
+          start=Math.max(0,start-1);
+          if(start&&before.value.codePointAt(start-1)>65535)start--;
+        }else end=Math.min(before.value.length,end+(before.value.codePointAt(end)>65535?2:1));
+      }
+      value="";
+    }
+    el.setRangeText(value,start,end,"end");
+    if(el.value!==before.value){
+      history.set(el,h);
+      h.undo.push(before);
+      if(h.undo.length>100)h.undo.shift();
+      h.redo.length=0;
+      h.value=el.value;
+    }
+    emit(el,input,input==="insertText"||input==="insertFromPaste"?value:null);
+    return true;
+  }
+
+  // Keep the run at the deletion point visible under CSS space collapsing.
+  // Interior ordinary spaces allow line breaks. Line edges need a NBSP.
+  function rebalance(s){
+    const text=s.focusNode;
+    if(!s.isCollapsed||text?.nodeType!==3||!text.parentElement)return;
+    const data=text.data,offset=s.focusOffset;
+    if(!data.length){
+      const parent=text.parentNode,index=Array.prototype.indexOf.call(parent.childNodes,text);
+      text.remove();
+      s.collapse(parent,index);
+      return;
+    }
+    let start=offset,end=offset;
+    while(start&&(data[start-1]===" "||data[start-1]==="\u00a0"))start--;
+    while(end<data.length&&(data[end]===" "||data[end]==="\u00a0"))end++;
+    if(start===end)return;
+    // A run that crosses a text or formatting boundary cannot be
+    // normalized in isolation without changing the adjacent inline box.
+    for(let node=text;node;node=node.parentElement){
+      if((start===0&&node.previousSibling&&node.previousSibling.localName!=="br")||
+         (end===data.length&&node.nextSibling&&node.nextSibling.localName!=="br"))return;
+      if(node.parentElement===null||node.parentElement.hasAttribute("contenteditable")||
+          containers.test(node.parentElement.localName))break;
+    }
+    const style=getComputedStyle(text.parentElement);
+    if(["pre","pre-wrap","break-spaces"].includes(style.whiteSpace))return;
+    const left=start===0&&(!text.previousSibling||text.previousSibling.localName==="br");
+    const right=end===data.length&&(!text.nextSibling||text.nextSibling.localName==="br");
+    let run="";
+    for(let i=start;i<end;i++){
+      const hard=(i===start&&left)||(i===end-1&&right)||(end-start>1&&(i-start)%2===0);
+      run+=hard?"\u00a0":" ";
+    }
+    if(run!==data.slice(start,end)){
+      text.replaceData(start,end-start,run);
+      s.collapse(text,offset);
+    }
+  }
+
   function apply(doc,key,value) {
     if(modes[key]){
       const state=config(doc);
@@ -449,20 +563,7 @@
     }
     const s=doc.getSelection(),el=host(doc,s);
     if(el&&/^(INPUT|TEXTAREA)$/.test(el.tagName)){
-      if(key==="selectall"){el.select();return true}
-      let start=el.selectionStart,end=el.selectionEnd;
-      if(key!=="inserttext"){
-        if(start===end){
-          if(key==="delete"){
-            start=Math.max(0,start-1);
-            if(start&&el.value.codePointAt(start-1)>65535)start--;
-          }else end=Math.min(el.value.length,end+(el.value.codePointAt(end)>65535?2:1));
-        }
-        value="";
-      }
-      el.setRangeText(value,start,end,"end");
-      emit(el,key==="inserttext"?"insertText":key==="delete"?"deleteContentBackward":"deleteContentForward",key==="inserttext"?value:null);
-      return true;
+      return editControl(doc,el,key,value);
     }
     if(key==="selectall"){
       const root=el||doc.body||doc.documentElement;
@@ -474,7 +575,10 @@
     const r=s.getRangeAt(0);
     if(key==="delete"||key==="forwarddelete"){
       if(r.collapsed)s.modify("extend",key==="delete"?"backward":"forward","character");
-      if(s.rangeCount&&host(doc,s)===el)s.deleteFromDocument();
+      if(s.rangeCount&&!s.isCollapsed&&host(doc,s)===el){
+        s.deleteFromDocument();
+        rebalance(s);
+      }
       if(!el.firstChild)el.appendChild(doc.createElement("br"));
       emit(el,key==="delete"?"deleteContentBackward":"deleteContentForward");
       return true;
@@ -546,6 +650,7 @@
   }
 
   return {
+    forgetHistory(el){history.delete(el);},
     getDesignMode(){return design.has(this)?"on":"off"},
     setDesignMode(v){v=String(v).toLowerCase();if(v==="on")design.add(this);else if(v==="off")design.delete(this)},
     queryCommandSupported(command){return !!commands[keyOf(command)]},

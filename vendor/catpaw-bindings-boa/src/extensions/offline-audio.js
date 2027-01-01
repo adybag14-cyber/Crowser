@@ -24,10 +24,14 @@
   };
   function handler(proto, name) {
     const slots = new WeakMap();
+    const check = self => {
+      if(!proto.isPrototypeOf(self)||!(contexts.has(self)||nodes.has(self)))bad();
+    };
     Object.defineProperty(proto,"on"+name,{
       configurable:true, enumerable:true,
-      get(){return slots.get(this) || null;},
+      get(){check(this);return slots.get(this) || null;},
       set(value){
+        check(this);
         const old = slots.get(this);
         if(old)this.removeEventListener(name,old);
         if(typeof value==="function"){
@@ -133,7 +137,7 @@
     return owner;
   }
   class AudioParam {
-    constructor(token,ctx,def,lo,hi,fixed,initial){
+    constructor(token=undefined,ctx,def,lo,hi,fixed,initial){
       if(token!==internal)bad();
       const value=clamp(float(initial),lo,hi);
       params.set(this,{ctx,def,lo,hi,initial:value,fixed,rate:fixed?"k-rate":"a-rate",events:[],incoming:[]});
@@ -209,7 +213,7 @@
       fail("InvalidStateError");
   }
   class AudioNode extends EventTarget {
-    constructor(token,ctx,kind,inputs,outputs,opt,defCount=2,defMode="max",defInterpretation="speakers"){
+    constructor(token=undefined,ctx,kind,inputs,outputs,opt,defCount=2,defMode="max",defInterpretation="speakers"){
       super();
       if(token!==internal)bad();
       get(contexts,ctx);
@@ -252,7 +256,7 @@
       }
       return nodes.has(destination)?destination:undefined;
     }
-    disconnect(destination,output,input){
+    disconnect(destination=undefined,output,input){
       const source=get(nodes,this);
       let target, from,to;
       if(arguments.length===1 && (destination===null || typeof destination!=="object")){
@@ -275,7 +279,7 @@
     }
   }
   class AudioDestinationNode extends AudioNode {
-    constructor(token,ctx,count){
+    constructor(token=undefined,ctx,count){
       if(token!==internal)bad();
       super(token,ctx,"destination",1,0,{},count,"explicit");
     }
@@ -351,10 +355,12 @@
     n.duration=duration===undefined?null:positive(duration);
     if(n.buffer)n.samples=acquire(n.buffer);
     n.begun=true;
-    get(contexts,n.ctx).scheduled.add(owner);
+    const c=get(contexts,n.ctx);
+    c.scheduled.add(owner);
+    if(c.realtime)armEnd(owner,n,c);
   }
   class AudioScheduledSourceNode extends AudioNode {
-    constructor(token,ctx,kind,init){
+    constructor(token=undefined,ctx,kind,init){
       super(token,ctx,kind,0,1,init);
       const n=nodes.get(this);n.begun=false;n.stop=Infinity;
     }
@@ -363,6 +369,8 @@
       const n=get(nodes,this);
       if(!n.begun)fail("InvalidStateError");
       n.stop=max(positive(when),n.ctx.currentTime);
+      const c=get(contexts,n.ctx);
+      if(c.realtime&&c.scheduled.has(this))armEnd(this,n,c);
     }
   }
   handler(AudioScheduledSourceNode.prototype,"ended");
@@ -535,8 +543,35 @@
     }
     get renderedBuffer(){return get(completed,this);}
   }
+  const listeners=new WeakMap();
+  const axes={positionX:0,positionY:0,positionZ:0,forwardX:0,forwardY:0,forwardZ:-1,upX:0,upY:1,upZ:0};
+  class AudioListener {
+    constructor(token=undefined,ctx){
+      if(token!==internal)bad();
+      const data={};
+      for(const [axis,initial] of Object.entries(axes))data[axis]=parameter(ctx,initial);
+      listeners.set(this,data);
+    }
+    setPosition(x,y,z){
+      const p=get(listeners,this),v=[x,y,z].map(float);
+      [p.positionX.value,p.positionY.value,p.positionZ.value]=v;
+    }
+    setOrientation(x,y,z,xUp,yUp,zUp){
+      const p=get(listeners,this),v=[x,y,z,xUp,yUp,zUp].map(float);
+      [p.forwardX.value,p.forwardY.value,p.forwardZ.value,p.upX.value,p.upY.value,p.upZ.value]=v;
+    }
+  }
+  for(const key of Object.keys(axes)){
+    Object.defineProperty(AudioListener.prototype,key,{
+      get(){return get(listeners,this)[key];},enumerable:true,configurable:true
+    });
+  }
+
+  function frameAt(c,now){
+    return c.epoch==null?c.frame:c.frame+128*Math.floor(max(0,now-c.epoch)*c.rate/128000);
+  }
   class BaseAudioContext extends EventTarget {
-    constructor(token,count,length,rate){
+    constructor(token=undefined,count,length,rate){
       super();
       if(token!==internal)bad();
       const state={count,length,rate,frame:0,state:"suspended",started:false,
@@ -546,7 +581,11 @@
     }
     get destination(){return get(contexts,this).destination;}
     get sampleRate(){return get(contexts,this).rate;}
-    get currentTime(){const c=get(contexts,this);return c.frame/c.rate;}
+    get currentTime(){
+      const c=get(contexts,this);
+      return (c.epoch==null?c.frame:frameAt(c,performance.now()))/c.rate;
+    }
+    get listener(){return get(contexts,this).listener??=new AudioListener(internal,this);}
     get state(){return get(contexts,this).state;}
     get renderQuantumSize(){get(contexts,this);return 128;}
     createBuffer(numberOfChannels,length,sampleRate){
@@ -611,8 +650,109 @@
       if(reject)reject(error);
     }
   }
+  // A headless sink consumes render quanta on the document clock. There
+  // is no sound device or output queue. Suspended time never advances it.
+  const stats=new WeakMap(),sinks=new WeakSet();
+  class AudioPlaybackStats {
+    constructor(token=undefined,ctx){if(token!==internal)bad();stats.set(this,ctx);}
+    get totalDuration(){return get(stats,this).currentTime;}
+    get underrunDuration(){get(stats,this);return 0;}
+    get underrunEvents(){get(stats,this);return 0;}
+    get averageLatency(){return get(stats,this).baseLatency;}
+    get minimumLatency(){return get(stats,this).baseLatency;}
+    get maximumLatency(){return get(stats,this).baseLatency;}
+    resetLatency(){get(stats,this);}
+    toJSON(){
+      get(stats,this);
+      return {underrunDuration:this.underrunDuration,underrunEvents:this.underrunEvents,
+        totalDuration:this.totalDuration,averageLatency:this.averageLatency,
+        minimumLatency:this.minimumLatency,maximumLatency:this.maximumLatency};
+    }
+  }
+  class AudioSinkInfo {
+    constructor(token=undefined){if(token!==internal)bad();sinks.add(this);}
+    get type(){if(!sinks.has(this))bad();return "none";}
+  }
+  function sink(value){
+    if(value===undefined||value==="")return "";
+    if(value&&typeof value==="object"&&value.type==="none")return new AudioSinkInfo(internal);
+    if(typeof value==="string")fail("NotFoundError");
+    bad();
+  }
+  function realtime(ctx){
+    const c=get(contexts,ctx);
+    return c.realtime?c:bad();
+  }
+  function armEnd(owner,n,c){
+    if(n.timer!==undefined)clearTimeout(n.timer);
+    n.timer=undefined;
+    if(c.epoch==null)return;
+    let end=n.stop;
+    if(n.kind==="buffer"){
+      const duration=n.loop?Infinity:max(0,(n.buffer?.duration??0)-n.offset);
+      end=min(end,n.start+min(duration,n.duration??Infinity));
+    }
+    if(!Number.isFinite(end))return;
+    const delay=Math.ceil((end-n.ctx.currentTime)*1000);
+    n.timer=setTimeout(()=>{
+      if(!c.scheduled.has(owner)||c.epoch==null)return;
+      if(n.ctx.currentTime<end){armEnd(owner,n,c);return;}
+      c.scheduled.delete(owner);
+      owner.dispatchEvent(new Event("ended"));
+    },clamp(delay,1,2147483647));
+  }
+  function move(ctx,state){
+    const c=realtime(ctx);
+    if(c.state==="closed")fail("InvalidStateError");
+    if(c.state===state)return;
+    const now=performance.now();
+    c.frame=frameAt(c,now);
+    c.epoch=state==="running"?now:null;
+    c.state=state;
+    for(const source of c.scheduled)armEnd(source,get(nodes,source),c);
+    if(state==="closed")c.scheduled.clear();
+    queueMicrotask(()=>ctx.dispatchEvent(new Event("statechange")));
+  }
+  class AudioContext extends BaseAudioContext {
+    constructor(init={}){
+      const o=options(init),rate=float(required(o.sampleRate,48000));
+      checkSize(2,1,rate);
+      if(o.renderSizeHint!==undefined&&o.renderSizeHint!=="default"&&o.renderSizeHint!==128)
+        fail("NotSupportedError");
+      if(o.latencyHint!==undefined&&!["interactive","balanced","playback"].includes(o.latencyHint))
+        number(o.latencyHint);
+      super(internal,2,Infinity,rate);
+      const c=get(contexts,this);
+      c.realtime=true;
+      c.sink=sink(o.sinkId);
+      move(this,"running");
+    }
+    get baseLatency(){return 128/realtime(this).rate;}
+    get outputLatency(){realtime(this);return 0;}
+    get sinkId(){return realtime(this).sink;}
+    get playbackStats(){return realtime(this).stats??=new AudioPlaybackStats(internal,this);}
+    getOutputTimestamp(){
+      const c=realtime(this),now=performance.now();
+      return {contextTime:frameAt(c,now)/c.rate,performanceTime:now};
+    }
+    async resume(){move(this,"running");}
+    async suspend(){move(this,"suspended");}
+    async close(){move(this,"closed");}
+    async setSinkId(id){
+      const c=realtime(this);
+      if(c.state==="closed")fail("InvalidStateError");
+      if(!arguments.length)bad();
+      const next=sink(id);
+      if(typeof next===typeof c.sink)return;
+      c.sink=next;
+      this.dispatchEvent(new Event("sinkchange"));
+    }
+  }
+  handler(AudioContext.prototype,"sinkchange");
+  handler(AudioContext.prototype,"error");
+
   class OfflineAudioContext extends BaseAudioContext {
-    constructor(numberOfChannels,length,sampleRate){
+    constructor(numberOfChannels,length=undefined,sampleRate){
       let n,rate;
       if(arguments.length===1){
         const cfg=options(numberOfChannels);
@@ -656,7 +796,7 @@
     }
   }
   handler(OfflineAudioContext.prototype,"complete");
-  const api={BaseAudioContext,OfflineAudioContext,OfflineAudioCompletionEvent,
+  const api={BaseAudioContext,AudioListener,AudioContext,AudioPlaybackStats,AudioSinkInfo,OfflineAudioContext,OfflineAudioCompletionEvent,
     AudioBuffer,AudioParam,AudioNode,AudioDestinationNode,AudioScheduledSourceNode,
     ConstantSourceNode,AudioBufferSourceNode,GainNode,DelayNode,StereoPannerNode,
     ChannelMergerNode,ChannelSplitterNode,WaveShaperNode,OscillatorNode};

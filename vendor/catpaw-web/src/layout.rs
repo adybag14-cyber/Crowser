@@ -605,7 +605,8 @@ pub(crate) fn with_frame_layout<R>(
     })?;
     let mut child = Dom::new();
     let root = child.document();
-    let mut device = crate::media::device(page);
+    let screen = crate::media::device(page);
+    let mut device = screen.clone();
     device.viewport_width = viewport.width;
     device.viewport_height = viewport.height;
     let source = page.dom.borrow();
@@ -616,10 +617,16 @@ pub(crate) fn with_frame_layout<R>(
     *child.document_data_mut() = data;
     let mapped = crate::frames::copy_contents(&mut child, root, &source, document, Some(node));
     let mapped = if node == document { root } else { mapped? };
-    let mut engine = StyleEngine::new(&device);
+    let mut engine = StyleEngine::for_frame(&device, &screen);
     engine.set_quirks_mode(child.quirks_mode());
     for id in source.descendants(document) {
-        if source.is_html_element(id, "style") && source.attr(id, "disabled").is_none() {
+        if source.is_html_element(id, "style")
+            && source.attr(id, "disabled").is_none()
+            && source.attr(id, "media").is_none_or(|media| {
+                media.trim().is_empty()
+                    || catpaw_style::MediaQueryList::parse(media).matches_in_frame(&device, &screen)
+            })
+        {
             let text = crate::element::child_text_content(&source, id);
             engine.add_author_stylesheet(&text);
         }

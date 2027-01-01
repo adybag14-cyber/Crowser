@@ -23,6 +23,8 @@ impl Clock {
 #[derive(Default)]
 pub(crate) struct Timeline {
     clocks: HashMap<NodeId, Clock>,
+    begun: HashMap<NodeId, f64>,
+    wakeup: Option<i32>,
     last: Option<(u64, f64, Rc<SvgFrame>)>,
     generation: u64,
 }
@@ -60,6 +62,108 @@ pub fn seek(page: &PageState, root: NodeId, time: Option<f64>, pause: Option<boo
     timeline.last = None;
 }
 
+fn time_container(dom: &Dom, id: NodeId) -> Option<NodeId> {
+    dom.ancestors(id)
+        .filter(|id| {
+            dom.element(*id)
+                .is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == "svg")
+        })
+        .last()
+}
+
+// Timing belongs to the animation element, even when its target
+// attribute is missing or cannot be animated. Deliver beginEvent after
+// sampling, without holding the DOM or clock borrow across callbacks.
+pub(crate) fn dispatch_begins(cx: &mut crate::page::Cx<'_>) -> bool {
+    use crate::event_loop::{self, TimerAction};
+    use crate::events::{self, Event};
+    use catpaw_js::EventTargetRef;
+    let page = cx.page;
+    let mut ready = Vec::new();
+    let mut wait = f64::INFINITY;
+    let timer = {
+        let dom = page.dom.borrow();
+        if !dom.may_have_svg_animations() {
+            return false;
+        }
+        let mut data = page.svg_motion.borrow_mut();
+        let timeline = data.get_or_insert_with(Default::default);
+        let mut current = HashMap::new();
+        let at = now(page);
+        for id in dom.descendants(dom.document()) {
+            let Some(el) = dom.element(id) else {
+                continue;
+            };
+            if el.name.ns != ns!(svg)
+                || !matches!(
+                    &*el.name.local,
+                    "animate" | "set" | "animateColor" | "animateTransform"
+                )
+            {
+                continue;
+            }
+            let Some(root) = time_container(&dom, id) else {
+                continue;
+            };
+            let clock = timeline.clocks.get(&root).copied().unwrap_or_default();
+            let t = clock.at(at);
+            let mut latest = f64::NEG_INFINITY;
+            for begin in el
+                .attr("begin")
+                .unwrap_or("0")
+                .split(';')
+                .filter_map(seconds)
+            {
+                if begin <= t {
+                    latest = latest.max(begin);
+                } else if !clock.paused {
+                    wait = wait.min(begin - t);
+                }
+            }
+            if latest.is_finite() {
+                if timeline.begun.get(&id) != Some(&latest) {
+                    ready.push(id);
+                }
+                current.insert(id, latest);
+            }
+        }
+        timeline.begun = current;
+        timeline.wakeup.take()
+    };
+    if let Some(timer) = timer {
+        event_loop::clear_timer(page, timer);
+    }
+    if wait.is_finite() {
+        let timer = event_loop::set_timer(
+            page,
+            TimerAction::Native(Rc::new(|cx| {
+                if let Some(t) = cx.page.svg_motion.borrow_mut().as_mut() {
+                    t.wakeup = None;
+                }
+            })),
+            (wait * 1000.).ceil().clamp(1., i32::MAX as f64) as i32,
+            false,
+        );
+        if let Some(t) = page.svg_motion.borrow_mut().as_mut() {
+            t.wakeup = Some(timer);
+        }
+    }
+    if ready.is_empty() {
+        return false;
+    }
+    for id in ready {
+        if !page.dom.borrow().contains(id) {
+            continue;
+        }
+        let mut event = Event::new("beginEvent", false, false, page.clock.peek());
+        event.trusted = true;
+        let event = page.alloc(event);
+        events::dispatch(cx, EventTargetRef::Node(id), event);
+    }
+    cx.checkpoint();
+    true
+}
+
 pub fn frame(page: &PageState, dom: &Dom) -> Option<Rc<SvgFrame>> {
     if !dom.may_have_svg_animations() {
         return None;
@@ -95,14 +199,7 @@ pub fn frame(page: &PageState, dom: &Dom) -> Option<Rc<SvgFrame>> {
         let Some(attr) = anim.attr("attributeName").and_then(property) else {
             continue;
         };
-        let Some(root) = dom
-            .ancestors(id)
-            .filter(|id| {
-                dom.element(*id)
-                    .is_some_and(|e| e.name.ns == ns!(svg) && &*e.name.local == "svg")
-            })
-            .last()
-        else {
+        let Some(root) = time_container(dom, id) else {
             continue;
         };
         let target = match anim
@@ -146,6 +243,17 @@ pub fn frame(page: &PageState, dom: &Dom) -> Option<Rc<SvgFrame>> {
         let Some(el) = frame.element(dom, target) else {
             continue;
         };
+        // The animated link string is separate from its base attribute.
+        // Do not apply a link animation to an image or resource reference.
+        if attr == "href" {
+            if &*el.name.local == "a"
+                && &*anim.name.local == "set"
+                && let Some(to) = anim.attr("to")
+            {
+                frame.set(dom, target, attr, to.to_owned());
+            }
+            continue;
+        }
         let underlying = base(dom, el, target, attr);
         let port = dom
             .ancestors(target)
@@ -217,6 +325,7 @@ pub fn value(page: &PageState, id: NodeId, name: &str) -> Option<String> {
 
 fn property(name: &str) -> Option<&'static str> {
     const NAMES: &[&str] = &[
+        "href",
         "x",
         "y",
         "width",

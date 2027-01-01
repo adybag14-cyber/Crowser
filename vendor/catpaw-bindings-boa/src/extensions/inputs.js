@@ -10,11 +10,13 @@
   };
   define(proto, "labels", function () {
     if (name === "HTMLInputElement" && this.type === "hidden") return null;
-    return named(
-      Array.from(this.ownerDocument.querySelectorAll("label")).filter((label) =>
-        label.hasAttribute("for") ? label.getAttribute("for") === this.id : label.contains(this),
-      ),
-    );
+    let target = this;
+    let root = target.getRootNode();
+    while (root.host && root.referenceTarget && root.getElementById(root.referenceTarget) === target) {
+      target = root.host;
+      root = target.getRootNode();
+    }
+    return named(Array.from(root.querySelectorAll("label")).filter(label => label.control === target));
   });
 
   if (name === "HTMLInputElement" || name === "HTMLTextAreaElement") {
@@ -24,16 +26,6 @@
         return selectionChanged(this, null, undefined);
       }, function(v) {
         selectionChanged(this, null, Boolean(v));
-      });
-      define(proto, "list", function() {
-        if (["hidden","password","checkbox","radio","file","submit","image","reset","button"].includes(this.type)) return null;
-        const key = this.getAttribute("list");
-        if (!key) return null;
-        const root = this.getRootNode();
-        const match = typeof root.getElementById === "function"
-          ? root.getElementById(key)
-          : [root, ...root.querySelectorAll("[id]")].find(n => n.id === key);
-        return match?.localName === "datalist" && match.namespaceURI === "http://www.w3.org/1999/xhtml" ? match : null;
       });
     }
     const selectable = e => !input || ["text","search","url","tel","password"].includes(e.type);
@@ -68,6 +60,7 @@
       value.set.call(this,v);
       const after=value.get.call(this);
       if (before!==after && selectable(this)) {
+        selectionChanged(this,"value");
         state.set(this,[after.length,after.length,"none"]);
         if (this.ownerDocument.activeElement===this) selectionChanged(this,false);
       }

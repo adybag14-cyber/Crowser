@@ -6,6 +6,10 @@ use serde_json::Value as Json;
 pub(super) const NAMES: &[&str] = &[
     "AudioBuffer",
     "BaseAudioContext",
+    "AudioListener",
+    "AudioContext",
+    "AudioPlaybackStats",
+    "AudioSinkInfo",
     "OfflineAudioContext",
     "OfflineAudioCompletionEvent",
     "AudioNode",
