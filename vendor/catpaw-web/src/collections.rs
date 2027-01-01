@@ -561,6 +561,23 @@ pub fn cached_list_entry(
     iface: InterfaceId,
     index: u32,
 ) -> Option<Option<NodeId>> {
+    cached_list(page, id, iface, |items| items.get(index as usize).copied())
+}
+
+impl PageState {
+    #[inline]
+    pub fn cached_list_length(&self, id: ObjectId, iface: InterfaceId) -> Option<u32> {
+        cached_list(self, id, iface, |items| items.len() as u32)
+    }
+}
+
+#[inline]
+fn cached_list<R>(
+    page: &PageState,
+    id: ObjectId,
+    iface: InterfaceId,
+    read: impl FnOnce(&[NodeId]) -> R,
+) -> Option<R> {
     let current = |list: &ListState| {
         if !matches!(list.source, ListSource::Static) {
             if matches!(list.source, ListSource::SelectedOptions(_)) {
@@ -571,7 +588,7 @@ pub fn cached_list_entry(
                 return None;
             }
         }
-        Some(list.items.get(index as usize).copied())
+        Some(read(&list.items))
     };
     match iface {
         InterfaceId::NodeList => page.try_with::<NodeListObject, _>(id, |l| current(&l.0))?,

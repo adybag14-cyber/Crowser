@@ -210,6 +210,32 @@ pub(crate) fn append_block(
         shaped,
     };
     let id = builder.make_box(node, style, Some(parent));
+    // block_edit already validated the primary style, absence of
+    // pseudos, shadow roots and replacement content. Rebind a single
+    // reusable text run without rebuilding an inline formatting context.
+    let tree = &mut builder.tree;
+    let style = &tree.boxes[id].style;
+    if let Some(cache) = builder.shaped.as_deref_mut()
+        && tree.generated.is_empty()
+        && let Some(text) = input.dom.first_child(node)
+        && input.dom.last_child(node) == Some(text)
+        && !tree.ruby.contains_key(&text)
+        && let Some(value) = input.dom.node(text).as_text()
+        && let Some(context) = cache.take_simple(
+            value,
+            style,
+            crate::inline::brush_for(node),
+            crate::inline::brush_for(text),
+        )
+    {
+        tree.inline_owner.insert(text, id);
+        tree.inline_styles.insert(text, style.clone());
+        tree.reused.kept_records += 1;
+        let b = &mut tree.boxes[id];
+        b.kind = BoxKind::InlineRoot;
+        b.inline = Some(context);
+        return id;
+    }
     builder.fill(id, node);
     id
 }
@@ -895,6 +921,9 @@ impl Builder<'_> {
         let container_box = &mut self.tree.boxes[container];
         container_box.kind = BoxKind::InlineRoot;
         container_box.inline = Some(context);
+        if container_box.children.is_empty() && atomic.is_empty() {
+            return;
+        }
         let oof: Vec<BoxId> = std::mem::take(&mut container_box.children)
             .into_iter()
             .filter(|c| !atomic.contains(c))

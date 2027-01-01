@@ -22,6 +22,7 @@ Usage: crowser COMMAND [OPTIONS] [URL...]
   doctor  reference  version  help
 
 Input and output
+  -                          Read UTF-8 HTML from standard input in place of a URL.
   --html HTML                Literal document. Optional URL supplies the base.
   --selector CSS             Use the first matching subtree
   --script JS                Script for eval or render data
@@ -268,6 +269,22 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                 serde_json::from_str(&urls.pop().unwrap()).context("bad_request: invalid spec")?
         }
     }
+    if data["html"].is_null() && urls.iter().any(|url| url == "-") {
+        use std::io::Read;
+        ensure!(
+            urls.len() == 1,
+            "bad_request: stdin requires a single input"
+        );
+        let mut html = String::new();
+        // Read at most one byte beyond the normal document limit.
+        io::stdin()
+            .lock()
+            .take(64 * 1024 * 1024 + 1)
+            .read_to_string(&mut html)
+            .context("io: reading HTML from stdin")?;
+        data["html"] = html.into();
+        urls.clear();
+    }
     if let Some(proxy) = data["proxy"].as_str() {
         if !proxy.contains("://") {
             data["proxy"] = format!("http://{proxy}").into()
@@ -321,6 +338,10 @@ pub fn run(args: Vec<String>) -> Result<u8> {
     }
     let structured_errors = data["json"] == true || data["timings"] == true;
     let mut exit = 0;
+    enum Pending<T> {
+        Ready(T),
+        Worker(std::sync::mpsc::Receiver<T>, std::thread::JoinHandle<()>),
+    }
     // A bounded batch keeps the order of both stdout and file numbers.
     for (i, group) in urls.chunks(workers).enumerate() {
         let mut results = vec![];
@@ -333,19 +354,23 @@ pub fn run(args: Vec<String>) -> Result<u8> {
             let j = Job::parse(&cmd, input)?;
             let name = id.clone();
             let until = std::time::Instant::now() + std::time::Duration::from_millis(j.timeout_ms);
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
             let work = if many {
                 ReadStart::Page(None)
+            } else if sess.init.is_empty() && crate::page::inline_read(&j) {
+                let result = render(&mut sess, &j, &name);
+                ReadStart::Finished(if std::time::Instant::now() >= until {
+                    Err(anyhow!("timeout: page deadline exceeded"))
+                } else {
+                    result
+                })
             } else {
                 begin_read(&mut sess, &j, &name)
             };
-            let handle = match work {
-                ReadStart::Finished(result) => {
-                    let _ = tx.send((sess, result));
-                    None
-                }
-                ReadStart::Page(prepared) => Some(
-                    std::thread::Builder::new()
+            let pending = match work {
+                ReadStart::Finished(result) => Pending::Ready((sess, result)),
+                ReadStart::Page(prepared) => {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let handle = std::thread::Builder::new()
                         .name(format!("page-{name}"))
                         .stack_size(crate::STACK)
                         .spawn(move || {
@@ -354,20 +379,22 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                                 None => render(&mut sess, &j, &name),
                             };
                             let _ = tx.send((sess, result));
-                        })?,
-                ),
+                        })?;
+                    Pending::Worker(rx, handle)
+                }
             };
-            results.push((id, until, rx, handle))
+            results.push((id, until, pending))
         }
-        for (id, until, rx, handle) in results {
+        for (id, until, pending) in results {
             // An outer deadline also covers native calls where the script
             // interpreter cannot reach another interrupt check.
-            let (sess, result) =
-                match rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            let (sess, result) = match pending {
+                Pending::Ready(pair) => pair,
+                Pending::Worker(rx, handle) => match rx
+                    .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                {
                     Ok(pair) => {
-                        if let Some(handle) = handle {
-                            let _ = handle.join();
-                        }
+                        let _ = handle.join();
                         pair
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (
@@ -378,7 +405,8 @@ pub fn run(args: Vec<String>) -> Result<u8> {
                         session.clone(),
                         Err(anyhow!("internal: page worker stopped")),
                     ),
-                };
+                },
+            };
             let path = output.replace("{n}", &id);
             match result {
                 Ok(Output { bytes, .. }) => emit(&path, &bytes, sync)?,

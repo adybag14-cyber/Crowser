@@ -843,7 +843,7 @@ impl ShapedCache {
     /// One untransformed text node with a unique reusable record can
     /// retain both its string buffer and its operation vector. Process
     /// complex white space, text transforms and decoration normally.
-    fn take_simple(
+    pub(crate) fn take_simple(
         &mut self,
         text: &str,
         root: &Arc<ComputedValues>,

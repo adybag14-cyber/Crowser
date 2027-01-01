@@ -1233,7 +1233,6 @@ fn dispatch_path(
     });
 
     let has_prefixed = prefixed(&type_).is_some();
-    let check_attr = attribute != ContentAttribute::None && cx.dom().has_on_attrs();
     // Capture: outermost to innermost. The target itself only runs its
     // capturing listeners here. At each step the target is the one seen
     // from there.
@@ -1261,7 +1260,12 @@ fn dispatch_path(
         if i > 0 && !bubbles && !at_target {
             continue;
         }
-        if !has_prefixed && !check_attr && !cx.page.listeners.borrow().contains_key(&current) {
+        // A listener on a descendant can add a handler attribute before
+        // propagation reaches its ancestor. Check the latch at each stop.
+        if !has_prefixed
+            && !cx.page.listeners.borrow().contains_key(&current)
+            && (attribute == ContentAttribute::None || !cx.dom().has_on_attrs())
+        {
             continue;
         }
         let phase = if at_target {

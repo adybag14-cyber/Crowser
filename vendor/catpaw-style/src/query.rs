@@ -82,18 +82,24 @@ pub fn query_first(dom: &Dom, root: NodeId, selectors: &Selectors) -> Option<Nod
 
 /// A restricted grammar for a single compound selector in standards
 /// mode. Lowercase type and attribute names work unchanged in foreign
-/// content. Reject escapes, namespaces, pseudos and all combinators.
-pub fn query_simple(dom: &Dom, root: NodeId, css: &str) -> Option<Vec<NodeId>> {
+/// content. Only the structural :last-child pseudo is recognized.
+fn simple_matches<'a>(
+    dom: &'a Dom,
+    root: NodeId,
+    css: &'a str,
+) -> Option<impl Iterator<Item = NodeId> + 'a> {
     fn ident(s: &str) -> bool {
         s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             && s.bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
     }
-    if dom.quirks_mode() != catpaw_dom::QuirksMode::NoQuirks
-        || dom.document_data_of(dom.owner_document(root))?.is_xml
-    {
+    let document = dom.document_data_of(dom.owner_document(root))?;
+    if document.is_xml {
         return None;
     }
+    let (css, last) = css
+        .strip_suffix(":last-child")
+        .map_or((css, false), |s| (s, true));
     let (head, attr) = match css.split_once('[') {
         Some((head, key)) => {
             let key = key.strip_suffix(']')?;
@@ -108,7 +114,10 @@ pub fn query_simple(dom: &Dom, root: NodeId, css: &str) -> Option<Vec<NodeId>> {
     let tag = parts.next()?;
     let first = parts.next();
     let second = parts.next();
-    if parts.next().is_some()
+    // A DOMParser document can have a different quirks mode from
+    // the active document. Let Stylo fold class names in quirks mode.
+    if (first.is_some() && document.quirks_mode != catpaw_dom::QuirksMode::NoQuirks)
+        || parts.next().is_some()
         || (!tag.is_empty() && !ident(tag))
         || (tag.is_empty() && first.is_none() && attr.is_none())
         || first.is_some_and(|s| !ident(s))
@@ -116,18 +125,47 @@ pub fn query_simple(dom: &Dom, root: NodeId, css: &str) -> Option<Vec<NodeId>> {
     {
         return None;
     }
-    Some(
-        dom.descendants(root)
-            .filter(|&node| {
-                dom.element(node).is_some_and(|el| {
-                    (tag.is_empty() || &*el.name.local == tag)
-                        && first.is_none_or(|c| el.has_class(c))
-                        && second.is_none_or(|c| el.has_class(c))
-                        && attr.is_none_or(|a| el.has_attr(a))
-                })
-            })
-            .collect(),
-    )
+    Some(dom.descendants(root).filter(move |&node| {
+        let Some(el) = dom.element(node) else {
+            return false;
+        };
+        if (!tag.is_empty() && &*el.name.local != tag) || attr.is_some_and(|a| !el.has_attr(a)) {
+            return false;
+        }
+        if let Some(first) = first {
+            let mut seen = false;
+            let mut other = second.is_none();
+            for token in el.classes() {
+                seen |= token == first;
+                other |= Some(token) == second;
+                if seen && other {
+                    break;
+                }
+            }
+            if !seen || !other {
+                return false;
+            }
+        }
+        if last {
+            let mut next = dom.next_sibling(node);
+            while let Some(sibling) = next {
+                if dom.is_element(sibling) {
+                    return false;
+                }
+                next = dom.next_sibling(sibling);
+            }
+        }
+        true
+    }))
+}
+
+/// Short circuit at the first match, including in detached subtrees.
+pub fn query_simple_first(dom: &Dom, root: NodeId, css: &str) -> Option<Option<NodeId>> {
+    Some(simple_matches(dom, root, css)?.next())
+}
+
+pub fn query_simple(dom: &Dom, root: NodeId, css: &str) -> Option<Vec<NodeId>> {
+    Some(simple_matches(dom, root, css)?.collect())
 }
 
 /// Every descendant of `root` that matches, in tree order.
@@ -172,8 +210,15 @@ mod tests {
             "[data-i]",
             "g",
             ".row.row",
+            "p:last-child",
+            ".row.even:last-child",
+            "g[data-i]:last-child",
         ] {
             let parsed = Selectors::parse(css).unwrap();
+            assert_eq!(
+                query_simple_first(&dom, root, css).unwrap(),
+                query_first(&dom, root, &parsed)
+            );
             assert_eq!(
                 query_simple(&dom, root, css).unwrap(),
                 query_all(&dom, root, &parsed)

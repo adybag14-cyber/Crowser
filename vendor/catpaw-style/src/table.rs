@@ -173,8 +173,9 @@ impl StyleTable {
             self.slots
                 .retain(|(key, _)| self.indices.contains_key(*key));
             self.reindex();
+            return (self.indices[id] as usize, true);
         }
-        (self.indices[id] as usize, true)
+        (pos, true)
     }
 
     fn reindex(&mut self) {

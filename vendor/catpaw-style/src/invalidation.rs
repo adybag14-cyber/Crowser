@@ -140,7 +140,9 @@ impl StyleEngine {
                         Change::Removed { parent, node } => {
                             if dom.contains(node) && !dom.is_connected(node) {
                                 for id in dom.shadow_including_tree(node) {
-                                    self.table.remove(id);
+                                    if dom.is_element(id) {
+                                        self.table.remove(id);
+                                    }
                                 }
                             } else if self.table.contains(node) {
                                 removed_from.entry(node).or_insert(parent);
@@ -248,7 +250,22 @@ impl StyleEngine {
         }
         let attrs_changed = slot.attrs.as_slice() != el.attrs.as_slice();
         if attrs_changed || matches!(&*el.name.local, "td" | "th") {
-            let css = crate::hints::declarations(dom, id);
+            // Common grouping elements with only selector/metadata
+            // attributes cannot generate presentational hints.
+            let css = if el.is_html()
+                && matches!(
+                    &*el.name.local,
+                    "div" | "span" | "section" | "article" | "main"
+                )
+                && el.attrs.iter().all(|a| {
+                    a.name.ns.is_empty()
+                        && (matches!(&*a.name.local, "class" | "id" | "style")
+                            || a.name.local.starts_with("data-"))
+                }) {
+                String::new()
+            } else {
+                crate::hints::declarations(dom, id)
+            };
             if slot.hint.as_ref().map(|x| x.0.as_str()).unwrap_or_default() != css {
                 change.hints = true;
                 slot.hint = if css.is_empty() {
@@ -265,7 +282,6 @@ impl StyleEngine {
             if attr_of(&slot.attrs, "style") != style
                 || slot.style_attribute.is_some() != style.is_some()
             {
-                let previously_styled = slot.style_attribute.is_some();
                 slot.style_attribute = style.map(|css| {
                     // Match complete strings, after the DOM and policy
                     // checks above. Never mix documents or parsing modes.
@@ -275,7 +291,7 @@ impl StyleEngine {
                     }
                     let block =
                         parse_style_attribute(css, url_data, None, quirks, CssRuleType::Style);
-                    let save = small && previously_styled && block.len() <= 64;
+                    let save = small && block.len() <= 64;
                     let parsed = Arc::new(lock.wrap(block));
                     if save {
                         if self.inline_blocks.len() >= 1024 {

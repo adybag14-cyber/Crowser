@@ -247,9 +247,13 @@ pub enum CustomElementState {
 
 impl ElementData {
     pub fn new(name: QualName, attrs: Vec<Attr>) -> Self {
+        Self::with_attributes(name, attrs.into())
+    }
+
+    fn with_attributes(name: QualName, attrs: Attributes) -> Self {
         Self {
             name,
-            attrs: attrs.into(),
+            attrs,
             extras: None,
             mathml_annotation_xml_integration_point: false,
             script_already_started: false,
@@ -1022,6 +1026,13 @@ impl Dom {
         {
             self.note_shadow_root(*defer_registry);
         }
+        self.create_plain(kind)
+    }
+
+    // The fragment scanner accepts only grouping and formatting elements
+    // with inert attributes. They cannot set any document feature latch.
+    #[inline]
+    pub(crate) fn create_plain(&mut self, kind: NodeKind) -> NodeId {
         let mut node = Node::new(kind);
         node.owner = self.document;
         self.nodes.insert(node)
@@ -1235,14 +1246,36 @@ impl Dom {
 
     /// Creates an element in the HTML namespace.
     pub fn create_html_element(&mut self, local: &str, attrs: Vec<Attr>) -> NodeId {
-        self.create_element(
-            QualName::new(None, ns!(html), LocalName::from(local)),
-            attrs,
-        )
+        let name = QualName::new(None, ns!(html), LocalName::from(local));
+        if attrs.is_empty()
+            && matches!(
+                local,
+                "div"
+                    | "span"
+                    | "p"
+                    | "a"
+                    | "li"
+                    | "ul"
+                    | "ol"
+                    | "b"
+                    | "i"
+                    | "em"
+                    | "strong"
+                    | "section"
+                    | "article"
+                    | "main"
+                    | "tr"
+                    | "td"
+                    | "th"
+            )
+        {
+            return self.create_plain(NodeKind::Element(ElementData::new(name, attrs)));
+        }
+        self.create_element(name, attrs)
     }
 
     pub fn create_text(&mut self, text: impl Into<String>) -> NodeId {
-        self.create(NodeKind::Text(text.into()))
+        self.create_plain(NodeKind::Text(text.into()))
     }
 
     pub fn create_cdata(&mut self, data: impl Into<String>) -> NodeId {
@@ -1252,7 +1285,7 @@ impl Dom {
     }
 
     pub fn create_comment(&mut self, text: impl Into<String>) -> NodeId {
-        self.create(NodeKind::Comment(text.into()))
+        self.create_plain(NodeKind::Comment(text.into()))
     }
 
     pub fn create_processing_instruction(
@@ -2013,7 +2046,7 @@ impl Dom {
     fn clone_single(&mut self, id: NodeId) -> NodeId {
         let (kind, template_contents) = match &self.nodes[id].kind {
             NodeKind::Element(el) => {
-                let mut cloned = ElementData::new(el.name.clone(), el.attrs.to_vec());
+                let mut cloned = ElementData::with_attributes(el.name.clone(), el.attrs.clone());
                 cloned.script_already_started = el.script_already_started;
                 cloned.mathml_annotation_xml_integration_point =
                     el.mathml_annotation_xml_integration_point;

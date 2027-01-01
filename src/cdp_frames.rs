@@ -50,9 +50,17 @@ impl Connection {
     }
 
     pub(super) fn remember_children(&mut self, frames: Vec<V>) {
-        self.scopes
-            .children
-            .insert((self.b.current.clone(), self.sid.clone()), frames);
+        if frames.is_empty() {
+            if !self.scopes.children.is_empty() {
+                self.scopes
+                    .children
+                    .remove(&(self.b.current.clone(), self.sid.clone()));
+            }
+        } else {
+            self.scopes
+                .children
+                .insert((self.b.current.clone(), self.sid.clone()), frames);
+        }
     }
 
     fn destroy_contexts(&mut self, id: &str) {
@@ -90,6 +98,10 @@ impl Connection {
     /// execution context without invalidating the main document.
     pub(super) fn sync_children(&mut self) -> Result<()> {
         let active = self.children()?;
+        // Keep the last detach observable even when the new tree is empty.
+        if active.is_empty() && self.scopes.children.is_empty() {
+            return Ok(());
+        }
         let sid = self.sid.clone();
         let mut listeners = self.interested(&["page"]);
         if !listeners.contains(&sid) {

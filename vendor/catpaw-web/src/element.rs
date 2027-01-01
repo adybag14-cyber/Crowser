@@ -1675,8 +1675,39 @@ impl web::ElementImpl for Web {
 
     fn set_inner_html(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
         node::check(cx, this)?;
-        let (fragment, simple) =
-            catpaw_dom::html::parse_fragment_classified(&cx.page.dom, &value, this, true, false);
+        // With no observable temporary fragment, link directly into the
+        // destination tree. Validate before removing anything. Existing
+        // children still go through removal (focus, iterators, CSS effects).
+        let direct = {
+            let dom = cx.dom();
+            dom.owner_document(this) == dom.document()
+                && !dom.has_frames()
+                && !dom.has_select()
+                && !dom.has_shadow_roots()
+                && !cx.page.has_mutation_observers()
+                && !cx.page.has_live_ranges()
+                && !crate::custom_elements::has_definitions(cx.page)
+                && crate::custom_elements::association(cx.page, &dom, this)
+                    == crate::custom_elements::Scope::Global
+        };
+        let (fragment, simple) = if direct {
+            let plan = catpaw_dom::html::plain_fragment(&cx.dom(), &value, this);
+            if let Some(plan) = plan {
+                let mut child = cx.dom().first_child(this);
+                while let Some(old) = child {
+                    child = cx.dom().next_sibling(old);
+                    node::remove(cx, old, true);
+                }
+                plan.append_to(&mut cx.dom_mut(), this);
+                return Ok(());
+            }
+            (
+                catpaw_dom::html::parse_fragment_full(&cx.page.dom, &value, this, true, false),
+                false,
+            )
+        } else {
+            catpaw_dom::html::parse_fragment_classified(&cx.page.dom, &value, this, true, false)
+        };
         // A fresh, ordinary fragment in the active global registry has
         // no per-element registry state. Keep scoped registries, inert
         // documents, template contents and upgrades on the full path.

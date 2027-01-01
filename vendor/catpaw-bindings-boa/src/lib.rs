@@ -320,9 +320,9 @@ impl BoaPage {
         let exports = exports
             .as_object()
             .ok_or("the prelude did not return its exports")?;
-        let mut export = |name: &str| -> Result<JsObject, String> {
+        let mut export = |name: &'static str| -> Result<JsObject, String> {
             exports
-                .get(boa_engine::JsString::from(name), &mut context)
+                .get(rt::intern_str(name), &mut context)
                 .ok()
                 .and_then(|v| v.as_object())
                 .ok_or_else(|| format!("the prelude does not export `{name}`"))
@@ -341,8 +341,6 @@ impl BoaPage {
             json_parse: export("jsonParse")?,
             json_stringify: export("jsonStringify")?,
         });
-        host::install_extensions(&mut context, realm)
-            .map_err(|e| format!("failed to install DOM extensions: {e}"))?;
         rt::exception_constants(&mut context, &runtime)
             .map_err(|e| format!("DOM exception constants: {e}"))?;
         // `globalThis` must be the global object scripts see as `window`

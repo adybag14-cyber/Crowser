@@ -91,6 +91,10 @@ pub(crate) fn place(tree: &mut LayoutTree) {
             (x, y)
         };
         tree.boxes[id].origin = (x, y);
+        // No child reads a leaf's scroll or flex offsets.
+        if tree.boxes[id].children.is_empty() {
+            continue;
+        }
         let scroll = tree.boxes[id]
             .node
             .and_then(|n| tree.scroll_offsets.get(&n).copied())
@@ -100,6 +104,7 @@ pub(crate) fn place(tree: &mut LayoutTree) {
         } else {
             (0., 0.)
         };
+        let legend = tree.rendered_legend(id);
         for &child in &tree.boxes[id].children {
             let offset = if matches!(
                 tree.boxes[child].positioning,
@@ -109,7 +114,7 @@ pub(crate) fn place(tree: &mut LayoutTree) {
             } else {
                 (0., 0.)
             };
-            if tree.rendered_legend(id) == Some(child) {
+            if legend == Some(child) {
                 stack.push((child, x, y + offset.1));
             } else {
                 stack.push((child, x + offset.0 - scroll.0, y + offset.1 - scroll.1));
