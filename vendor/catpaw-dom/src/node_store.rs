@@ -134,6 +134,11 @@ pub(super) struct NodeStore {
     pending: Vec<NodeId>,
     pool: HashMap<u64, Weak<ElementData>>,
 }
+enum InspectError {
+    Full,
+    Ineligible,
+}
+
 impl NodeStore {
     pub(super) fn new() -> Self {
         Self {
@@ -329,16 +334,19 @@ impl NodeStore {
         owner: NodeId,
         items: &mut Vec<(NodeId, u8)>,
         pending: &mut Vec<(NodeId, u8)>,
-    ) -> bool {
+    ) -> Result<(), InspectError> {
+        use InspectError::{Full, Ineligible};
         pending.clear();
-        pending.push((root, ROOT));
-        items.clear();
-        while let Some((id, parent)) = pending.pop() {
+        let mut next = Some((root, ROOT));
+        while let Some((id, parent)) = next {
+            if items.len() == PAGE {
+                return Err(Full);
+            }
             let Some(slot) = self.address(id) else {
-                return false;
+                return Err(Ineligible);
             };
             if slot >= PACKED {
-                return false;
+                return Err(Ineligible);
             }
             let node = &self.live[slot];
             if node.owner != owner
@@ -348,54 +356,49 @@ impl NodeStore {
                     NodeKind::Text(_) | NodeKind::Comment(_) | NodeKind::Element(_)
                 )
             {
-                return false;
+                return Err(Ineligible);
             }
             if parent == ROOT
                 && (node.parent.is_some()
                     || node.next_sibling.is_some()
                     || node.prev_sibling.is_some())
             {
-                return false;
+                return Err(Ineligible);
             }
             if let NodeKind::Element(el) = &node.kind
                 && (el.extras.is_some()
                     || el.attrs.len() > 16
                     || el.attrs.iter().any(|a| a.value.len() > 1024))
             {
-                return false;
+                return Err(Ineligible);
             }
             let next_parent = items.len();
-            if next_parent >= PAGE {
-                return false;
-            }
             items.push((id, parent));
-            // Single children have no previous sibling to discover. The
-            // loop above will validate the child's address and page limit.
+            // Descend a single-child chain without touching the stack.
             if node.first_child == node.last_child {
-                if let Some(c) = node.first_child {
-                    if pending.len() + items.len() >= PAGE {
-                        return false;
-                    }
-                    pending.push((c, next_parent as u8));
-                }
+                next = node
+                    .first_child
+                    .map(|c| (c, next_parent as u8))
+                    .or_else(|| pending.pop());
                 continue;
             }
             let mut child = node.last_child;
             while let Some(c) = child {
                 if pending.len() + items.len() >= PAGE {
-                    return false;
+                    return Err(Full);
                 }
                 pending.push((c, next_parent as u8));
                 let Some(child_slot) = self.address(c) else {
-                    return false;
+                    return Err(Ineligible);
                 };
                 if child_slot >= PACKED {
-                    return false;
+                    return Err(Ineligible);
                 }
                 child = self.live[child_slot].prev_sibling;
             }
+            next = pending.pop();
         }
-        true
+        Ok(())
     }
 
     fn store(&mut self, items: &mut Vec<(NodeId, u8)>, owner: NodeId) {
@@ -513,21 +516,24 @@ impl NodeStore {
         }
         let mut items = Vec::with_capacity(PAGE);
         let start = self.available.len();
-        let mut group = Vec::with_capacity(PAGE);
         let mut stack = Vec::with_capacity(PAGE);
         for root in pending.drain(..) {
-            if !self.inspect(root, owner, &mut group, &mut stack) {
-                continue;
-            }
-            if items.len() + group.len() > PAGE {
+            // Write page-relative parent indices directly. Roll back a
+            // rejected subtree as a unit. Only a tree spanning a page
+            // boundary needs a second walk on an empty page.
+            if items.len() == PAGE {
                 self.store(&mut items, owner);
             }
-            let offset = items.len() as u8;
-            items.extend(
-                group
-                    .drain(..)
-                    .map(|(id, p)| (id, if p == ROOT { ROOT } else { p + offset })),
-            );
+            let start = items.len();
+            if let Err(error) = self.inspect(root, owner, &mut items, &mut stack) {
+                items.truncate(start);
+                if start != 0 && matches!(error, InspectError::Full) {
+                    self.store(&mut items, owner);
+                    if self.inspect(root, owner, &mut items, &mut stack).is_err() {
+                        items.clear();
+                    }
+                }
+            }
         }
         self.store(&mut items, owner);
         self.pending = pending;
@@ -551,6 +557,35 @@ impl IndexMut<NodeId> for NodeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_only_complete_subtrees_across_page_boundaries() {
+        let mut dom = crate::Dom::new();
+        let mut rows = Vec::new();
+        for i in 0..PENDING {
+            let row = dom.create_html_element("div", Vec::new());
+            // Cross page boundaries with siblings, a single-child chain,
+            // and an oversized tree that must remain fully materialized.
+            let n = if i == PAGE + 2 { PAGE } else { 2 };
+            for _ in 0..n {
+                let child = dom.create_html_element("span", Vec::new());
+                dom.append_child(row, child);
+                dom.append_new_text(child, "a".into());
+            }
+            dom.nodes.detached(row);
+            rows.push((row, n));
+        }
+        assert_eq!(dom.nodes.compact(dom.document()), (PENDING - 1) * 5);
+        for (row, n) in rows {
+            assert_eq!(dom.nodes.is_packed(row), n == 2);
+            assert_eq!(dom.text_content(row), "a".repeat(n));
+            assert_eq!(dom.traverse(row).count(), 2 * n + 1);
+            for id in dom.descendants(row) {
+                assert_eq!(dom.nodes.is_packed(id), n == 2);
+                assert_eq!(dom.root_of(id), row);
+            }
+        }
+    }
 
     #[test]
     fn packed_elements_reuse_equal_records_and_restore_independent_nodes() {

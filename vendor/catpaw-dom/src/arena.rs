@@ -1801,6 +1801,32 @@ impl Dom {
         self.record_append(parent, child, prev, moved);
     }
 
+    /// Append an unparented light subtree after the caller has excluded
+    /// cycles, shadow hosts and templates. Adopt while updating the root,
+    /// including when moving a clone out of the inert template document.
+    /// The caller handles registry associations and other Web hooks.
+    #[inline]
+    pub fn append_detached_light(&mut self, parent: NodeId, child: NodeId) {
+        let root = self.root_of(parent);
+        debug_assert_ne!(root, child);
+        debug_assert!(self.nodes[child].parent.is_none());
+        let document = self.nodes[parent].owner;
+        let prev = self.attach_new_child(parent, child, root);
+        let node = &mut self.nodes[child];
+        node.owner = document;
+        let mut next = node.first_child;
+        while let Some(id) = next {
+            let n = &mut self.nodes[id];
+            n.tree_root = Some(root);
+            n.owner = document;
+            next = n.first_child.or(n.next_sibling);
+            if next.is_none() && n.parent != Some(child) {
+                next = self.next_in_preorder(id, child);
+            }
+        }
+        self.record_append(parent, child, prev, false);
+    }
+
     #[inline]
     fn record_append(&mut self, parent: NodeId, child: NodeId, prev: Option<NodeId>, moved: bool) {
         self.log(if moved {
@@ -2486,6 +2512,50 @@ mod tests {
         assert!(matches!(dom.take_changes().as_slice(),
             [TreeChange::Inserted { parent, node, prev: Some(prev), next: None }]
                 if (*parent, *node, *prev) == (row, tail, inner)));
+    }
+
+    #[test]
+    fn detached_light_append_adopts_nested_siblings_and_logs_once() {
+        let mut dom = Dom::new();
+        let old = dom.create_document(DocumentData::default());
+        let parent = dom.create_fragment(FragmentKind::Plain);
+        let prev = p(&mut dom, "span");
+        let child = p(&mut dom, "div");
+        let first = p(&mut dom, "strong");
+        let last = p(&mut dom, "b");
+        dom.append_child(parent, prev);
+        dom.append_child(child, first);
+        dom.append_new_text(first, "a".into());
+        dom.append_child(child, last);
+        dom.append_new_text(last, "b".into());
+        dom.adopt_subtree(child, old);
+        dom.log_changes(true);
+        let version = dom.version();
+        dom.append_detached_light(parent, child);
+        assert_eq!(dom.next_sibling(prev), Some(child));
+        assert_eq!(dom.prev_sibling(child), Some(prev));
+        assert_eq!(dom.text_content(child), "ab");
+        assert_eq!(dom.traverse(child).count(), 5);
+        for n in dom.traverse(child) {
+            assert_eq!(dom.owner_document(n), dom.document());
+            assert_eq!(dom.root_of(n), parent);
+        }
+        assert_eq!(
+            dom.changes_since(version).unwrap(),
+            &[Change::Inserted {
+                parent,
+                node: child
+            }]
+        );
+        assert_eq!(
+            dom.take_changes(),
+            [TreeChange::Inserted {
+                parent,
+                node: child,
+                prev: Some(prev),
+                next: None
+            }]
+        );
     }
 
     #[test]

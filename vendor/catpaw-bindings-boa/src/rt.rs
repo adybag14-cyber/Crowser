@@ -229,6 +229,17 @@ struct NodeTemplates {
 }
 
 impl NodeTemplates {
+    // Old, unused interfaces must not monopolize the budget on a page
+    // that moves on to building a different kind of subtree.
+    fn start_batch(&mut self) {
+        if self.count != 0 {
+            for pool in &mut self.by_interface {
+                pool.clear();
+            }
+            self.count = 0;
+        }
+    }
+
     fn save(&mut self, iface: I, wrapper: &JsObject) {
         if self.count == 2048 {
             return;
@@ -676,8 +687,12 @@ pub struct Runtime {
     is_trusted_key: JsString,
     exotic_flags: &'static [bool],
     element_flags: &'static [bool],
-    list_lengths: RefCell<Vec<(I, JsObject)>>,
+    list_lengths: [std::cell::OnceCell<(JsObject, JsObject)>; 2],
     dom_reads: RefCell<DomReads>,
+    // The Window's document proxy is permanent in its runtime. Unlike
+    // other nodes it cannot be evicted or recycled between tasks.
+    document: std::cell::OnceCell<JsValue>,
+    last_attribute: RefCell<Option<catpaw_dom::LocalName>>,
     pub jobs: Rc<Jobs>,
     pub(crate) context: RefCell<std::rc::Weak<RefCell<Context>>>,
     pub(crate) main_world: RefCell<std::rc::Weak<RefCell<Context>>>,
@@ -927,8 +942,10 @@ impl Runtime {
             is_trusted_key: js_string!("isTrusted"),
             exotic_flags: exotic_flags.as_slice(),
             element_flags: element_flags.as_slice(),
-            list_lengths: RefCell::new(Vec::new()),
+            list_lengths: Default::default(),
             dom_reads: Default::default(),
+            document: Default::default(),
+            last_attribute: Default::default(),
             page,
             jobs,
             context: Default::default(),
@@ -1511,6 +1528,7 @@ impl Runtime {
         let protos = self.protos.borrow();
         let before = nodes.len();
         let mut templates = self.node_templates.borrow_mut();
+        let mut new_batch = true;
         // Keep a bounded working set for live collections. Otherwise a
         // sweep between building a list and reading it recreates every
         // connected wrapper, including its GC registration.
@@ -1565,7 +1583,9 @@ impl Runtime {
                 return true;
             }
             if !packed && (live_budget > 0 || has_attrs) {
-                if dom.is_connected(id) {
+                // In a light tree the root test above has already ruled
+                // out connected wrappers while there is room in the cache.
+                if (!light_tree || live_budget == 0) && dom.is_connected(id) {
                     if live_budget > 0 {
                         live_budget -= 1;
                         return true;
@@ -1573,6 +1593,10 @@ impl Runtime {
                 } else if has_attrs {
                     dom.share_detached_attributes(id);
                 }
+            }
+            if new_batch {
+                templates.start_batch();
+                new_batch = false;
             }
             templates.save(iface, &slot.wrapper);
             false
@@ -2259,8 +2283,7 @@ pub fn is_instance(v: &JsValue, iface: I, ctx: &mut Context) -> bool {
 }
 
 pub fn is_window(v: &JsValue, ctx: &mut Context) -> bool {
-    v.as_object()
-        .is_some_and(|obj| JsObject::equals(&obj, &ctx.global_object()))
+    v.with_object(|obj| JsObject::equals(obj, &ctx.global_object())) == Some(true)
 }
 
 pub fn callback_from_js(v: &JsValue, kind: CallbackKind, _ctx: &mut Context) -> JsResult<Callback> {
@@ -2930,11 +2953,15 @@ fn window_document(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult
         .get_data::<RuntimeHandle>()
         .ok_or_else(illegal_invocation)?
         .0;
-    let document = rt.page.document();
-    if let Some(slot) = rt.nodes.borrow().get(document) {
-        return Ok(slot.wrapper.clone().into());
+    if let Some(document) = rt.document.get() {
+        return Ok(document.clone());
     }
-    Ok(rt.clone().wrap_node(document, ctx))
+    let rt = rt.clone();
+    let document = rt.wrap_node(rt.page.document(), ctx);
+    if document.is_object() {
+        let _ = rt.document.set(document.clone());
+    }
+    Ok(document)
 }
 
 fn fast_node_link_getter(
@@ -3217,7 +3244,9 @@ fn create_node(
 ) -> Option<JsValue> {
     use catpaw_dom::{FragmentKind, NodeKind};
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
-    if !simple_dom(&rt.page) {
+    // Creation alone changes no tree, live range or observer queue.
+    if matches!(kind, CreateNode::Element) && catpaw_web::custom_elements::has_definitions(&rt.page)
+    {
         return None;
     }
     let (id, iface) = {
@@ -3227,11 +3256,10 @@ fn create_node(
         // and is already the owner assigned by Dom::create.
         if !matches!(dom.kind(doc), NodeKind::Document(data) if !data.is_xml)
             || !this.with_object(|o| {
-                rt.nodes
-                    .borrow()
-                    .get(doc)
-                    .is_some_and(|slot| JsObject::equals(&slot.wrapper, o))
-            })?
+                rt.document
+                    .get()?
+                    .with_object(|doc| JsObject::equals(doc, o))
+            })??
         {
             return None;
         }
@@ -3419,13 +3447,35 @@ fn set_simple_attribute(this: &JsValue, args: &[JsValue], ctx: &Context) -> Opti
         if index.is_some_and(|i| !element.attrs[i].name.ns.is_empty()) {
             return None;
         }
+        // Do not take a mutable arena loan (and advance the change
+        // journal) for a coercion that needs the general Web IDL path.
+        if let Some(i) = index
+            && input.is_string()
+        {
+            let element = dom.element_mut(id)?;
+            input.with_string(|s| assign_string(&mut element.attrs[i].value, s));
+            return Some(());
+        }
         let value = primitive_string(input)?;
-        // element_mut records Change::Data and invalidates versioned reads.
         let element = dom.element_mut(id)?;
         if let Some(i) = index {
             element.attrs[i].value = value;
         } else {
-            element.push_attr(catpaw_dom::Attr::html(name, value));
+            // Repeated dynamic data-* names otherwise probe the shared
+            // atom table for every new element. Bound retention per realm.
+            let local = if (8..=128).contains(&name.len()) {
+                let mut last = rt.last_attribute.borrow_mut();
+                if last.as_deref() != Some(name) {
+                    *last = Some(catpaw_dom::LocalName::from(name));
+                }
+                last.as_ref().unwrap().clone()
+            } else {
+                catpaw_dom::LocalName::from(name)
+            };
+            element.push_attr(catpaw_dom::Attr::new(
+                catpaw_dom::QualName::new(None, catpaw_dom::ns!(), local),
+                value,
+            ));
         }
         Some(())
     })?
@@ -3577,13 +3627,16 @@ fn tree_operation(
                 }
             } else {
                 if reference.is_none() {
-                    dom.append_child(parent, child);
+                    dom.append_detached_light(parent, child);
                 } else {
                     dom.insert_before(parent, child, reference);
+                    if adopting {
+                        dom.adopt_subtree(child, document);
+                    }
                 }
                 if adopting {
                     drop(dom);
-                    rt.page.adopt_template_child(child, owner, document);
+                    rt.page.finish_template_adoption(child, owner, document);
                 }
             }
             return Some(Ok(args[0].clone()));
@@ -3729,7 +3782,8 @@ fn fast_dom_operation(iface: I, op: &OpDef) -> Option<NativeFunction> {
                 }
                 // Attr inherits Node but its live value is outside the
                 // arena. Preserve the attribute_node clone operation.
-                if let Some(Native::Object(id, I::Attr)) = this.with_object(direct_native).flatten() {
+                if let Some(Native::Object(id, I::Attr)) = this.with_object(direct_native).flatten()
+                {
                     return ret(
                         with_cx(ctx, |cx| catpaw_web::clone_attribute(cx, id, None)),
                         ctx,
@@ -3932,23 +3986,17 @@ fn named_visible(
 // replacement by another accessor with the same descriptor flags.
 #[inline]
 fn native_list_length(rt: &Runtime, iface: I, proto: &JsObject, key: &PropertyKey) -> bool {
-    if !rt.protos.borrow()[iface as usize]
-        .as_ref()
-        .is_some_and(|p| JsObject::equals(p, proto))
-    {
-        return false;
-    }
-    let Some(descriptor) = proto.borrow().properties().get(key) else {
+    debug_assert!(matches!(iface, I::NodeList | I::HTMLCollection));
+    let Some((canonical, installed)) = rt.list_lengths[usize::from(iface == I::NodeList)].get()
+    else {
         return false;
     };
-    descriptor.get().is_some_and(|getter| {
-        getter.with_object(|getter| {
-            rt.list_lengths
-                .borrow()
-                .iter()
-                .any(|(id, installed)| *id == iface && JsObject::equals(installed, getter))
-        }) == Some(true)
-    })
+    JsObject::equals(canonical, proto)
+        && proto.borrow().properties().get(key).is_some_and(|desc| {
+            desc.get().is_some_and(|getter| {
+                getter.with_object(|g| JsObject::equals(installed, g)) == Some(true)
+            })
+        })
 }
 
 /// A combined length and index read is observable if an accessor,
@@ -3962,20 +4010,20 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
     if !matches!(iface, I::NodeList | I::HTMLCollection) {
         return None;
     }
-    let length: PropertyKey = js_string!("length").into();
+    let length = PropertyKey::String(js_string!("length"));
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
     if rt.defs[iface as usize]?.exotic.as_ref()?.override_builtins {
         return None;
     }
-    {
+    let proto = {
         let target = target.borrow();
         if target.properties().contains_key(&length)
             || target.properties().contains_key(&index.into())
         {
             return None;
         }
-    }
-    let proto = target.prototype()?;
+        target.prototype()?
+    };
     if !native_list_length(rt, iface, &proto, &length) {
         return None;
     }
@@ -4011,7 +4059,7 @@ fn legacy_lookup(
     };
     if let PropertyKey::String(name) = key
         && let Some((node, iface)) = node_wrapper
-        && iface.is_a(I::Document)
+        && (iface == I::Document || iface.is_a(I::Document))
     {
         let rt = &ctx.get_data::<RuntimeHandle>()?.0;
         if iface == I::Document && catpaw_web::known_unnamed_document(&rt.page, node) {
@@ -4652,89 +4700,134 @@ fn reflect_elements(
     );
 }
 
+// These accessors capture only a static IDL or content attribute name.
+// Use the same function-pointer tables as generated bindings. The script
+// functions and their prototype properties still belong to each realm.
+macro_rules! reflected_attributes {
+    ($get:ident, $set:ident, $(($name:expr, $key:literal)),+ $(,)?) => {
+        &[$(AttrDef {
+            name: $name,
+            getter: |this, _, ctx| $get(this, $key, ctx),
+            setter: Some(|this, args, ctx| $set(this, $key, arg(args, 0), ctx)),
+        }),+]
+    };
+}
+
+fn get_handler(this: &JsValue, name: &'static str, ctx: &mut Context) -> JsResult<JsValue> {
+    let owner = this_event_target(this, ctx)?;
+    let result = with_cx(ctx, |cx| catpaw_web::events::event_handler(cx, owner, name));
+    ret(result, ctx)
+}
+
+fn set_handler(
+    this: &JsValue,
+    name: &'static str,
+    value: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let owner = this_event_target(this, ctx)?;
+    let cb = event_handler_from_js(value, ctx)?;
+    let result = with_cx(ctx, |cx| {
+        catpaw_web::events::set_event_handler(cx, owner, name, cb)
+    });
+    ret(result, ctx)
+}
+
+static MOTION_HANDLERS: &[AttrDef] = reflected_attributes!(
+    get_handler,
+    set_handler,
+    ("onanimationstart", "animationstart"),
+    ("onanimationend", "animationend"),
+    ("onanimationiteration", "animationiteration"),
+    ("onanimationcancel", "animationcancel"),
+    ("ontransitionrun", "transitionrun"),
+    ("ontransitionstart", "transitionstart"),
+    ("ontransitionend", "transitionend"),
+    ("ontransitioncancel", "transitioncancel"),
+    (
+        "oncontentvisibilityautostatechange",
+        "contentvisibilityautostatechange"
+    ),
+);
+
+fn get_aria(this: &JsValue, attr: &'static str, ctx: &mut Context) -> JsResult<JsValue> {
+    let node = this_node(this, I::Element, ctx)?;
+    let value = with_cx(ctx, |cx| {
+        catpaw_web::reflect::get_nullable_string(cx, node, attr)
+    });
+    ret(value, ctx)
+}
+
+fn set_aria(
+    this: &JsValue,
+    attr: &'static str,
+    value: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let node = this_node(this, I::Element, ctx)?;
+    let value = if value.is_null_or_undefined() {
+        None
+    } else {
+        Some(string_from_js(value, ctx)?)
+    };
+    with_ce_reactions(ctx, |ctx| {
+        let result = with_cx(ctx, |cx| {
+            catpaw_web::reflect::set_nullable_string(cx, node, attr, value)
+        });
+        ret(result, ctx)
+    })
+}
+
 /// Nullable DOMString members of ARIAMixin reflect content attributes
 /// on Element. ElementInternals retains its own separate author defaults.
-fn reflect_aria_strings(ctx: &Context, holder: &JsObject) {
-    const ATTRIBUTES: &[(&str, &str)] = &[
-        ("role", "role"),
-        ("ariaAtomic", "aria-atomic"),
-        ("ariaAutoComplete", "aria-autocomplete"),
-        ("ariaBrailleLabel", "aria-braillelabel"),
-        ("ariaBrailleRoleDescription", "aria-brailleroledescription"),
-        ("ariaBusy", "aria-busy"),
-        ("ariaChecked", "aria-checked"),
-        ("ariaColCount", "aria-colcount"),
-        ("ariaColIndex", "aria-colindex"),
-        ("ariaColIndexText", "aria-colindextext"),
-        ("ariaColSpan", "aria-colspan"),
-        ("ariaCurrent", "aria-current"),
-        ("ariaDescription", "aria-description"),
-        ("ariaDisabled", "aria-disabled"),
-        ("ariaExpanded", "aria-expanded"),
-        ("ariaHasPopup", "aria-haspopup"),
-        ("ariaHidden", "aria-hidden"),
-        ("ariaInvalid", "aria-invalid"),
-        ("ariaKeyShortcuts", "aria-keyshortcuts"),
-        ("ariaLabel", "aria-label"),
-        ("ariaLevel", "aria-level"),
-        ("ariaLive", "aria-live"),
-        ("ariaModal", "aria-modal"),
-        ("ariaMultiLine", "aria-multiline"),
-        ("ariaMultiSelectable", "aria-multiselectable"),
-        ("ariaOrientation", "aria-orientation"),
-        ("ariaPlaceholder", "aria-placeholder"),
-        ("ariaPosInSet", "aria-posinset"),
-        ("ariaPressed", "aria-pressed"),
-        ("ariaReadOnly", "aria-readonly"),
-        ("ariaRelevant", "aria-relevant"),
-        ("ariaRequired", "aria-required"),
-        ("ariaRoleDescription", "aria-roledescription"),
-        ("ariaRowCount", "aria-rowcount"),
-        ("ariaRowIndex", "aria-rowindex"),
-        ("ariaRowIndexText", "aria-rowindextext"),
-        ("ariaRowSpan", "aria-rowspan"),
-        ("ariaSelected", "aria-selected"),
-        ("ariaSetSize", "aria-setsize"),
-        ("ariaSort", "aria-sort"),
-        ("ariaValueMax", "aria-valuemax"),
-        ("ariaValueMin", "aria-valuemin"),
-        ("ariaValueNow", "aria-valuenow"),
-        ("ariaValueText", "aria-valuetext"),
-    ];
-    for &(prop, attr) in ATTRIBUTES {
-        let getter = NativeFunction::from_copy_closure(move |this, _, ctx| {
-            let node = this_node(this, I::Element, ctx)?;
-            let value = with_cx(ctx, |cx| {
-                catpaw_web::reflect::get_nullable_string(cx, node, attr)
-            });
-            ret(value, ctx)
-        });
-        let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
-            let node = this_node(this, I::Element, ctx)?;
-            let value = arg(args, 0);
-            let value = if value.is_null_or_undefined() {
-                None
-            } else {
-                Some(string_from_js(value, ctx)?)
-            };
-            with_ce_reactions(ctx, |ctx| {
-                let result = with_cx(ctx, |cx| {
-                    catpaw_web::reflect::set_nullable_string(cx, node, attr, value)
-                });
-                ret(result, ctx)
-            })
-        });
-        holder.insert_property(
-            intern_str(prop),
-            PropertyDescriptor::builder()
-                .get(function_js(ctx, getter, intern_get(prop), 0, false))
-                .set(function_js(ctx, setter, intern_set(prop), 1, false))
-                .enumerable(true)
-                .configurable(true)
-                .build(),
-        );
-    }
-}
+static ARIA_STRINGS: &[AttrDef] = reflected_attributes!(
+    get_aria,
+    set_aria,
+    ("role", "role"),
+    ("ariaAtomic", "aria-atomic"),
+    ("ariaAutoComplete", "aria-autocomplete"),
+    ("ariaBrailleLabel", "aria-braillelabel"),
+    ("ariaBrailleRoleDescription", "aria-brailleroledescription"),
+    ("ariaBusy", "aria-busy"),
+    ("ariaChecked", "aria-checked"),
+    ("ariaColCount", "aria-colcount"),
+    ("ariaColIndex", "aria-colindex"),
+    ("ariaColIndexText", "aria-colindextext"),
+    ("ariaColSpan", "aria-colspan"),
+    ("ariaCurrent", "aria-current"),
+    ("ariaDescription", "aria-description"),
+    ("ariaDisabled", "aria-disabled"),
+    ("ariaExpanded", "aria-expanded"),
+    ("ariaHasPopup", "aria-haspopup"),
+    ("ariaHidden", "aria-hidden"),
+    ("ariaInvalid", "aria-invalid"),
+    ("ariaKeyShortcuts", "aria-keyshortcuts"),
+    ("ariaLabel", "aria-label"),
+    ("ariaLevel", "aria-level"),
+    ("ariaLive", "aria-live"),
+    ("ariaModal", "aria-modal"),
+    ("ariaMultiLine", "aria-multiline"),
+    ("ariaMultiSelectable", "aria-multiselectable"),
+    ("ariaOrientation", "aria-orientation"),
+    ("ariaPlaceholder", "aria-placeholder"),
+    ("ariaPosInSet", "aria-posinset"),
+    ("ariaPressed", "aria-pressed"),
+    ("ariaReadOnly", "aria-readonly"),
+    ("ariaRelevant", "aria-relevant"),
+    ("ariaRequired", "aria-required"),
+    ("ariaRoleDescription", "aria-roledescription"),
+    ("ariaRowCount", "aria-rowcount"),
+    ("ariaRowIndex", "aria-rowindex"),
+    ("ariaRowIndexText", "aria-rowindextext"),
+    ("ariaRowSpan", "aria-rowspan"),
+    ("ariaSelected", "aria-selected"),
+    ("ariaSetSize", "aria-setsize"),
+    ("ariaSort", "aria-sort"),
+    ("ariaValueMax", "aria-valuemax"),
+    ("ariaValueMin", "aria-valuemin"),
+    ("ariaValueNow", "aria-valuenow"),
+    ("ariaValueText", "aria-valuetext"),
+);
 
 fn define_attr(ctx: &Context, holder: &JsObject, attr: &AttrDef) {
     define_attr_flags(ctx, holder, attr, true);
@@ -5183,44 +5276,14 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         def.id,
         I::Window | I::Document | I::HTMLElement | I::SVGElement
     ) {
-        for prop in [
-            "onanimationstart",
-            "onanimationend",
-            "onanimationiteration",
-            "onanimationcancel",
-            "ontransitionrun",
-            "ontransitionstart",
-            "ontransitionend",
-            "ontransitioncancel",
-            "oncontentvisibilityautostatechange",
-        ] {
-            let name = &prop[2..];
-            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
-                let owner = this_event_target(this, ctx)?;
-                let result = with_cx(ctx, |cx| catpaw_web::events::event_handler(cx, owner, name));
-                ret(result, ctx)
-            });
-            let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
-                let owner = this_event_target(this, ctx)?;
-                let cb = event_handler_from_js(arg(args, 0), ctx)?;
-                let result = with_cx(ctx, |cx| {
-                    catpaw_web::events::set_event_handler(cx, owner, name, cb)
-                });
-                ret(result, ctx)
-            });
-            member_holder.insert_property(
-                intern_str(prop),
-                PropertyDescriptor::builder()
-                    .get(function_js(ctx, get, intern_get(prop), 0, false))
-                    .set(function_js(ctx, set, intern_set(prop), 1, false))
-                    .enumerable(true)
-                    .configurable(true)
-                    .build(),
-            );
+        for attr in MOTION_HANDLERS {
+            define_attr(ctx, member_holder, attr);
         }
     }
     if def.id == I::Element {
-        reflect_aria_strings(ctx, member_holder);
+        for attr in ARIA_STRINGS {
+            define_attr(ctx, member_holder, attr);
+        }
         for (prop, attr) in [
             ("ariaActiveDescendantElement", "aria-activedescendant"),
             ("ariaControlsElements", "aria-controls"),
@@ -5452,11 +5515,12 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         }
         if matches!(
             (def.id, attr.name),
-            (I::Event, "target") | (I::CustomEvent, "detail")
+            (I::Event, "target" | "currentTarget" | "type") | (I::CustomEvent, "detail")
         ) {
-            // Both are simple reads from the *current* dispatch state.
+            // Read from the current dispatch state.
             // Re-read on every access (retargeting and initCustomEvent).
             let iface = def.id;
+            let name = attr.name;
             let original = attr.getter;
             let read = NativeFunction::from_copy_closure(move |this, args, ctx| {
                 let Some(Native::Object(id, actual)) = this.with_object(direct_native).flatten()
@@ -5467,9 +5531,23 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                     && let Some(handle) = ctx.get_data::<RuntimeHandle>()
                 {
                     let page = &handle.0.page;
-                    if iface == I::Event {
+                    if name == "type" {
+                        if let Some(name) = page
+                            .try_with::<catpaw_web::events::Event, _>(id, |event| {
+                                JsString::from(event.type_.as_str())
+                            })
+                        {
+                            return Ok(name.into());
+                        }
+                    } else if iface == I::Event {
                         if let Some(target) =
-                            page.try_with::<catpaw_web::events::Event, _>(id, |event| event.target)
+                            page.try_with::<catpaw_web::events::Event, _>(id, |event| {
+                                if name == "target" {
+                                    event.target
+                                } else {
+                                    event.current_target
+                                }
+                            })
                         {
                             if let Some(EventTargetRef::Node(node)) = target
                                 && let Some(slot) = handle.0.nodes.borrow().get(node)
@@ -5676,7 +5754,8 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 .get(&js_string!("length").into())
             && let Some(getter) = descriptor.get().and_then(JsValue::as_object)
         {
-            rt.list_lengths.borrow_mut().push((def.id, getter));
+            let _ = rt.list_lengths[usize::from(def.id == I::NodeList)]
+                .set((member_holder.clone(), getter));
         }
     }
     for op in def.ops {
@@ -10919,6 +10998,64 @@ mod tests {
                 event.currentTarget === null && event.eventPhase === 0 &&
                 event.target === row && event.composedPath().length === 0
         "#).unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn cloned_template_children_keep_identity_through_adoption_and_live_edits() {
+        let mut page = test_page();
+        let result = page
+            .eval(
+                r#"
+            const t = document.createElement("template");
+            t.innerHTML = "<div><span>x</span><b>y</b></div>";
+            const row = t.content.firstChild.cloneNode(true);
+            const span = row.firstChild, text = span.firstChild;
+            const f = document.createDocumentFragment();
+            const before = row.ownerDocument;
+            f.appendChild(row);
+            const children = row.children, snapshot = row.querySelectorAll("span,b");
+            const observer = new MutationObserver(() => {});
+            observer.observe(row, {childList: true, subtree: true, characterData: true});
+            const range = document.createRange();
+            range.setStart(text, 1);
+            text.nodeValue = "𝟙";
+            row.appendChild(document.createElement("i"));
+            const records = observer.takeRecords();
+            before !== document && span.ownerDocument === document &&
+                text.ownerDocument === document && row.firstChild === span &&
+                children.length === 3 && children[0].firstChild === text &&
+                Array.from(snapshot).length === 2 && snapshot[0] === span &&
+                records.length === 2 && records[0].target === text &&
+                range.startOffset === 0 && f.textContent === "𝟙y"
+        "#,
+            )
+            .unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
+
+    #[test]
+    fn indexed_reads_observe_replaced_length_getters() {
+        let mut page = test_page();
+        let result = page
+            .eval(
+                r#"
+            const root = document.createElement("div");
+            root.innerHTML = "<span></span><b></b>";
+            const list = root.querySelectorAll("*"), live = root.children;
+            const before = Array.from(list).length + live.length;
+            let count = 0;
+            for (const proto of [NodeList.prototype, HTMLCollection.prototype]) {
+                Object.defineProperty(proto, "length", {
+                    get() { ++count; return 1; }, enumerable:true, configurable:true
+                });
+            }
+            let seen = 0;
+            for (const el of list) seen++;
+            before === 4 && seen === 1 && live.length === 1 && count === 3
+        "#,
+            )
+            .unwrap();
         assert!(matches!(result, Value::Bool(true)));
     }
 

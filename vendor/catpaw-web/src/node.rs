@@ -585,8 +585,8 @@ impl crate::PageState {
     /// Complete the adoption of a detached, ordinary tree inserted from
     /// the inert template document. Scoped registries survive adoption.
     #[inline]
-    pub fn adopt_template_child(&self, child: NodeId, old: NodeId, document: NodeId) {
-        self.dom.borrow_mut().adopt_subtree(child, document);
+    pub fn finish_template_adoption(&self, child: NodeId, old: NodeId, document: NodeId) {
+        debug_assert_eq!(self.dom.borrow().owner_document(child), document);
         crate::custom_elements::subtree_adopted(self, child, old, document);
     }
 

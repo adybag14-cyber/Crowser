@@ -897,6 +897,7 @@ pub struct HtmlStream {
     tokenizer: Tokenizer<TreeBuilder<NodeId, Sink>>,
     input: BufferQueue,
     finished: Cell<bool>,
+    started: Cell<bool>,
 }
 
 impl HtmlStream {
@@ -917,6 +918,7 @@ impl HtmlStream {
             tokenizer: Tokenizer::new(tree_builder, opts.tokenizer),
             input: BufferQueue::default(),
             finished: Cell::new(false),
+            started: Cell::new(false),
         }
     }
 
@@ -943,12 +945,44 @@ impl HtmlStream {
     /// Parses buffered input until a `<script>` element is complete (returned
     /// so the caller can run it) or the input is exhausted (`None`).
     pub fn pump(&self) -> Option<NodeId> {
+        if !self.started.replace(true)
+            && !self.finished.get()
+            && let Some(source) = self.input.pop_front()
+        {
+            let sink = &self.tokenizer.sink.sink;
+            if source.len() >= 1024
+                && self.input.is_empty()
+                && sink.dom.borrow().document() == sink.document
+                && sink.dom.borrow().first_child(sink.document).is_none()
+                && let Some(run) = simple::document_run(&source)
+            {
+                let prefix = BufferQueue::default();
+                prefix.push_back(StrTendril::from(run.prefix));
+                let script = self.feed(&prefix);
+                debug_assert!(script.is_none());
+                let mut dom = sink.dom.borrow_mut();
+                let html = dom.last_child(sink.document).expect("parsed html");
+                let body = dom.last_child(html).expect("parsed body");
+                let parent = if run.container == "body" {
+                    body
+                } else {
+                    dom.last_child(body).expect("parsed container")
+                };
+                debug_assert!(dom.is_html_element(parent, run.container));
+                run.siblings
+                    .build(&mut dom, parent, simple::Build::Document);
+                self.input.push_front(StrTendril::from(run.suffix));
+            } else {
+                self.input.push_front(source);
+            }
+        }
         self.feed(&self.input)
     }
 
     /// Like [`HtmlStream::pump`], for text inserted by `document.write`: it
     /// is tokenized ahead of the remaining network input.
     pub fn pump_write(&self, queue: &WriteQueue) -> Option<NodeId> {
+        self.started.set(true);
         self.feed(&queue.0)
     }
 
@@ -992,6 +1026,60 @@ impl HtmlStream {
 mod tests {
     use super::*;
     use crate::serialize::{html5lib_dump, to_html};
+
+    #[test]
+    fn document_batch_matches_streaming_parse_and_continues_into_scripts() {
+        let rows = "<p data-id='7'>text <strong>café</strong></p>".repeat(60);
+        let head =
+            "<!doctype html><meta charset=utf-8><title>Doc</title>\n<style>p{margin:0}</style>";
+        for container in ["body", "div", "main"] {
+            let source = format!(
+                "{head}<{container}>{rows}</{container}>\n<script>1</script><aside>late</aside>"
+            );
+            assert!(simple::document_run(&source).is_some());
+            let parse = |batch| {
+                let dom = Rc::new(RefCell::new(Dom::new()));
+                let stream = HtmlStream::new(dom.clone(), &HtmlParseOptions::default());
+                dom.borrow_mut().log_changes(true);
+                if batch {
+                    stream.push(&source);
+                } else {
+                    stream.push(head);
+                    assert!(stream.pump().is_none());
+                    stream.push(&source[head.len()..]);
+                }
+                let script = stream.pump().expect("script");
+                let line = stream.current_line();
+                assert!(stream.pump().is_none());
+                stream.finish();
+                let mut d = dom.borrow_mut();
+                (
+                    to_html(&d, d.document(), true),
+                    d.take_changes(),
+                    d.version(),
+                    script,
+                    line,
+                    stream.take_errors(),
+                )
+            };
+            assert_eq!(parse(true), parse(false));
+        }
+    }
+
+    #[test]
+    fn document_batch_refuses_recovery_and_observable_tokenizer_state() {
+        for content in [
+            "<p><div>broken</div></p>",
+            "<p>&amp;</p>",
+            "<div>\n</div>",
+            "<p>ok</p><script>0</script>",
+            "<p>   </p>",
+            "<span is='x-y'>z</span>",
+        ] {
+            let input = format!("<!doctype html><main>{}</main>", content.repeat(160));
+            assert!(simple::document_run(&input).is_none(), "{content}");
+        }
+    }
 
     #[test]
     fn explicit_option_end_tag_clones_into_selectedcontent() {

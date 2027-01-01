@@ -196,7 +196,11 @@ impl<'a> BoaHost<'a> {
     }
 
     fn js_value(&mut self, value: &Value) -> JsValue {
-        value.clone().into_js(self.ctx).unwrap_or_default()
+        match value {
+            Value::Node(node) => self.rt.wrap_node(*node, self.ctx),
+            Value::Object(id) => self.rt.wrap_object(*id, self.ctx).unwrap_or_default(),
+            _ => value.clone().into_js(self.ctx).unwrap_or_default(),
+        }
     }
 
     fn value_of(&mut self, value: &JsValue) -> Value {
@@ -416,19 +420,20 @@ impl ScriptHost for BoaHost<'_> {
             }
         };
 
-        let mut function = target.clone();
-        if let CallbackKind::Interface(method) = callback.kind
+        let function = if let CallbackKind::Interface(method) = callback.kind
             && !target.is_callable()
         {
             // A callback interface object: call its method.
             let Some(object) = target.as_object() else {
                 return Ok(Value::Undefined);
             };
-            function = object
-                .get(JsString::from(method), self.ctx)
-                .map_err(|e| rt::exception_from_js(e, self.ctx))?;
             this_js = target;
-        }
+            object
+                .get(JsString::from(method), self.ctx)
+                .map_err(|e| rt::exception_from_js(e, self.ctx))?
+        } else {
+            target
+        };
         let Some(function) = function.as_callable() else {
             // Web IDL callback interfaces must supply a callable operation.
             // An IDL event-handler property can instead hold a non-function

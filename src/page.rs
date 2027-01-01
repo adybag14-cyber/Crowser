@@ -150,26 +150,28 @@ impl Session {
             needs_script = active_elements(&dom);
             parsed = Some(dom)
         }
-        let refresh = response_fields
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("refresh"))
-            || html.as_bytes().split(|&b| b == b'<').any(|tag| {
-                tag.get(..4)
-                    .is_some_and(|s| s.eq_ignore_ascii_case(b"meta"))
-                    && tag
-                        .split(|&b| b == b'>')
-                        .next()
-                        .unwrap_or_default()
-                        .windows(7)
-                        .any(|s| s.eq_ignore_ascii_case(b"refresh"))
-            });
+        let refresh = || {
+            response_fields
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("refresh"))
+                || html.as_bytes().split(|&b| b == b'<').any(|tag| {
+                    tag.get(..4)
+                        .is_some_and(|s| s.eq_ignore_ascii_case(b"meta"))
+                        && tag
+                            .split(|&b| b == b'>')
+                            .next()
+                            .unwrap_or_default()
+                            .windows(7)
+                            .any(|s| s.eq_ignore_ascii_case(b"refresh"))
+                })
+        };
         let live = interactive
-            || (refresh && j.javascript && !j.blocked("script"))
             || needs_script
             || j.wants("data")
             || !j.actions.is_empty()
             || !j.wait_function.is_empty()
-            || !self.init.is_empty();
+            || !self.init.is_empty()
+            || (j.javascript && !j.blocked("script") && refresh());
         let content = if live {
             if !j.javascript
                 || j.blocked("script")

@@ -45,7 +45,7 @@ fn space(c: char) -> bool {
     matches!(c, ' ' | '\n' | '\t' | '\x0c')
 }
 
-fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
+fn scan(mut input: &str, paragraphs: bool) -> Option<Vec<Item<'_>>> {
     if input.bytes().any(|b| matches!(b, b'&' | b'\r' | 0)) {
         return None;
     }
@@ -55,6 +55,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
     let mut open = [""; MAX_DEPTH];
     let mut depth = 0usize;
     let mut active = 0;
+    let mut paragraph = false;
     let mut formatted = [false; MAX_DEPTH];
     while !input.is_empty() {
         let Some(tag) = input.strip_prefix('<') else {
@@ -71,6 +72,9 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
                 .trim_start_matches(space)
                 .strip_prefix('>')?;
             active -= usize::from(formatted[depth]);
+            if name == "p" {
+                paragraph = false;
+            }
             continue;
         }
         let end = tag
@@ -86,7 +90,9 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
             if active > 3 {
                 return None;
             }
-        } else if !grouping(name) || (active != 0 && name != "span") {
+        } else if paragraphs && depth == 0 && name == "p" {
+            paragraph = true;
+        } else if !grouping(name) || ((paragraph || active != 0) && name != "span") {
             return None;
         }
         if depth >= MAX_DEPTH {
@@ -143,6 +149,80 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
     (depth == 0).then_some(items)
 }
 
+#[derive(PartialEq)]
+pub(super) enum Build {
+    Fragment,
+    Append,
+    Document,
+}
+
+/// A balanced run between two tokenizer boundaries in an initial HTML
+/// response. Let html5ever create the head, body and first complete block.
+/// That block must contain non-space text so the frameset flag is already
+/// cleared. No open formatting elements, pending text or line changes may
+/// cross the skipped region. The suffix can contain arbitrary markup.
+pub(super) struct DocumentRun<'a> {
+    pub prefix: &'a str,
+    pub siblings: PlainFragment<'a>,
+    pub suffix: &'a str,
+    pub container: &'a str,
+}
+
+pub(super) fn document_run(source: &str) -> Option<DocumentRun<'_>> {
+    let mut rest = source.strip_prefix("<!doctype html>")?;
+    loop {
+        rest = rest.trim_start_matches(space);
+        if let Some(tail) = rest.strip_prefix("<meta charset=") {
+            let (encoding, tail) = tail.split_once('>')?;
+            if !matches!(encoding, "utf-8" | "\"utf-8\"" | "'utf-8'") {
+                return None;
+            }
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("<title>") {
+            rest = tail.split_once('<')?.1.strip_prefix("/title>")?;
+        } else if let Some(tail) = rest.strip_prefix("<style>") {
+            rest = tail.split_once('<')?.1.strip_prefix("/style>")?;
+        } else {
+            break;
+        }
+    }
+    let (container, inside) = rest.strip_prefix('<')?.split_once('>')?;
+    if container != "body" && (!grouping(container) || container == "span") {
+        return None;
+    }
+    let (children, _) = inside.split_once(&format!("</{container}>"))?;
+    if !(1024..=1024 * 1024).contains(&children.len()) || children.contains('\n') {
+        return None;
+    }
+    let first = children
+        .strip_prefix('<')?
+        .split([' ', '>', '\t', '\x0c'])
+        .next()?;
+    if first != "p" && !grouping(first) {
+        return None;
+    }
+    let end = children.find(&format!("</{first}>"))? + first.len() + 3;
+    let (lead, siblings) = children.split_at(end);
+    if !siblings.starts_with('<')
+        || !scan(lead, true)?
+            .iter()
+            .any(|item| matches!(item, Item::Text(_, s) if !s.trim_matches(space).is_empty()))
+    {
+        return None;
+    }
+    let nodes = scan(siblings, true)?;
+    if nodes.len() < 32 {
+        return None;
+    }
+    let start = source.len() - inside.len() + end;
+    Some(DocumentRun {
+        prefix: &source[..start],
+        siblings: PlainFragment(nodes),
+        suffix: &source[start + siblings.len()..],
+        container,
+    })
+}
+
 /// A fully validated ordinary fragment. No arena changes occur on rejection.
 pub struct PlainFragment<'a>(Vec<Item<'a>>);
 
@@ -156,13 +236,13 @@ pub fn plain_fragment<'a>(
     if !element.is_html() || !(name == "body" || grouping(name)) {
         return None;
     }
-    scan(source).map(PlainFragment)
+    scan(source, false).map(PlainFragment)
 }
 
 pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<NodeId> {
     let fragment = plain_fragment(dom, source, context)?;
     let root = dom.create_fragment(FragmentKind::Plain);
-    fragment.build(dom, root, false);
+    fragment.build(dom, root, Build::Fragment);
     Some(root)
 }
 
@@ -170,10 +250,10 @@ impl PlainFragment<'_> {
     /// The caller has already run removal steps and ruled out observers,
     /// registry, select and adoption hooks. Publish only top-level insertions.
     pub fn append_to(self, dom: &mut Dom, parent: NodeId) {
-        self.build(dom, parent, true);
+        self.build(dom, parent, Build::Append);
     }
 
-    fn build(self, dom: &mut Dom, parent: NodeId, publish: bool) {
+    pub(super) fn build(self, dom: &mut Dom, parent: NodeId, mode: Build) {
         dom.reserve_nodes(self.0.len());
         let root = dom.root_of(parent);
         let mut parents = [parent; MAX_DEPTH + 1];
@@ -195,8 +275,8 @@ impl PlainFragment<'_> {
                 }
                 Item::Text(depth, text) => (depth, dom.create_text(text)),
             };
-            if depth == 0 && publish {
-                dom.append_child(parent, child);
+            if mode == Build::Document || (depth == 0 && mode == Build::Append) {
+                dom.append_child(parents[depth], child);
             } else {
                 dom.append_fragment_child(parents[depth], child, root);
             }
