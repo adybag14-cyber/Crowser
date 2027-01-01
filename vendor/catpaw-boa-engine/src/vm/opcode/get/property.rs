@@ -402,6 +402,130 @@ impl GetPropertyByName {
     }
 }
 
+/// Fuse a counted traversal of a native link. The frame PC already
+/// points just past GetPropertyByName, which is also the correct stack
+/// trace location on every subsequent call. A miss resumes at the jump.
+/// Never keep a register reference, object loan or IC loan across a call.
+pub(in crate::vm::opcode) fn follow_native_link(
+    ctx: &mut Context,
+    reg: usize,
+    index: usize,
+) -> JsResult<()> {
+    use crate::{native_function::NativeFunctionObject, object::PROTOTYPE_EPOCH, vm::Opcode as O};
+    let frame = ctx.vm.frame();
+    let pc = frame.pc as usize;
+    let code = &frame.code_block;
+    let Some(start) = pc.checked_sub(14) else {
+        return Ok(());
+    };
+    let Some(
+        &[
+            tick,
+            test,
+            _,
+            _,
+            _,
+            _,
+            cond,
+            inc,
+            d,
+            s,
+            get,
+            out,
+            base,
+            site,
+            jump,
+            a,
+            b,
+            c,
+            d3,
+        ],
+    ) = code
+        .bytecode
+        .bytes
+        .get(start..)
+        .and_then(|b| b.first_chunk::<19>())
+    else {
+        return Ok(());
+    };
+    if tick != O::IncrementLoopIteration as u8
+        || test != O::JumpIfFalse as u8
+        || inc != O::Inc as u8
+        || get != O::GetPropertyByName as u8
+        || jump != O::Jump as u8
+        || cond != out
+        || out != base
+        || reg != usize::from(out)
+        || index != usize::from(site)
+        || d != s
+        || d == out
+        || u32::from(d) >= code.register_count
+        || u32::from(out) >= code.register_count
+        || d >= 254
+        || out >= 254
+        || site >= 254
+        || u32::from_le_bytes([a, b, c, d3]) as usize != start
+    {
+        return Ok(());
+    }
+    let Some((layout, epoch, getter)) = code.ic[index].native_getter() else {
+        return Ok(());
+    };
+    let Some(f) = getter.downcast_ref::<NativeFunctionObject>().and_then(|n| {
+        if n.constructor.is_some() || n.realm.as_ref().is_some_and(|realm| realm != ctx.realm()) {
+            return None;
+        }
+        n.f.pointer()
+    }) else {
+        return Ok(());
+    };
+    getter.borrow().watched.set(true);
+    let count = usize::from(d);
+    loop {
+        if ctx.vm.frame().pc as usize != pc
+            || ctx.vm.journal.is_some()
+            || PROTOTYPE_EPOCH.get() != epoch
+            || (ctx.deadline.is_some() && ctx.deadline_countdown < 5)
+            || ctx.vm.frame().loop_iteration_count > ctx.vm.runtime_limits.loop_iteration_limit()
+        {
+            break;
+        }
+        let value = ctx.vm.get_register(reg);
+        if !value.to_boolean()
+            || value.with_object(|obj| {
+                obj.ordinary_name_lookup()
+                    && obj
+                        .try_borrow()
+                        .is_ok_and(|o| o.shape().layout_id() == layout)
+            }) != Some(true)
+            || PROTOTYPE_EPOCH.get() != epoch
+        {
+            break;
+        }
+        let Some(next) = ctx
+            .vm
+            .get_register(count)
+            .as_i32()
+            .and_then(|n| n.checked_add(1))
+        else {
+            break;
+        };
+        let this = value.clone();
+        if ctx.deadline.is_some() {
+            ctx.deadline_countdown -= 5;
+        }
+        let frame = ctx.vm.frame_mut();
+        frame.loop_iteration_count = frame.loop_iteration_count.wrapping_add(1);
+        ctx.vm.set_register(count, next.into());
+        ctx.check_runtime_limits()?;
+        let outer = ctx.vm.native_active_function.replace(getter.clone());
+        let result = f(&this, &[], ctx).map_err(|err| err.inject_realm(ctx.realm().clone()));
+        ctx.vm.native_active_function = outer;
+        ctx.vm.set_register(reg, result?);
+    }
+    Ok(())
+}
+
 impl Operation for GetPropertyByName {
     const NAME: &'static str = "GetPropertyByName";
     const INSTRUCTION: &'static str = "INST - GetPropertyByName";

@@ -113,20 +113,47 @@ impl ObjectTemplate {
         storage: impl Into<ObjectStorage>,
     ) -> JsObject {
         let internal_methods = data.internal_methods();
+        JsObject::from_object_and_vtable(self.build(data, storage.into()), internal_methods)
+    }
 
-        let object = Object {
+    /// The caller has verified that construction has no GC points.
+    #[inline]
+    pub(crate) fn create_batch(
+        &self,
+        count: usize,
+        mut values: impl FnMut() -> [crate::JsValue; 4],
+        elements: &mut ThinVec<crate::JsValue>,
+    ) -> bool {
+        use crate::{
+            builtins::OrdinaryObject,
+            object::{JsData, VTableObject},
+        };
+        elements.reserve(count);
+        let vtable = OrdinaryObject.internal_methods();
+        boa_gc::try_slab_batch(
+            count,
+            || VTableObject {
+                object: boa_gc::GcRefCell::new(self.build(OrdinaryObject, values().into())),
+                vtable,
+            },
+            |inner| elements.push(JsObject { inner }.upcast().into()),
+        )
+    }
+
+    #[inline]
+    fn build<T: NativeObject>(&self, data: T, storage: ObjectStorage) -> Object<T> {
+        Object {
             data: ObjectData::new(data),
             extensible: true,
             pending_intrinsic: false,
+            watched: std::cell::Cell::new(false),
             properties: PropertyMap {
                 indexed_properties: IndexedProperties::default(),
                 shape: self.shape.clone().into(),
-                storage: storage.into(),
+                storage,
             },
             private_elements: ThinVec::new(),
-        };
-
-        JsObject::from_object_and_vtable(object, internal_methods)
+        }
     }
 
     /// Create an object from the [`ObjectTemplate`]
@@ -145,6 +172,7 @@ impl ObjectTemplate {
             data: ObjectData::new(data),
             extensible: true,
             pending_intrinsic: false,
+            watched: std::cell::Cell::new(false),
             properties: PropertyMap {
                 indexed_properties,
                 shape: self.shape.clone().into(),

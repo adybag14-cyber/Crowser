@@ -568,24 +568,26 @@ impl Array {
     /// properties. Check again on every iteration: the mapper can add a
     /// property or replace the prototype, including with a proxy.
     fn from_index(source: &JsObject, index: u64, ctx: &mut Context) -> JsResult<JsValue> {
-        if index < u64::from(u32::MAX) && source.is_ordinary() {
-            let empty = |object: &JsObject| {
-                object
-                    .borrow()
-                    .properties()
-                    .index_property_keys()
-                    .next()
-                    .is_none()
-            };
-            if empty(source)
-                && source.prototype().is_none_or(|proto| {
-                    proto.is_ordinary() && proto.prototype().is_none() && empty(&proto)
-                })
-            {
-                return Ok(JsValue::undefined());
-            }
+        if index < u64::from(u32::MAX) && Self::no_indexed_inputs(source) {
+            return Ok(JsValue::undefined());
         }
         source.get(index, ctx)
+    }
+
+    fn no_indexed_inputs(source: &JsObject) -> bool {
+        let empty = |object: &JsObject| {
+            object
+                .borrow()
+                .properties()
+                .index_property_keys()
+                .next()
+                .is_none()
+        };
+        source.is_ordinary()
+            && empty(source)
+            && source.prototype().is_none_or(|proto| {
+                proto.is_ordinary() && proto.prototype().is_none() && empty(&proto)
+            })
     }
 
     /// `Array.from(arrayLike)`
@@ -647,6 +649,20 @@ impl Array {
                 Some(constructor) => constructor.construct(&[len.into()], None, context)?,
                 _ => Self::array_create(len, None, context)?,
             };
+
+            // If both reads and callbacks are pure, produce the dense
+            // index range without a descriptor or VM frame per element.
+            if private
+                && (8..=65536).contains(&len)
+                && let Some(ref mapfn) = mapping
+                && Self::no_indexed_inputs(&array_like)
+                && context.try_index_mapper(mapfn, len as usize)
+            {
+                a.borrow_mut().properties_mut().indexed_properties =
+                    IndexedProperties::DenseI32((0..len as i32).collect());
+                a.set(StaticJsStrings::LENGTH, len, true, context)?;
+                return Ok(a.into());
+            }
 
             // 11. Let k be 0.
             // 12. Repeat, while k < len,
@@ -1037,14 +1053,20 @@ impl Array {
             if !obj.extensible {
                 return None;
             }
-            let len_slot = obj.shape().lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
-            if !len_slot.attributes.contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
+            let len_slot = obj
+                .shape()
+                .lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
+            if !len_slot
+                .attributes
+                .contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
                 || len_slot.index != 0
             {
                 return None;
             }
             let props = obj.properties_mut();
-            let cur_len = props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok())?;
+            let cur_len = props.storage[0]
+                .as_i32()
+                .and_then(|n| u32::try_from(n).ok())?;
             let dense_len = match &props.indexed_properties {
                 IndexedProperties::DenseI32(v) => v.len(),
                 IndexedProperties::DenseF64(v) => v.len(),
@@ -1107,14 +1129,20 @@ impl Array {
                 return None;
             }
             let mut obj = o.try_borrow_mut().ok()?;
-            let len_slot = obj.shape().lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
-            if !len_slot.attributes.contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
+            let len_slot = obj
+                .shape()
+                .lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
+            if !len_slot
+                .attributes
+                .contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
                 || len_slot.index != 0
             {
                 return None;
             }
             let props = obj.properties_mut();
-            let cur_len = props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok())?;
+            let cur_len = props.storage[0]
+                .as_i32()
+                .and_then(|n| u32::try_from(n).ok())?;
             if cur_len == 0 {
                 return Some(JsValue::undefined());
             }
@@ -1247,6 +1275,28 @@ impl Array {
         } else {
             separator.to_string(context)?
         };
+
+        // Separator conversion can reenter JS. Recheck the full dense
+        // prefix afterwards, before borrowing the backing buffer.
+        if (1..=65536).contains(&len)
+            && o.is_array()
+            && separator.len() <= 32
+            && let boa_string::JsStrVariant::Latin1(sep) = separator.as_str().variant()
+            && let IndexedProperties::DenseI32(values) = &o.borrow().properties().indexed_properties
+            && values.len() == len as usize
+        {
+            let mut buf = [0u8; 12];
+            let mut result =
+                boa_string::Latin1JsStringBuilder::with_capacity(values.len() * (sep.len() + 5));
+            for (i, &n) in values.iter().enumerate() {
+                if i != 0 {
+                    result.extend_from_slice(sep);
+                }
+                result.extend_from_slice(crate::value::fmt_i32_ascii(n, &mut buf));
+            }
+            // SAFETY: only the Latin-1 separator and ASCII digits/signs were appended.
+            return Ok(unsafe { result.build_as_latin1() }.into());
+        }
 
         // 5. Let R be the empty String.
         let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
@@ -3239,6 +3289,21 @@ impl Array {
 
         // 9. Repeat, while k < len,
         let is_plain_array = o.is_array();
+        // A checked i32 fold is identical to each sequential JS addition.
+        // A hole, coercion, overflow or non-leaf restarts at the original k.
+        if is_plain_array
+            && (8..=65536).contains(&(len - k))
+            && let Some(init) = accumulator.as_i32()
+            && let IndexedProperties::DenseI32(values) = &o.borrow().properties().indexed_properties
+            && values.len() as u64 == len
+            && let Some(sum) = values[k as usize..]
+                .iter()
+                .copied()
+                .try_fold(init, i32::checked_add)
+            && context.try_sum_reducer(&callback, (len - k) as usize)
+        {
+            return Ok(sum.into());
+        }
         let o_val: JsValue = o.clone().into();
         while k < len {
             let k_value = if is_plain_array && k <= u32::MAX as u64 {

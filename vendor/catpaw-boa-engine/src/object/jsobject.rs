@@ -59,7 +59,7 @@ impl JsData for ErasedObjectData {}
 /// A host-held reference with the lifetime of a JavaScript WeakRef, without
 /// allocating a script-visible wrapper or dispatching through a JS call.
 #[derive(Clone, Trace, Finalize)]
-pub struct WeakJsObject(boa_gc::WeakGc<ErasedVTableObject>);
+pub struct WeakJsObject(pub(crate) boa_gc::WeakGc<ErasedVTableObject>);
 
 impl Debug for WeakJsObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -107,7 +107,7 @@ impl WeakJsObject {
 #[derive(Trace, Finalize)]
 #[boa_gc(unsafe_no_drop)]
 pub struct JsObject<T: NativeObject = ErasedObjectData> {
-    inner: Gc<VTableObject<T>>,
+    pub(super) inner: Gc<VTableObject<T>>,
 }
 
 impl<T: NativeObject> Clone for JsObject<T> {
@@ -124,10 +124,11 @@ impl<T: NativeObject> Clone for JsObject<T> {
 // so we have to force our users to debug the `JsObject` instead.
 #[allow(missing_debug_implementations)]
 #[derive(Trace, Finalize)]
+#[repr(C)]
 pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
     #[unsafe_ignore_trace]
-    vtable: &'static InternalObjectMethods,
-    object: GcRefCell<Object<T>>,
+    pub(crate) vtable: &'static InternalObjectMethods,
+    pub(crate) object: GcRefCell<Object<T>>,
 }
 
 impl JsObject {
@@ -380,6 +381,7 @@ impl JsObject {
                 properties: PropertyMap::from_prototype_unique_shape(prototype.into()),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -421,6 +423,7 @@ impl JsObject {
                 ),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -1079,6 +1082,9 @@ impl<T: NativeObject> JsObject<T> {
             .object
             .try_borrow_mut()
             .map_err(|_| BorrowMutError)?;
+        if data.watched.get() {
+            super::invalidate_prototypes();
+        }
         if !data.pending_intrinsic {
             return Ok(data);
         }
@@ -1331,6 +1337,7 @@ impl<T: NativeObject> JsObject<T> {
                 ),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -1364,6 +1371,7 @@ impl<T: NativeObject> JsObject<T> {
                 properties: PropertyMap::from_prototype_unique_shape(prototype.into()),
                 extensible: true,
                 pending_intrinsic: false,
+                watched: std::cell::Cell::new(false),
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,

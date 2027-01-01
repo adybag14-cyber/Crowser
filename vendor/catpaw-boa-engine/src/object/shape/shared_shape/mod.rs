@@ -128,6 +128,10 @@ pub struct SharedShape {
 }
 
 impl SharedShape {
+    #[allow(dead_code)]
+    pub(crate) const ID_OFFSET: usize =
+        boa_gc::GcBox::<Inner>::VALUE_OFFSET + std::mem::offset_of!(Inner, layout_id);
+
     #[inline]
     pub(crate) fn layout_id(&self) -> u32 {
         self.inner.layout_id

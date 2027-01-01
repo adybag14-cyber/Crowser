@@ -1,6 +1,7 @@
-//! Linux x86-64 baseline tier. The frame owns the code block throughout
-//! a run. No embedded GC handles, no native JS stack, no writable code
-//! after publication. A miss resumes at the unexecuted bytecode.
+//! Linux x86-64 inline-cache tier. The executing frame owns the code,
+//! ICs and traced transition roots. Published mappings are never writable.
+//! Only non-allocating leaf expressions use a native call. All other frame
+//! transfers keep the VM stack visible to GC and exception handling.
 mod emit;
 mod helpers;
 mod memory;
@@ -14,6 +15,8 @@ const _: () = assert!(size_of::<JsValue>() == 8 && align_of::<JsValue>() == 8);
 #[derive(Debug, Default)]
 pub(crate) struct Tier {
     visits: Cell<u8>,
+    scalar: OnceCell<Option<memory::Mapping>>,
+    scalar_entry: Cell<*const u8>,
     compiled: OnceCell<Option<Program>>,
 }
 
@@ -28,6 +31,7 @@ impl Clone for Tier {
 struct Program {
     code: memory::Mapping,
     entries: Box<[u32]>,
+    _types: Option<Box<[JsValue; 8]>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -40,6 +44,10 @@ struct Stats {
 }
 
 thread_local! {
+    // Learn this from a checked allocation. A promoted Rust constant
+    // may have a different address in a second thin-LTO codegen unit.
+    static SCALAR_VTABLE: Cell<usize> = const { Cell::new(0) };
+    static COUNTS: [Cell<u64>; 8] = const { [const { Cell::new(0) };8] };
     static ENABLED: Cell<bool> = Cell::new(std::env::var_os("BOA_NO_JIT").is_none());
     static STATS: Cell<Option<Stats>> = Cell::new(std::env::var_os("BOA_JIT_STATS").map(|_|Stats::default()));
 }
@@ -48,8 +56,18 @@ pub(crate) fn report() {
     if let Some(s) = STATS.try_with(Cell::get).ok().flatten()
         && s.frames != 0
     {
+        let [
+            names,
+            name_hits,
+            index,
+            index_hits,
+            bindings,
+            binding_hits,
+            scalar,
+            transitions,
+        ] = COUNTS.with(|v| std::array::from_fn(|i| v[i].replace(0)));
         eprintln!(
-            "JIT compiled={} hits={} frames={} steps={} transfers={}",
+            "JIT compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions}",
             s.compiled, s.hits, s.frames, s.steps, s.transfers
         );
         STATS.set(Some(Stats::default()));
@@ -74,7 +92,10 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         // at a poll or after a slow instruction, even on their first call.
         let n = tier.visits.get() + 1;
         tier.visits.set(n);
-        if n < 16 {
+        // A long setup script can hit many successive unsupported
+        // instructions. Wait for entry reuse or an actual loop before
+        // spending a mapping on mid-script OSR.
+        if n < 16 || (n < 64 && frame.pc != 0 && frame.loop_iteration_count < 32) {
             return None;
         }
         tier.compiled.get_or_init(|| {
@@ -93,16 +114,19 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
     }
     let entry = program.code.entry();
     let target = program.code.address(start);
+    let env = environment(frame);
+    let can_call = leaf_room(vm);
     let rp = frame.rp as usize;
     let regs = vm
         .stack
         .stack
         .get_mut(rp..rp + code.register_count as usize)?
         .as_mut_ptr();
+    boa_gc::native_mutation();
     // SAFETY: only verified bytecode boundaries have nonzero entries.
     // Every transfer validates its next code block and reloads the
     // stack base. No reference to the initial frame is used after entry.
-    let result = unsafe { entry(vm, regs, limit, target) };
+    let result = unsafe { entry(vm, regs, limit, target, env, can_call) };
     let left = (result >> 32) as u32;
     let pc = result as u32;
     let charged = limit - left;
@@ -125,6 +149,15 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
     // Return directly to the local call trampoline. For all other misses
     // preserve the interpreter's fused reductions, proxy and wide paths.
     if left == 0
+        || (next == Some(Opcode::GetPropertyByName)
+            && frame
+                .code_block
+                .bytecode
+                .bytes
+                .get(pc as usize + 3)
+                .filter(|&&idx| idx < 254)
+                .and_then(|&idx| frame.code_block.ic.get(usize::from(idx)))
+                .is_some_and(|ic| ic.has_getter.get()))
         || matches!(
             next,
             Some(Opcode::SetAccumulator | Opcode::CheckReturn | Opcode::Call)
@@ -138,7 +171,25 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
 
 const EXIT: u32 = 1 << 31;
 
-type Entry = unsafe extern "C" fn(*mut Vm, *mut JsValue, u32, *const u8) -> u64;
+type Env = *const crate::environments::DeclarativeEnvironment;
+
+fn environment(frame: &super::CallFrame) -> Env {
+    frame
+        .environments
+        .last()
+        .and_then(crate::environments::Environment::as_declarative)
+        .map_or(std::ptr::null(), |env| std::ptr::from_ref(&**env))
+}
+// A fused two-argument call would push this, the method and two values.
+fn leaf_room(vm: &Vm) -> u32 {
+    u32::from(
+        (vm.frames.len() - 1).saturating_add(vm.host_call_depth)
+            < vm.runtime_limits.recursion_limit()
+            && vm.stack.stack.len().saturating_add(4) < vm.runtime_limits.stack_size_limit(),
+    )
+}
+
+type Entry = unsafe extern "C" fn(*mut Vm, *mut JsValue, u32, *const u8, Env, u32) -> u64;
 
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,7 @@ pub(crate) struct Program(Box<[Step]>, Option<Direct>);
 
 /// A complete return expression over arguments, with no intermediate
 /// side effects. A failed guard falls back to the ordinary interpreter.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Direct {
     Argument(usize),
     Field(usize, usize),
@@ -648,6 +648,65 @@ impl Context {
             .stack
             .truncate(first - CallFrame::FUNCTION_PROLOGUE as usize);
         self.vm.stack.push(result);
+        self.vm.set_return_value(JsValue::undefined());
+        true
+    }
+
+    pub(crate) fn try_index_mapper(&mut self, function: &JsObject, count: usize) -> bool {
+        self.try_array_leaf_batch(function, Direct::Argument(1), 2, count)
+    }
+
+    pub(crate) fn try_sum_reducer(&mut self, function: &JsObject, count: usize) -> bool {
+        self.try_array_leaf_batch(function, Direct::Binary(Opcode::Add, 0, 1), 4, count)
+    }
+
+    /// Check and account for a batch of identical non-throwing callbacks.
+    /// The caller has proved the input is dense (or entirely missing),
+    /// and that the output stays private. No allocation or JS call can
+    /// occur between equivalent frame checks. Stop at each poll boundary.
+    fn try_array_leaf_batch(
+        &mut self,
+        function: &JsObject,
+        expected: Direct,
+        arity: usize,
+        count: usize,
+    ) -> bool {
+        if cfg!(any(
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace"
+        )) || self.vm.journal.is_some()
+            || !(8..=65536).contains(&count)
+            || self
+                .vm
+                .stack
+                .stack
+                .len()
+                .saturating_add(arity + CallFrame::FUNCTION_PROLOGUE as usize)
+                >= self.vm.runtime_limits.stack_size_limit()
+            || self.check_runtime_limits().is_err()
+        {
+            return false;
+        }
+        let Some(function) = function.downcast_ref::<OrdinaryFunction>() else {
+            return false;
+        };
+        let code = function.codeblock();
+        let Some(program) = code.leaf.get_or_init(|| Program::decode(code)).as_ref() else {
+            return false;
+        };
+        if program.1 != Some(expected) {
+            return false;
+        }
+        let cost = program.0.len() as u32;
+        let mut left = count as u32;
+        while left != 0 {
+            let batch = left.min(Self::DEADLINE_CHECK_INTERVAL / cost);
+            if !self.consume_steps(batch * cost) {
+                return false;
+            }
+            left -= batch;
+        }
         self.vm.set_return_value(JsValue::undefined());
         true
     }

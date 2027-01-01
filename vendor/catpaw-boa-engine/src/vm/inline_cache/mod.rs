@@ -50,6 +50,10 @@ impl LayoutGuard {
 
 #[derive(Clone, Debug, Trace, Finalize)]
 struct PrototypePath {
+    // A weak handle cannot prolong the lifetime of a removed accessor.
+    getter: Option<crate::object::WeakJsObject>,
+    #[unsafe_ignore_trace]
+    epoch: Cell<u64>,
     base: LayoutGuard,
     parents: Vec<LayoutGuard>,
     // None means a complete, verified chain ending at a null prototype.
@@ -103,6 +107,8 @@ impl PrototypePath {
 /// the value being stored. Neither source nor destination roots an object.
 #[derive(Clone, Debug, Trace, Finalize)]
 struct Addition {
+    epoch: u64,
+    slot: u32,
     source: LayoutGuard,
     parents: Vec<LayoutGuard>,
     destination: WeakShape,
@@ -137,6 +143,7 @@ impl Addition {
 /// A direct hit needs no address hint, object, or weak reference. If the
 /// slot cannot be represented exactly, the ordinary weak cache handles it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
 struct DataSlot {
     layout: u32,
     packed: u32,
@@ -172,6 +179,9 @@ struct Extra {
     entries: ThinVec<CacheEntry>,
     path: Option<Box<PrototypePath>>,
     addition: Option<Box<Addition>>,
+    // Filled once, only when a compiled transition can use this IC.
+    // Never replace this box while the CodeBlock is alive.
+    pinned: Option<Box<Shape>>,
     record: Option<Box<Addition>>,
 }
 
@@ -193,6 +203,8 @@ pub(crate) struct InlineCache {
     megamorphic: Cell<bool>,
     #[unsafe_ignore_trace]
     path_changes: Cell<u8>,
+    #[unsafe_ignore_trace]
+    pub(crate) has_getter: Cell<bool>,
 }
 
 impl fmt::Display for InlineCache {
@@ -227,6 +239,7 @@ impl InlineCache {
             extra: GcRefCell::new(None),
             megamorphic: Cell::new(false),
             path_changes: Cell::new(0),
+            has_getter: Cell::new(false),
         }
     }
     #[inline]
@@ -318,6 +331,8 @@ impl InlineCache {
             }
         }
         let guard = Addition {
+            epoch: u64::MAX,
+            slot: u32::MAX,
             source: LayoutGuard::capture(shape),
             parents,
             destination: (&target).into(),
@@ -356,6 +371,7 @@ impl InlineCache {
         if !matches!(key, PropertyKey::String(_)) || shape.lookup(&key).is_some() {
             return None;
         }
+        let epoch = crate::object::PROTOTYPE_EPOCH.get();
         let mut parent = shape.prototype();
         let mut parents = Vec::with_capacity(2);
         while let Some(obj) = parent {
@@ -363,6 +379,7 @@ impl InlineCache {
                 return None;
             }
             let obj = obj.try_borrow().ok()?;
+            obj.watched.set(true);
             let ancestor = obj.shape();
             if ancestor.lookup(&key).is_some() {
                 return None;
@@ -372,7 +389,7 @@ impl InlineCache {
         }
         let target =
             shape.insert_property_transition(crate::object::shape::shared_shape::TransitionKey {
-                property_key: key,
+                property_key: key.clone(),
                 attributes: SlotAttributes::WRITABLE
                     | SlotAttributes::CONFIGURABLE
                     | SlotAttributes::ENUMERABLE,
@@ -382,12 +399,30 @@ impl InlineCache {
                 .borrow_mut()
                 .get_or_insert_with(Default::default)
                 .addition = Some(Box::new(Addition {
+                epoch,
+                slot: target.lookup(&key)?.index,
                 source: LayoutGuard::capture(shape),
                 parents,
                 destination: (&target).into(),
             }));
         }
         Some(target)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn native_transition(&self) -> Option<(u32, u8, u64, *const Shape)> {
+        let mut extra = self.extra.borrow_mut();
+        let e = extra.as_mut()?;
+        let a = e.addition.as_ref()?;
+        if a.slot >= 4 || a.source.0 == 0 || a.epoch == u64::MAX || e.pinned.is_some() {
+            return None;
+        }
+        let shape = a.destination.upgrade()?;
+        if !shape.is_shared() {
+            return None;
+        }
+        let ptr = std::ptr::from_ref(e.pinned.insert(Box::new(shape)).as_ref());
+        Some((a.source.0, a.slot as u8, a.epoch, ptr))
     }
 
     /// Capture a short ordinary chain after a slow lookup. Reread the
@@ -407,6 +442,8 @@ impl InlineCache {
             return;
         }
         let mut parents = Vec::new();
+        let epoch = crate::object::PROTOTYPE_EPOCH.get();
+        let mut getter = None;
         let mut current = base.prototype();
         let slot = loop {
             let Some(object) = current else { break None };
@@ -420,8 +457,18 @@ impl InlineCache {
             if parents.is_empty() {
                 parents.reserve_exact(1);
             }
+            parent.watched.set(true);
             parents.push(LayoutGuard::capture(shape));
             if let Some(slot) = shape.lookup(key) {
+                if slot.attributes.has_get()
+                    && let Some(value) = parent.properties().storage.get(slot.index as usize)
+                    && let Some(function) = value.as_object()
+                    && function.is::<crate::native_function::NativeFunctionObject>()
+                {
+                    getter = Some(crate::object::WeakJsObject(boa_gc::WeakGc::new(
+                        function.inner(),
+                    )));
+                }
                 break Some(slot);
             }
             current = shape.prototype();
@@ -430,10 +477,27 @@ impl InlineCache {
             .borrow_mut()
             .get_or_insert_with(Default::default)
             .path = Some(Box::new(PrototypePath {
+            epoch: Cell::new(epoch),
+            getter,
             base: LayoutGuard::capture(base),
             parents,
             slot,
         }));
+        self.has_getter
+            .set(slot.is_some_and(|s| s.attributes.has_get()));
+    }
+
+    /// Return a short-lived rooted native accessor. Its receiver must
+    /// match the layout and epoch before *each* call, including reentry.
+    pub(crate) fn native_getter(&self) -> Option<(u32, u64, JsObject)> {
+        let extra = self.extra.borrow();
+        let path = extra.as_ref()?.path.as_ref()?;
+        let epoch = path.epoch.get();
+        if epoch == u64::MAX || epoch != crate::object::PROTOTYPE_EPOCH.get() || path.base.0 == 0 {
+            return None;
+        }
+        let target = JsObject::from_inner(path.getter.as_ref()?.0.upgrade()?);
+        Some((path.base.0, epoch, target))
     }
 
     /// Read the current setter from the guarded owner. Every object on a
@@ -463,6 +527,26 @@ impl InlineCache {
         if path.parents.is_empty() {
             return (path.slot.is_none() && shape.prototype_is(None))
                 .then(|| (JsValue::undefined(), false));
+        }
+        if let Some(crate::object::WeakJsObject(weak)) = &path.getter {
+            let epoch = crate::object::PROTOTYPE_EPOCH.get();
+            if epoch != u64::MAX
+                && path.epoch.get() == epoch
+                && let Some(target) = weak.upgrade()
+            {
+                return Some((JsObject::from_inner(target).into(), true));
+            }
+            let hit = path.read_owner::<false>(shape, &path.parents)?;
+            if hit.1
+                && let Some(old) = weak.upgrade()
+                && hit
+                    .0
+                    .with_object(|obj| boa_gc::Gc::ptr_eq(obj.inner(), &old))
+                    == Some(true)
+            {
+                path.epoch.set(epoch);
+            }
+            return Some(hit);
         }
         path.read_owner::<false>(shape, &path.parents)
     }
@@ -662,31 +746,12 @@ impl InlineCache {
         })
     }
 
-    /// Snapshot an immutable own-data slot for generated code. Layout
-    /// stamps never recycle; embedding one cannot keep its shape alive.
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_os = "linux",
-        target_pointer_width = "64",
-        not(any(
-            feature = "jsvalue-enum",
-            feature = "trace",
-            feature = "fuzz",
-            feature = "native-backtrace",
-            miri
-        ))
-    ))]
-    pub(super) fn primary_slot(&self, write: bool) -> Option<(u32, u8)> {
-        let primary = self.data[0].get();
-        let slot = primary.unpack();
-        if primary.layout == 0
-            || slot.attributes.contains(SlotAttributes::PROTOTYPE)
-            || slot.attributes.is_accessor_descriptor()
-            || (write && !slot.attributes.contains(SlotAttributes::WRITABLE))
-        {
-            return None;
-        }
-        Some((primary.layout, u8::try_from(slot.index).ok()?))
+    /// The boxed IC array has the same lifetime as the generated program.
+    /// Only the two u32 fields of each Cell are read by native code.
+    #[allow(dead_code)]
+    pub(super) fn native_slots(&self) -> *const u32 {
+        const { assert!(size_of::<Cell<DataSlot>>() == 8) }
+        self.data.as_ptr().cast()
     }
 
     /// The zero ID denotes unversioned layouts, never a hit.

@@ -515,7 +515,7 @@ macro_rules! generate_opcodes {
 // from typeof "object" and "undefined" so null never coerces its peer.
 pub(crate) const NULL_STRICT: u8 = 16;
 pub(crate) const NULL_LOOSE: u8 = 18;
-const TYPE_NAMES: [&str; 8] = [
+pub(super) const TYPE_NAMES: [&str; 8] = [
     "undefined",
     "object",
     "function",
@@ -920,6 +920,31 @@ pub(crate) fn dispatch_sync(
         // not retain a borrowed frame or object across any of the reads.
         Opcode::GetPropertyByName => {
             handle_get_property_by_name(context, pc)?;
+            let frame = context.vm.frame();
+            if frame.pc as usize == pc + 4
+                && context.vm.journal.is_none()
+                && !cfg!(any(
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace"
+                ))
+                && let Some(&[_, dst, base, site]) = frame
+                    .code_block
+                    .bytecode
+                    .bytes
+                    .get(pc..)
+                    .and_then(|b| b.first_chunk::<4>())
+                && dst == base
+                && site < 254
+                && frame
+                    .code_block
+                    .ic
+                    .get(usize::from(site))
+                    .is_some_and(|s| s.has_getter.get())
+            {
+                let result = follow_native_link(context, usize::from(dst), usize::from(site));
+                IntoCompletionRecord::into_completion_record(result, context)?;
+            }
             while let Some(pc) = follow(context, Opcode::GetPropertyByName) {
                 handle_get_property_by_name(context, pc)?;
             }

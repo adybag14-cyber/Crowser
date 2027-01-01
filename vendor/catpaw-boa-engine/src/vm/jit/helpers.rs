@@ -66,46 +66,10 @@ fn run<const OP: u8>(vm: &mut Vm, operands: u64, pc: u32) -> Option<usize> {
             }
         }
         O::GetPropertyByName | O::GetLengthProperty => {
-            let layout = (operands >> 32) as u32;
-            let direct = if layout != 0 {
-                stack[y]
-                    .with_object(|obj| {
-                        if !obj.ordinary_name_lookup() {
-                            return None;
-                        }
-                        let data = obj.try_borrow().ok()?;
-                        if data.shape().shared_layout_id() != layout {
-                            return None;
-                        }
-                        data.properties().storage.get(d).cloned()
-                    })
-                    .flatten()
-            } else {
-                None
-            };
-            stack[x] = direct
-                .or_else(|| local::load(&stack[y], &code.ic[c], op == O::GetLengthProperty))?;
+            stack[x] = local::load(&stack[y], &code.ic[c], op == O::GetLengthProperty)?;
         }
         O::SetPropertyByName => {
-            let layout = (operands >> 32) as u32;
-            let direct = layout != 0
-                && stack[y]
-                    .with_object(|obj| {
-                        if !obj.is_ordinary() {
-                            return None;
-                        }
-                        let mut data = obj.try_borrow_mut().ok()?;
-                        if data.shape().shared_layout_id() != layout {
-                            return None;
-                        }
-                        *data.properties_mut().storage.get_mut(d)? = stack[x].clone();
-                        Some(())
-                    })
-                    .flatten()
-                    .is_some();
-            if !direct {
-                local::store(&stack[y], &stack[x], &code.ic[c]).then_some(())?;
-            }
+            local::store(&stack[y], &stack[x], &code.ic[c]).then_some(())?;
         }
         O::CopyNamedField => {
             let ic = &code.ic[d];
@@ -294,20 +258,29 @@ fn compiled(code: &crate::vm::CodeBlock) -> Option<&super::Program> {
     code.native.compiled.get()?.as_ref()
 }
 
-fn resume(vm: &mut Vm, left: u32, base: &mut std::mem::MaybeUninit<*mut JsValue>) -> Transfer {
+#[repr(C)]
+pub(super) struct Bases {
+    regs: *mut JsValue,
+    env: super::Env,
+}
+
+fn resume(vm: &mut Vm, left: u32, base: &mut std::mem::MaybeUninit<Bases>) -> Transfer {
     let frame = vm.frames.last().expect("transferred frame");
     let program = compiled(&frame.code_block).expect("verified compiled target");
     let offset = program.entries[frame.pc as usize] & !super::EXIT;
     assert_ne!(offset, 0, "VM must transfer to an instruction boundary");
     let rp = frame.rp as usize;
     let count = frame.code_block.register_count as usize;
-    base.write(vm.stack.stack[rp..rp + count].as_mut_ptr());
+    base.write(Bases {
+        regs: vm.stack.stack[rp..rp + count].as_mut_ptr(),
+        env: super::environment(frame),
+    });
     if let Some(mut s) = super::STATS.get() {
         s.transfers += 1;
         super::STATS.set(Some(s));
     }
     Transfer {
-        fuel: u64::from(left),
+        fuel: u64::from(left) | (u64::from(super::leaf_room(vm)) << 32),
         next: program.code.address(offset),
     }
 }
@@ -319,7 +292,7 @@ pub(super) extern "C" fn leave(
     acc: u32,
     left: u32,
     pc: u32,
-    base: &mut std::mem::MaybeUninit<*mut JsValue>,
+    base: &mut std::mem::MaybeUninit<Bases>,
 ) -> Transfer {
     let depth = vm.frames.len();
     if depth < 2 || compiled(&vm.frames[depth - 2].code_block).is_none() {
@@ -342,7 +315,7 @@ pub(super) extern "C" fn call(
     argc: u32,
     left: u32,
     pc: u32,
-    base: &mut std::mem::MaybeUninit<*mut JsValue>,
+    base: &mut std::mem::MaybeUninit<Bases>,
 ) -> Transfer {
     if left <= leaf::MAX_LEAF_STEPS + 2
         || (vm.frames.len() - 1).saturating_add(vm.host_call_depth)
@@ -360,6 +333,26 @@ pub(super) extern "C" fn call(
         return MISS;
     }
     frame.pc = pc;
+    if argc == 2 {
+        stack[start + 1].with_object(|obj| {
+            if let Some(func) = obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>() {
+                let code = func.codeblock();
+                if code.native.scalar.get().is_none()
+                    && let Some(Some(plan)) = code.leaf.get()
+                    && let Some((op, cost)) = plan.binary_reducer()
+                {
+                    code.native.scalar.get_or_init(|| {
+                        let mapping = super::emit::scalar(op, cost)?;
+                        code.native.scalar_entry.set(mapping.address(0));
+                        Some(mapping)
+                    });
+                }
+                if !code.native.scalar_entry.get().is_null() {
+                    super::SCALAR_VTABLE.set(obj.inner().allocation_vtable());
+                }
+            }
+        });
+    }
     if let Some((result, cost)) = local::try_local_call(
         &stack[start + 1],
         &stack[start],

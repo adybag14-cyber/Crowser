@@ -17,7 +17,7 @@ const WEAK_OBSERVER: u32 = 1 << 31;
 /// The next node is set by the `Allocator` during initialization and by the
 /// `Collector` during the sweep phase.
 pub(crate) struct GcHeader {
-    ref_count: Cell<u32>,
+    pub(super) ref_count: Cell<u32>,
     non_root_count: Cell<u32>,
 }
 

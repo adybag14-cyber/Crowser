@@ -89,6 +89,15 @@ impl RecordLayout {
         }
     }
 
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn cached_template(&self, prototype: &crate::JsObject) -> Option<ObjectTemplate> {
+        self.template
+            .borrow()
+            .as_ref()
+            .filter(|t| t.has_prototype(prototype))
+            .cloned()
+    }
+
     /// Creates a record object directly using an already-populated cached template
     /// matching `prototype`. Returns `None` on first use or realm mismatch.
     #[inline]

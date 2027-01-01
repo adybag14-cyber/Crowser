@@ -18,7 +18,8 @@ pub(super) const fn fits<T: Trace + 'static>() -> bool {
 struct Page {
     base: NonNull<Storage>,
     occupied: u64,
-    young: u64,
+    // Snapshot at the last sweep. Allocation only bumps occupied.
+    old: u64,
 }
 
 impl Page {
@@ -27,7 +28,7 @@ impl Page {
             base: NonNull::new(Box::into_raw(Box::<Storage>::new_uninit()).cast::<Storage>())
                 .expect("non-null Box"),
             occupied: 0,
-            young: 0,
+            old: 0,
         }
     }
 
@@ -71,8 +72,9 @@ impl Pages {
         // SAFETY: fits checked size and alignment, and the first zero
         // bit identifies a slot with no live node or outstanding handle.
         unsafe { ptr.write(value) };
-        page.occupied |= 1 << index;
-        page.young |= 1 << index;
+        // Set the lowest free bit, preserving holes above the cursor.
+        // On fresh pages the result is the next contiguous prefix.
+        page.occupied |= page.occupied + 1;
         ptr
     }
 
@@ -102,10 +104,9 @@ impl Pages {
         }
         *cursor = Some(i);
         let bit = 1u64 << (byte / size_of::<Slot>());
-        if page.young & bit == 0 {
+        if (page.occupied & !page.old) & bit == 0 {
             return false;
         }
-        page.young &= !bit;
         page.occupied &= !bit;
         self.next = self.next.min(i);
         true
@@ -113,7 +114,7 @@ impl Pages {
 
     pub(super) fn demote(&mut self) {
         for page in &mut self.pages {
-            let mut old = page.occupied & !page.young;
+            let mut old = page.old;
             while old != 0 {
                 // SAFETY: every set bit in old identifies a live allocation.
                 unsafe { page.slot(old.trailing_zeros()).as_ref() }
@@ -121,13 +122,13 @@ impl Pages {
                     .unmark();
                 old &= old - 1;
             }
-            page.young = page.occupied;
+            page.old = 0;
         }
     }
 
     pub(super) fn nursery(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
         self.pages.iter().flat_map(|page| {
-            let mut bits = page.young;
+            let mut bits = page.occupied & !page.old;
             std::iter::from_fn(move || {
                 if bits == 0 {
                     return None;
@@ -149,9 +150,8 @@ impl Pages {
             let mut bits = if discard_all {
                 page.occupied
             } else {
-                page.young
+                page.occupied & !page.old
             };
-            page.young = 0;
             while bits != 0 {
                 let index = bits.trailing_zeros();
                 bits &= bits - 1;
@@ -169,6 +169,7 @@ impl Pages {
                     unsafe { drop_node(node) };
                 }
             }
+            page.old = page.occupied;
             page.occupied != 0
         });
         self.pages.shrink_to(self.pages.len().saturating_mul(2));
@@ -205,6 +206,31 @@ mod tests {
             value: Gc::new(value),
             _padding: [0; 10],
         })
+    }
+
+    #[test]
+    fn bounded_batch_accounts_for_each_published_slot() {
+        let root = Gc::new(123);
+        let before = crate::managed_heap_bytes().0;
+        let mut nodes = Vec::new();
+        let mut make = || Node {
+            link: GcRefCell::new(None),
+            value: root.clone(),
+            _padding: [0; 10],
+        };
+        assert!(!crate::try_slab_batch(usize::MAX, &mut make, |n| nodes.push(n)));
+        assert!(nodes.is_empty());
+        assert!(crate::try_slab_batch(129, make, |n| nodes.push(n)));
+        assert_eq!(
+            crate::managed_heap_bytes().0,
+            before + 129 * size_of::<Slot>()
+        );
+        drop(root);
+        force_collect();
+        assert_eq!(*nodes[128].value, 123);
+        drop(nodes);
+        force_collect();
+        assert_eq!(managed_heap_bytes(), (0, 0));
     }
 
     #[test]

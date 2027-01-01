@@ -57,6 +57,7 @@ pub(crate) struct ChangeTransition<T> {
 
 /// The internal representation of [`Shape`].
 #[derive(Debug, Trace, Finalize, Clone)]
+#[repr(C, u8)]
 enum Inner {
     Unique(UniqueShape),
     Shared(SharedShape),
@@ -64,6 +65,7 @@ enum Inner {
 
 /// Represents the shape of an object.
 #[derive(Debug, Trace, Finalize, Clone)]
+#[repr(transparent)]
 pub struct Shape {
     inner: Inner,
 }

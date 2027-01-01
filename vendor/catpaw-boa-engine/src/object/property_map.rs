@@ -34,6 +34,7 @@ use thin_vec::ThinVec;
 /// This method uses more space, since we also have to store the property descriptors, not just the value.
 /// It is also slower because we need to do a hash lookup.
 #[derive(Debug, Trace, Finalize)]
+#[repr(C, u8)]
 pub enum IndexedProperties {
     /// Dense [`i32`] storage.
     DenseI32(ThinVec<i32>),

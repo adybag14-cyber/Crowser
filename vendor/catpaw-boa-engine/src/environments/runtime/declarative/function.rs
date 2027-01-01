@@ -16,6 +16,7 @@ struct EvalBindings {
 }
 
 #[derive(Debug, Trace, Finalize)]
+#[repr(C)]
 pub(crate) struct FunctionEnvironment {
     bindings: GcRefCell<Bindings>,
     // Only compile-time metadata, integers and deletion flags.
