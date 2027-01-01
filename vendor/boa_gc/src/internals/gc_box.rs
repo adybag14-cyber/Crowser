@@ -46,7 +46,11 @@ impl<T: Trace + ?Sized> GcBox<T> {
 
     #[inline]
     pub(crate) fn inc_non_root_count(&self) {
-        self.header.inc_non_root_count();
+        // Only old boxes can be marked during root discovery. Their
+        // incoming edges are counted from scratch at the next major GC.
+        if !self.is_marked() {
+            self.header.inc_non_root_count();
+        }
     }
 
     pub(crate) fn reset_non_root_count(&self) {

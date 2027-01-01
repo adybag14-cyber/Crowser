@@ -353,7 +353,22 @@ impl JsValue {
     #[inline]
     #[must_use]
     pub fn into_object(self) -> Option<JsObject> {
-        self.0.as_object()
+        #[cfg(feature = "jsvalue-enum")]
+        {
+            self.0.as_object()
+        }
+        #[cfg(not(feature = "jsvalue-enum"))]
+        {
+            let mut value = self;
+            value.take_object()
+        }
+    }
+
+    /// Transfer the handle without a temporary clone or a second drop.
+    #[cfg(not(feature = "jsvalue-enum"))]
+    #[inline]
+    pub(crate) fn take_object(&mut self) -> Option<JsObject> {
+        self.0.take_object()
     }
 
     /// It determines if the value is a callable function with a `[[Call]]` internal method.

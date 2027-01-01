@@ -173,6 +173,45 @@ impl<T: Trace + ?Sized> Gc<T> {
         self.inner().header.observe_weak();
     }
 
+    /// Consume a handle to a plain nursery value. If it has no other
+    /// handles and was never a weak key, immediately recycle its slab
+    /// slot. A failed probe has the same effect as dropping the handle.
+    /// The page hint may be reused across consecutive elements.
+    ///
+    /// # Safety
+    ///
+    /// The caller must own the handle exclusively, with no outstanding
+    /// loans or uncounted aliases. T must be its original allocation type
+    /// with no finalization requirements beyond normal Rust drop. Dropping
+    /// T must neither allocate GC nodes nor reenter the collector.
+    #[inline]
+    pub unsafe fn retire_plain(this: Self, cursor: &mut Option<usize>) -> bool
+    where
+        T: Sized,
+    {
+        if !crate::slab::fits::<T>() || !finalizer_safe() || !Self::only_unobserved_handle(&this) {
+            return false;
+        }
+        crate::BOA_GC.with(|state| {
+            let Ok(mut gc) = state.try_borrow_mut() else {
+                return false;
+            };
+            if !gc.pages.retire(this.as_erased_pointer(), cursor) {
+                return false;
+            }
+            gc.runtime.bytes_allocated -= size_of::<GcBox<T>>();
+            let raw = Self::into_raw(this);
+            // SAFETY: the slot is no longer tracked and the exclusive
+            // collector loan excludes reuse until Rust drop is complete.
+            // There is no DropGuard, so outgoing handles decrement normally.
+            unsafe { raw.as_ptr().drop_in_place() };
+            if gc.runtime.bytes_allocated == 0 {
+                gc.pages = crate::slab::Pages::default();
+            }
+            true
+        })
+    }
+
     /// Constructs a new `Gc<T>` with the given value.
     #[must_use]
     pub fn new(value: T) -> Self
@@ -346,16 +385,19 @@ impl<T: Trace + ?Sized> Finalize for Gc<T> {
 // Trace. It is not possible to root an already rooted `Gc` and vice versa.
 unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
     unsafe fn trace(&self, tracer: &mut Tracer) {
-        tracer.enqueue(self.as_erased_pointer());
+        if tracer.releasing {
+            self.inner().dec_ref_count();
+        } else {
+            tracer.enqueue(self.as_erased_pointer());
+        }
     }
 
     unsafe fn trace_non_roots(&self) {
         self.inner().inc_non_root_count();
     }
 
-    fn run_finalizer(&self) {
-        Finalize::finalize(self);
-    }
+    // Release this handle only if the owning node actually dies.
+    fn run_finalizer(&self) {}
 }
 
 impl<T: Trace + ?Sized> Clone for Gc<T> {

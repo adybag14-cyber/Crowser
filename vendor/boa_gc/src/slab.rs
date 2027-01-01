@@ -18,6 +18,7 @@ pub(super) const fn fits<T: Trace + 'static>() -> bool {
 struct Page {
     base: NonNull<Storage>,
     occupied: u64,
+    young: u64,
 }
 
 impl Page {
@@ -26,6 +27,7 @@ impl Page {
             base: NonNull::new(Box::into_raw(Box::<Storage>::new_uninit()).cast::<Storage>())
                 .expect("non-null Box"),
             occupied: 0,
+            young: 0,
         }
     }
 
@@ -70,12 +72,62 @@ impl Pages {
         // bit identifies a slot with no live node or outstanding handle.
         unsafe { ptr.write(value) };
         page.occupied |= 1 << index;
+        page.young |= 1 << index;
         ptr
     }
 
-    pub(super) fn nodes(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
+    /// Return a uniquely owned nursery slot to the allocation cursor.
+    /// A dense vector normally consumes pages in order. Locate the first
+    /// page once, then probe only that page and its successor. A miss
+    /// simply leaves the box in the ordinary mark/sweep population.
+    pub(super) fn retire(&mut self, ptr: GcErasedPointer, cursor: &mut Option<usize>) -> bool {
+        let offset = |page: &Page| ptr.addr().get().wrapping_sub(page.base.addr().get());
+        let Some(i) = cursor.or_else(|| {
+            self.pages
+                .iter()
+                .position(|p| offset(p) < size_of::<Storage>())
+        }) else {
+            return false;
+        };
+        let Some(page) = self.pages.get(i) else {
+            return false;
+        };
+        let i = i + usize::from(offset(page) >= size_of::<Storage>());
+        let Some(page) = self.pages.get_mut(i) else {
+            return false;
+        };
+        let byte = offset(page);
+        if byte >= size_of::<Storage>() || !byte.is_multiple_of(size_of::<Slot>()) {
+            return false;
+        }
+        *cursor = Some(i);
+        let bit = 1u64 << (byte / size_of::<Slot>());
+        if page.young & bit == 0 {
+            return false;
+        }
+        page.young &= !bit;
+        page.occupied &= !bit;
+        self.next = self.next.min(i);
+        true
+    }
+
+    pub(super) fn demote(&mut self) {
+        for page in &mut self.pages {
+            let mut old = page.occupied & !page.young;
+            while old != 0 {
+                // SAFETY: every set bit in old identifies a live allocation.
+                unsafe { page.slot(old.trailing_zeros()).as_ref() }
+                    .header
+                    .unmark();
+                old &= old - 1;
+            }
+            page.young = page.occupied;
+        }
+    }
+
+    pub(super) fn nursery(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
         self.pages.iter().flat_map(|page| {
-            let mut bits = page.occupied;
+            let mut bits = page.young;
             std::iter::from_fn(move || {
                 if bits == 0 {
                     return None;
@@ -94,7 +146,12 @@ impl Pages {
         self.next = 0;
         let mut freed = 0;
         self.pages.retain_mut(|page| {
-            let mut bits = page.occupied;
+            let mut bits = if discard_all {
+                page.occupied
+            } else {
+                page.young
+            };
+            page.young = 0;
             while bits != 0 {
                 let index = bits.trailing_zeros();
                 bits &= bits - 1;
@@ -102,7 +159,6 @@ impl Pages {
                 // SAFETY: this bit is occupied until cleared below.
                 let data = unsafe { node.as_ref() };
                 if !discard_all && data.is_marked() {
-                    data.header.unmark();
                     data.reset_non_root_count();
                 } else {
                     let drop_node = data.drop_fn();

@@ -3203,6 +3203,19 @@ impl<'ctx> ByteCompiler<'ctx> {
             parameter_length: self.params.as_ref().len() as u32,
             mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            ))]
+            native: Default::default(),
             leaf: std::cell::OnceCell::new(),
             initializers: std::cell::OnceCell::new(),
             constants: self.constants,

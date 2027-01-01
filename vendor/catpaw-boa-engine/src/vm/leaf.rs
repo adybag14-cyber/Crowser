@@ -118,6 +118,71 @@ enum Step {
     Return,
 }
 
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+pub(super) struct RecordFactory<'a> {
+    steps: &'a [Step],
+    layout: &'a super::opcode::RecordLayout,
+    constants: &'a [super::Constant],
+    kinds: [Option<bool>; MAX_REGS],
+    output: u16,
+}
+
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+impl RecordFactory<'_> {
+    pub(super) fn cost(&self) -> u32 {
+        self.steps.len() as u32 + 4
+    }
+
+    /// Keep scalar intermediates unboxed. Overflow, negative zero and
+    /// zero divisors must retry through the full Number implementation.
+    pub(super) fn create(&self, prototype: &JsObject, argument: i32) -> Option<JsObject> {
+        let mut r = [0i32; MAX_REGS];
+        for &step in self.steps {
+            let (dst, value) = match step {
+                Step::Arg(dst, _) => (dst, argument),
+                Step::Int(dst, n) => (dst, n),
+                Step::Boolean(dst, b) => (dst, i32::from(b)),
+                Step::Copy(dst, src) => (dst, r[usize::from(src)]),
+                Step::Binary(op, dst, l, right) => {
+                    let (a, b) = (r[usize::from(l)], r[usize::from(right)]);
+                    let v = match op {
+                        Opcode::Add => a.checked_add(b)?,
+                        Opcode::Sub => a.checked_sub(b)?,
+                        Opcode::Mul if (a == 0 && b < 0) || (b == 0 && a < 0) => return None,
+                        Opcode::Mul => a.checked_mul(b)?,
+                        Opcode::Mod => {
+                            let rem = a.checked_rem(b)?;
+                            if rem == 0 && a < 0 {
+                                return None;
+                            }
+                            rem
+                        }
+                        Opcode::StrictEq => i32::from(a == b),
+                        Opcode::StrictNotEq => i32::from(a != b),
+                        _ => return None,
+                    };
+                    (dst, v)
+                }
+                _ => return None,
+            };
+            r[usize::from(dst)] = value;
+        }
+        let mut regs = [const { JsValue::undefined() }; MAX_REGS];
+        let mut fields = self.output;
+        while fields != 0 {
+            let i = fields.trailing_zeros() as usize;
+            regs[i] = if self.kinds[i]? {
+                (r[i] != 0).into()
+            } else {
+                r[i].into()
+            };
+            fields &= fields - 1;
+        }
+        self.layout
+            .create_cached(prototype, &mut regs, 0, self.constants)
+    }
+}
+
 impl Program {
     /// A previously validated leaf that only applies an operator to
     /// its two positional arguments. Preserve operand order and cost.
@@ -133,6 +198,72 @@ impl Program {
     #[cfg(not(any(feature = "trace", feature = "fuzz")))]
     pub(super) fn forwarding_get(&self) -> Option<u32> {
         matches!(self.1, Some(Direct::Index(0, 1))).then_some(self.0.len() as u32)
+    }
+
+    /// Accept only straight-line scalar expressions with a single
+    /// final allocation. A failed guard can restart before this call.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(super) fn record_factory<'a>(&'a self, code: &'a CodeBlock) -> Option<RecordFactory<'a>> {
+        let i = self
+            .0
+            .iter()
+            .position(|step| matches!(step, Step::StoreRecord(..)))?;
+        let [
+            Step::StoreRecord(dst, index),
+            Step::Accumulate(src),
+            Step::CheckReturn,
+            Step::Return,
+            ..,
+        ] = &self.0[i..]
+        else {
+            return None;
+        };
+        if usize::from(*dst) != usize::from(*src) {
+            return None;
+        }
+        let super::Constant::Record(layout) = code.constants.get(*index)? else {
+            return None;
+        };
+        let mut kinds = [None::<bool>; MAX_REGS];
+        for &step in &self.0[..i] {
+            // false = integer, true = boolean. No implicit conversions
+            // or reads of a previous invocation's scratch registers.
+            let (dst, boolean) = match step {
+                Step::Arg(dst, 0) | Step::Int(dst, _) => (dst, false),
+                Step::Boolean(dst, _) => (dst, true),
+                Step::Copy(dst, src) => (dst, kinds[usize::from(src)]?),
+                Step::Binary(op, dst, l, r)
+                    if !kinds[usize::from(l)]? && !kinds[usize::from(r)]? =>
+                {
+                    (
+                        dst,
+                        match op {
+                            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Mod => false,
+                            Opcode::StrictEq | Opcode::StrictNotEq => true,
+                            _ => return None,
+                        },
+                    )
+                }
+                _ => return None,
+            };
+            kinds[usize::from(dst)] = Some(boolean);
+        }
+        let mut output = 0u16;
+        for (_, source) in &layout.fields {
+            if let super::opcode::RecordValue::Temporary(n) | super::opcode::RecordValue::Local(n) =
+                *source
+            {
+                kinds[n as usize]?;
+                output |= 1 << n;
+            }
+        }
+        Some(RecordFactory {
+            steps: &self.0[..i],
+            layout,
+            constants: &code.constants,
+            kinds,
+            output,
+        })
     }
 
     /// Only lower fully decoded small bodies with forward control flow.
@@ -795,6 +926,78 @@ impl NumericSort {
             inputs,
             steps: program.0.len() as u32,
         })
+    }
+
+    /// Lexicographic chains of differences on corresponding integer
+    /// fields define a total order. Stable byte passes avoid repeated
+    /// comparison dispatch. Other projections keep the general merge sort.
+    pub(crate) fn integer_order(
+        &self,
+        len: usize,
+        ctx: &mut Context,
+    ) -> crate::JsResult<Option<Vec<usize>>> {
+        let Some(keys) = &self.differences else {
+            return Ok(None);
+        };
+        if len < 256
+            || keys
+                .iter()
+                .any(|k| k.left.0 == k.right.0 || k.left.1 != k.right.1)
+        {
+            return Ok(None);
+        }
+        let mut order: Vec<_> = (0..len).collect();
+        let mut scratch = vec![0; len];
+        let mut digits = Vec::with_capacity(len);
+        for key in keys.iter().rev() {
+            let direction = if key.left.0 == 0 {
+                0x8000_0000
+            } else {
+                0x7fff_ffff
+            };
+            digits.clear();
+            let mut changes = 0;
+            for (i, row) in self.inputs.chunks_exact(self.stride).enumerate() {
+                if i % 128 == 0 && !ctx.consume_steps(128 * self.steps) {
+                    return Err(crate::error::EngineError::DeadlinePassed.into());
+                }
+                let value = row[key.left.1];
+                let integer = value as i32;
+                if f64::from(integer) != value {
+                    return Ok(None);
+                }
+                digits.push(integer as u32 ^ direction);
+                changes |= digits[i] ^ digits[0];
+            }
+            for shift in [0, 8, 16, 24] {
+                if (changes >> shift) & 255 == 0 {
+                    continue;
+                }
+                let mut offsets = [0usize; 256];
+                for (i, &value) in digits.iter().enumerate() {
+                    if i % 1024 == 0 && !ctx.consume_steps(1024) {
+                        return Err(crate::error::EngineError::DeadlinePassed.into());
+                    }
+                    offsets[((value >> shift) & 255) as usize] += 1;
+                }
+                let mut start = 0;
+                for slot in &mut offsets {
+                    let count = *slot;
+                    *slot = start;
+                    start += count;
+                }
+                for (i, &index) in order.iter().enumerate() {
+                    if i % 1024 == 0 && !ctx.consume_steps(1024) {
+                        return Err(crate::error::EngineError::DeadlinePassed.into());
+                    }
+                    let dest = &mut offsets[((digits[index] >> shift) & 255) as usize];
+                    scratch[*dest] = index;
+                    *dest += 1;
+                }
+                std::mem::swap(&mut order, &mut scratch);
+            }
+        }
+        Ok(Some(order))
     }
 
     #[inline]

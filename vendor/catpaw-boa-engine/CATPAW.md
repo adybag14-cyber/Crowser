@@ -151,3 +151,65 @@ names on the stack instead of in a temporary `Vec`.
 
 Together these take 7–14% off parsing and compiling the scripts of the
 recorded tasks (CPU instructions; most for the Sauce Demo module bundle).
+
+## Linux x86-64 baseline compiler
+
+On 64-bit Linux x86-64 with NaN boxing, ordinary functions of 12 to
+8192 bytecode bytes become eligible after 16 entries into the local VM
+loop. Long-running loops can reach this threshold on interrupt polls.
+Trace, fuzz, native backtrace, Miri, journaled execution and other
+platforms retain interpreter execution.
+
+The code block owns the executable mapping and one entry offset per
+bytecode position. Only instruction boundaries can be entered. The
+emitter writes private pages, then changes their permissions to read and
+execute. Failed publication or exhaustion of the 16 MiB per-thread code
+budget leaves the block interpreted. Dropping the block unmaps its code.
+
+Generated runs use the VM register stack. The remaining instruction
+budget travels with the current frame across native calls and returns.
+A failed guard resumes with the first uncharged instruction. Numeric
+operations and literal loads can execute entirely in machine code.
+Helpers update the frame PC before operations that may allocate. They
+also handle reference counts, mutable object loans, indexed storage,
+lexical environments and calls. Named access can embed an immutable
+layout stamp and slot index. The live inline cache handles other layouts.
+No generated instruction embeds a pointer to a GC allocation.
+
+Set `BOA_NO_JIT=1` before startup to compare with the register interpreter.
+Set `BOA_JIT_STATS=1` to log per-thread totals on context drop. A hit
+means at least one instruction executed during a local VM run. Multiple
+frame transfers can happen in a single run. Counts include helper work
+and do not estimate wall-clock time saved.
+
+## Realm setup and bulk operations
+
+Selected intrinsic constructor and prototype objects share a one-shot
+initializer. The objects have stable identities and ordinary global data
+descriptors from realm creation. Borrowing either object runs the action
+after releasing the guard, so initialization can safely populate both.
+
+A counted loop appending the result of a scalar record factory can batch
+several iterations within its allocation, loop and interrupt budgets.
+Only verified integer and boolean expressions qualify. Overflow, signed
+zero and other guard failures resume at the first unfinished iteration.
+Sorting can use stable radix passes for validated lexicographic chains
+of integer field differences. Other comparators keep the merge sort.
+
+## Nursery collection
+
+The paired `boa_gc` keeps promoted boxes marked until a major collection.
+An incoming handle counts as a nursery root unless it was found inside
+another nursery object or an ephemeron value. This accounts for writes
+from older containers even when a handle moves through an already open
+mutable loan. Minor collections still process ephemerons and weak maps.
+A mutation during finalization causes the collector to recount references
+before deciding which edges to release. Explicit collection and document
+discard trace both generations.
+
+When the final unobserved handle to a large dense array drops, plain
+scalar records can return their nursery slots directly to the slab.
+This path requires the original ordinary object type, a successful
+exclusive borrow and a sole handle with no weak observer. Nested objects,
+private state, native wrappers and uncertain ownership use normal tracing.
+The slab retains empty storage for reuse until the next sweep.

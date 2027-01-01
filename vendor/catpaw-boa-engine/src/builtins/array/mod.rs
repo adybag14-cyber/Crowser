@@ -2980,6 +2980,12 @@ impl Array {
         // CatPaw: not `slice::sort_by`, which may panic when the comparison
         // is no total order; a page's comparator may return anything.
         let numeric = numeric_callback.and_then(|f| context.numeric_sort(f, &items));
+        if let Some(plan) = &numeric
+            && let Some(order) = plan.integer_order(items.len(), context)?
+        {
+            apply_permutation(&mut items, order);
+            return Ok(items);
+        }
         merge_sort_by(&mut items, &mut |left, right, values| {
             if sort_err.is_ok() {
                 let order = match &numeric {
@@ -4105,6 +4111,10 @@ fn merge_sort_by<T>(items: &mut [T], cmp: &mut impl FnMut(usize, usize, &[T]) ->
     let mut order: Vec<_> = (0..items.len()).collect();
     let mut tmp = vec![0; order.len() / 2];
     sort(&mut order, &mut tmp, &mut |a, b| cmp(a, b, items));
+    apply_permutation(items, order);
+}
+
+fn apply_permutation<T>(items: &mut [T], mut order: Vec<usize>) {
     for start in 0..order.len() {
         let mut at = start;
         while order[at] != start {

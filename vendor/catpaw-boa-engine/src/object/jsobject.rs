@@ -131,6 +131,87 @@ pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
 }
 
 impl JsObject {
+    /// Keep the real object and data descriptor visible from creation.
+    /// Both ends of a constructor/prototype pair share a one-shot action.
+    pub(crate) fn defer_intrinsic(
+        &self,
+        realm: &crate::realm::Realm,
+        init: fn(&crate::realm::Realm),
+        prototype: Option<&Self>,
+    ) {
+        let action = Gc::new(GcRefCell::new(Some(
+            super::shape::unique_shape::Initializer {
+                realm: realm.clone(),
+                init,
+            },
+        )));
+        for obj in std::iter::once(self).chain(prototype) {
+            let mut data = obj.borrow_mut();
+            data.shape()
+                .as_unique()
+                .expect("private intrinsic shape")
+                .defer(action.clone());
+            data.pending_intrinsic = true;
+        }
+    }
+
+    /// The last handle to an unobserved array is about to drop. Release
+    /// exclusively owned plain scalar records while the dense buffer
+    /// still tells us which handles are dead. Aliases, weak keys, holes,
+    /// host values and nested objects retain the usual GC lifetime.
+    #[cfg(not(feature = "jsvalue-enum"))]
+    #[inline(never)]
+    pub(crate) fn retire_records(&self) {
+        let Ok(mut array) = self.inner.object.try_borrow_mut() else {
+            return;
+        };
+        let super::IndexedProperties::DenseElement(items) =
+            &mut array.properties.indexed_properties
+        else {
+            return;
+        };
+        if items.len() < 256 {
+            return;
+        }
+        let mut cursor = None;
+        let mut all = true;
+        for value in items.iter_mut() {
+            let plain = value.with_object(|obj| {
+                if !obj.is_ordinary() || !Gc::only_unobserved_handle(obj.inner()) {
+                    return false;
+                }
+                let Ok(data) = obj.inner.object.try_borrow_mut() else {
+                    return false;
+                };
+                let props = &data.properties;
+                let super::IndexedProperties::DenseI32(indices) = &props.indexed_properties else {
+                    return false;
+                };
+                !data.pending_intrinsic
+                    && data.private_elements.is_empty()
+                    && props.shape.is_shared()
+                    && indices.is_empty()
+                    && !props.storage.iter().any(JsValue::is_object)
+            });
+            if plain != Some(true) {
+                all = false;
+                continue;
+            }
+            let obj = value.take_object().expect("checked object");
+            let Some(handle) = Gc::downcast::<VTableObject<OrdinaryObject>>(obj.inner) else {
+                unreachable!("checked ordinary record")
+            };
+            // SAFETY: the counted handle was moved out of its sole owner
+            // after a successful exclusive loan. The exact allocation type
+            // is verified above. Scalar slots and a shared shape can only
+            // release handles, with no native payload or JS finalizer.
+            unsafe { Gc::retire_plain(handle, &mut cursor) };
+        }
+        if all {
+            *items = ThinVec::new();
+        }
+    }
+
     /// Whether an ordinary host wrapper can be reconstructed from its
     /// native identity at a task boundary. No property lookup can run JS.
     /// Keep any handle that is shared, has ever been a weak key, or holds
@@ -298,6 +379,7 @@ impl JsObject {
                 data: ObjectData::new(data),
                 properties: PropertyMap::from_prototype_unique_shape(prototype.into()),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -338,6 +420,7 @@ impl JsObject {
                     prototype.into(),
                 ),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -962,6 +1045,12 @@ impl<T: NativeObject> JsObject<T> {
     /// ```
     #[inline(always)]
     pub fn try_borrow(&self) -> StdResult<Ref<'_, Object<T>>, BorrowError> {
+        let data = self.inner.object.try_borrow().map_err(|_| BorrowError)?;
+        if !data.pending_intrinsic {
+            return Ok(data);
+        }
+        drop(data);
+        self.initialize_intrinsic();
         self.inner.object.try_borrow().map_err(|_| BorrowError)
     }
 
@@ -985,10 +1074,36 @@ impl<T: NativeObject> JsObject<T> {
     /// ```
     #[inline]
     pub fn try_borrow_mut(&self) -> StdResult<RefMut<'_, Object<T>>, BorrowMutError> {
+        let data = self
+            .inner
+            .object
+            .try_borrow_mut()
+            .map_err(|_| BorrowMutError)?;
+        if !data.pending_intrinsic {
+            return Ok(data);
+        }
+        drop(data);
+        self.initialize_intrinsic();
         self.inner
             .object
             .try_borrow_mut()
             .map_err(|_| BorrowMutError)
+    }
+
+    #[cold]
+    fn initialize_intrinsic(&self) {
+        let mut data = self.inner.object.borrow_mut();
+        data.pending_intrinsic = false;
+        let action = data
+            .shape()
+            .as_unique()
+            .expect("private intrinsic shape")
+            .take_initializer();
+        drop(data);
+        // Release every guard before init writes either half of the pair.
+        if let Some(action) = action {
+            (action.init)(&action.realm);
+        }
     }
 
     /// Checks if the garbage collected memory is the same.
@@ -1215,6 +1330,7 @@ impl<T: NativeObject> JsObject<T> {
                     prototype.into(),
                 ),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -1247,6 +1363,7 @@ impl<T: NativeObject> JsObject<T> {
                 data: ObjectData::new(data),
                 properties: PropertyMap::from_prototype_unique_shape(prototype.into()),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             }),
             vtable: internal_methods,
@@ -1283,6 +1400,7 @@ impl<T: NativeObject> JsObject<T> {
 impl<T: NativeObject> AsRef<GcRefCell<Object<T>>> for JsObject<T> {
     #[inline]
     fn as_ref(&self) -> &GcRefCell<Object<T>> {
+        drop(self.try_borrow());
         &self.inner.object
     }
 }

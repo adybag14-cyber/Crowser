@@ -18,7 +18,7 @@ use crate::{
 };
 
 #[inline(always)]
-fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue> {
+pub(super) fn load(receiver: &JsValue, cache: &InlineCache, length: bool) -> Option<JsValue> {
     receiver.with_object(
         #[inline(always)]
         |obj| {
@@ -102,7 +102,7 @@ fn forwarding_get(receiver: &JsValue, cache: &InlineCache) -> Option<(JsValue, u
 /// a direct data property, or an extensible object with a cached
 /// property-addition transition. A rejected store leaves the object alone.
 #[inline(always)]
-fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
+pub(super) fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
     receiver.with_object(
         #[inline(always)]
         |obj| {
@@ -138,7 +138,7 @@ fn store(receiver: &JsValue, value: &JsValue, cache: &InlineCache) -> bool {
 // Share numeric behavior with the ordinary opcode handlers. Coercions
 // and all BigInt operations stay on the reentrant path.
 #[inline(always)]
-fn binary(op: Opcode, a: &JsValue, b: &JsValue) -> Option<JsValue> {
+pub(super) fn binary(op: Opcode, a: &JsValue, b: &JsValue) -> Option<JsValue> {
     use Opcode as O;
     match op {
         O::Add => a.add_fast(b),
@@ -250,7 +250,7 @@ fn invoke_builtin(
 }
 
 #[inline]
-fn try_local_call(
+pub(super) fn try_local_call(
     method: &JsValue,
     this: &JsValue,
     args: &[JsValue],
@@ -276,7 +276,33 @@ impl Vm {
     pub(super) fn local_steps(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
         let mut left = limit;
         loop {
-            let (pc, next, charged) = self.local_frame(left);
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            ))]
+            let native = super::jit::execute(self, left);
+            #[cfg(not(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            )))]
+            let native: Option<(usize, Option<Opcode>, u32)> = None;
+            let (pc, next, charged) = native.unwrap_or_else(|| self.local_frame(left));
             left -= charged;
             #[cfg(not(feature = "native-backtrace"))]
             if left != 0 {
@@ -307,7 +333,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn local_frame(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
+    pub(super) fn local_frame(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
         // Neither frame depth nor the journal changes during a local run.
         // Leave over-limit calls to the normal throwing handler.
         let can_call = !cfg!(any(
@@ -955,7 +981,7 @@ impl Vm {
                             left,
                             loop_limit,
                             can_call
-                                && stack.len().saturating_add(4)
+                                && stack.len().saturating_add(5)
                                     < self.runtime_limits.stack_size_limit(),
                             &mut stack[rp..],
                         )
