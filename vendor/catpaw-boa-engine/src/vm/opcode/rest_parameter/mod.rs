@@ -11,10 +11,10 @@ pub(crate) struct RestParameterInit;
 impl RestParameterInit {
     #[inline(always)]
     pub(super) fn operation(dst: RegisterOperand, context: &mut Context) {
-        let array = if let Some(rest) = context
-            .vm
+        let vm: &mut crate::vm::Vm = &mut context.vm;
+        let array = if let Some(rest) = vm
             .stack
-            .pop_rest_arguments(context.vm.frames.last().expect("frame must exist"))
+            .pop_rest_arguments(vm.frames.last().expect("frame must exist"))
         {
             let rest_count = rest.len() as u32;
             let array = Array::create_array_from_list(rest, context);

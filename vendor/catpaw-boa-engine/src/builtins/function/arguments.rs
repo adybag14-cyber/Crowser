@@ -72,13 +72,59 @@ impl UnmappedArguments {
     }
 }
 
+// Keep short parameter maps inside the existing slab size. Missing and
+// deleted entries never alias a binding. Larger indices and lists retain
+// the full Option representation.
+#[derive(Debug, Clone)]
+enum ParameterMap {
+    Inline([u32; 5]),
+    Wide(Box<[Option<u32>]>),
+}
+
+impl ParameterMap {
+    const ABSENT: u32 = u32::MAX;
+
+    fn new(indices: &[Option<u32>]) -> Self {
+        let mut slots = [Self::ABSENT; 5];
+        if indices.len() > slots.len() || indices.contains(&Some(Self::ABSENT)) {
+            return Self::Wide(indices.into());
+        }
+        for (slot, index) in slots.iter_mut().zip(indices) {
+            *slot = index.unwrap_or(Self::ABSENT);
+        }
+        Self::Inline(slots)
+    }
+
+    fn get(&self, index: usize) -> Option<u32> {
+        match self {
+            Self::Inline(slots) => slots.get(index).copied().filter(|&v| v != Self::ABSENT),
+            Self::Wide(slots) => slots.get(index).copied().flatten(),
+        }
+    }
+
+    fn delete(&mut self, index: usize) {
+        match self {
+            Self::Inline(slots) => {
+                if let Some(slot) = slots.get_mut(index) {
+                    *slot = Self::ABSENT;
+                }
+            }
+            Self::Wide(slots) => {
+                if let Some(slot) = slots.get_mut(index) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+}
+
 /// `MappedArguments` represents an Arguments exotic object.
 ///
 /// This struct stores all the data to access mapped function parameters in their environment.
 #[derive(Debug, Clone, Trace, Finalize)]
 pub(crate) struct MappedArguments {
     #[unsafe_ignore_trace]
-    binding_indices: Vec<Option<u32>>,
+    binding_indices: ParameterMap,
     environment: Gc<DeclarativeEnvironment>,
 }
 
@@ -101,9 +147,7 @@ impl JsData for MappedArguments {
 impl MappedArguments {
     /// Deletes the binding with the given index from the parameter map.
     pub(crate) fn delete(&mut self, index: u32) {
-        if let Some(binding) = self.binding_indices.get_mut(index as usize) {
-            *binding = None;
-        }
+        self.binding_indices.delete(index as usize);
     }
 
     /// Get the value of the binding at the given index from the function environment.
@@ -115,11 +159,7 @@ impl MappedArguments {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-makearggetter
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        let binding_index = self
-            .binding_indices
-            .get(index as usize)
-            .copied()
-            .flatten()?;
+        let binding_index = self.binding_indices.get(index as usize)?;
         self.environment.get(binding_index)
     }
 
@@ -132,7 +172,7 @@ impl MappedArguments {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-makeargsetter
     pub(crate) fn set(&self, index: u32, value: &JsValue) {
-        if let Some(binding_index) = self.binding_indices.get(index as usize).copied().flatten() {
+        if let Some(binding_index) = self.binding_indices.get(index as usize) {
             self.environment.set(binding_index, value.clone());
         }
     }
@@ -229,7 +269,7 @@ impl MappedArguments {
 
         let range = binding_indices.len().min(len);
         let map = MappedArguments {
-            binding_indices: binding_indices[..range].to_vec(),
+            binding_indices: ParameterMap::new(&binding_indices[..range]),
             environment: env.clone(),
         };
 

@@ -721,3 +721,184 @@ fn cyclic_spilled_records_keep_only_live_weak_targets() {
     assert_eq!(boa_gc::managed_heap_bytes(), (0, 0));
     assert_eq!(MAPPED.get(), 0);
 }
+
+#[test]
+fn hot_branches_preserve_nan_zero_coercion_and_string_ownership() {
+    differential(
+        r#"
+        function branch(a,b) {
+            let v = 0;
+            if (a != b) v++;
+            if (a == null) v+=2;
+            if (!a) v+=4;
+            switch(a) {
+                case b: v+=8; break;
+                case 'same length': v+=16; break;
+                case -0: v+=32;
+            }
+            return v;
+        }
+        const s='same length', o={}, t=Symbol(), a=[o,{},true,false,0,-0,NaN,Infinity,
+            -Infinity,null,undefined,'',s,('!'+s).slice(1),'else length',23n,0n,t,Symbol(),
+            {valueOf(){return 0}}];
+        let result=0;
+        for(let i=0;i<5000;i++){
+            result=(result*31+branch(a[i%20],a[(i/20|0)%20]))|0;
+            if(!(i%500))collect();
+        }
+        return result;
+    "#,
+    );
+}
+
+#[test]
+fn initialized_bindings_and_argument_moves_survive_promotion_and_collection() {
+    differential(
+        r#"
+        function build(a,b,c,d,e) {
+            var b, x=a, y=b, z=c;
+            const o={v:d};
+            return function(k) {
+                x=(x+1)|0;
+                y=k ? 'value' : b;
+                z=o.v;
+                return [x,y,z,e,arguments.length].join(':');
+            }
+        }
+        let fs=[];
+        for (let i=0;i<500;i++) {
+            fs.push(i&1 ? build(i,'a',{},i*2,1n) : build(i));
+            if(i%51===0)collect();
+        }
+        collect();
+        return fs.map((f,i)=>f(i&1)+f(true)).join('/');
+    "#,
+    );
+}
+
+#[test]
+fn iterator_cursor_survives_holes_shrink_replacement_and_prototype_changes() {
+    differential(
+        r#"
+        function run(a,o,change) {
+            let s='';
+            for (const v of a) {
+                s+=v;
+                if (change && v===1) {
+                    delete a[1]; a.length=3;
+                    Object.defineProperty(a,'2',{get(){collect();return 'G'}});
+                }
+            }
+            for (const k in o) {
+                s+=k;
+                if(change && k==='a'){delete o.b; Object.getPrototypeOf(o).late=1;}
+            }
+            return s;
+        }
+        let r='';
+        for(let i=0;i<320;i++) {
+            const proto={},o=i%17===0?Object.assign(Object.create(proto),{a:1,b:2,c:3}):{a:1,b:2,c:3};
+            r+=run(i%2?[1,2,3,4]:[1,'s',{},4],o,i%17===0);
+        }
+        return r;
+    "#,
+    );
+}
+
+#[test]
+fn deferred_native_getter_inspection_reentry_and_throw() {
+    fn exercise(enabled: bool) -> String {
+        ENABLED.set(enabled);
+        STATS.set(Some(Stats::default()));
+        let mut ctx = Context::default();
+        ctx.register_global_builtin_callable(
+            js_string!("observe"),
+            0,
+            NativeFunction::from_fn_ptr(|this, _, ctx| {
+                boa_gc::force_collect();
+                let depth = ctx.stack_trace().count();
+                let callback = this
+                    .as_object()
+                    .unwrap()
+                    .get(js_string!("callback"), ctx)?
+                    .as_object()
+                    .unwrap();
+                callback.call(this, &[depth.into()], ctx)
+            }),
+        )
+        .unwrap();
+        ctx.register_global_builtin_callable(
+            js_string!("leaf"),
+            0,
+            NativeFunction::from_fn_ptr(|_, _, _| Ok(17.into())),
+        )
+        .unwrap();
+        ctx.register_global_builtin_callable(
+            js_string!("fail"),
+            0,
+            NativeFunction::from_fn_ptr(|_, _, _| {
+                Err(crate::JsNativeError::typ()
+                    .with_message("host failed")
+                    .into())
+            }),
+        )
+        .unwrap();
+        let result=ctx.eval(Source::from_bytes(r#"
+            (() => {
+                const proto={};
+                Object.defineProperties(proto,{x:{get:leaf},y:{get:observe},z:{get:fail}});
+                const o=Object.create(proto);
+                o.callback=function nested(n) {
+                    const s=String(new Error().stack);
+                    return [n,s.includes('middle'),s.includes('read'),s.includes('outer')].join(':');
+                };
+                function read(o,i) {const a=o.x; if(i===1)return o.y; if(i===2)return o.z; return a+1;}
+                function middle(o,i) {return read(o,i);}
+                function outer(o,i) {try{return middle(o,i)}catch(e){return e.message+':'+String(e.stack).includes('read')}}
+                let a=[];
+                for(let i=0;i<600;i++) a.push(outer(o,i%10));
+                return a.join(',');
+            })()
+        "#)).unwrap().to_string(&mut ctx).unwrap().to_std_string_escaped();
+        if enabled {
+            let stats = STATS.get().unwrap();
+            assert!(stats.host_returns > 100);
+            assert!(stats.host_restores > 50);
+        }
+        STATS.set(None);
+        drop(ctx);
+        boa_gc::force_collect();
+        assert_eq!(MAPPED.get(), 0);
+        result
+    }
+    let reference = exercise(false);
+    assert!(reference.contains("host failed"));
+    assert_eq!(exercise(true), reference);
+}
+
+#[test]
+fn mapped_length_guards_and_parameter_map_deletions() {
+    differential(
+        r#"
+        function short(a, b, c) {
+            const obj = arguments;
+            obj[0] = 7;
+            delete obj[1];
+            obj[1] = 9;
+            if (c === 1) delete obj.length;
+            if (c === 2) Object.defineProperty(obj, 'length', {get(){collect();return 'changed'}});
+            if (c === 3) obj.length = 'other';
+            return [a, b, obj[1], obj.length].join('/');
+        }
+        function long(a, b, c, d, e, f, g) {
+            arguments[6] = 8;
+            delete arguments[5];
+            arguments[5] = 7;
+            return [f, g, arguments[5], arguments.length].join('/');
+        }
+        let s='';
+        for(let i=0;i<500;i++) s+=short(1,2,i%11)+long(0,1,2,3,4,5,6);
+        return s;
+        "#,
+    );
+}

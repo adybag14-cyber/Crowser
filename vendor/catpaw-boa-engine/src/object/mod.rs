@@ -69,7 +69,7 @@ pub(crate) fn invalidate_prototypes() {
 /// Keep small records, array length and function metadata inside the
 /// object. Four NaN-boxed values occupy 32 bytes, with no spill buffer.
 mod storage;
-pub(crate) use storage::ObjectStorage;
+pub(crate) use storage::{Buffer as BindingBuffer, ObjectStorage};
 
 /// This trait allows Rust types to be passed around as objects.
 ///

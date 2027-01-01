@@ -20,10 +20,8 @@ pub(crate) struct TypeOf;
 impl TypeOf {
     #[inline(always)]
     pub(super) fn operation(value: RegisterOperand, context: &mut Context) {
-        context.vm.set_register(
-            value.into(),
-            context.vm.get_register(value.into()).js_type_of().into(),
-        );
+        let result = context.vm.get_register(value.into()).js_type_of().into();
+        context.vm.set_register(value.into(), result);
     }
 }
 

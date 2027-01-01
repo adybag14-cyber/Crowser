@@ -4,6 +4,7 @@
 mod pool;
 use crate::JsValue;
 use boa_gc::{Finalize, Trace, custom_trace};
+pub(crate) use pool::Buffer;
 use thin_vec::ThinVec;
 
 #[repr(u8)]
@@ -11,7 +12,7 @@ use thin_vec::ThinVec;
 pub(crate) enum ObjectStorage {
     Inline { len: u8, slots: [JsValue; 4] },
     Heap(ThinVec<JsValue>),
-    Pooled(pool::Buffer),
+    Pooled(Buffer),
 }
 
 impl Finalize for ObjectStorage {}
@@ -41,7 +42,7 @@ impl ObjectStorage {
         if capacity <= 4 {
             Self::new()
         } else if capacity <= 32 {
-            Self::Pooled(pool::Buffer::new(capacity))
+            Self::Pooled(Buffer::new(capacity))
         } else {
             Self::Heap(ThinVec::with_capacity(capacity))
         }

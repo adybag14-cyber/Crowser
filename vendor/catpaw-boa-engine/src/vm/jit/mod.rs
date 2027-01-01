@@ -5,6 +5,9 @@
 mod direct;
 mod emit;
 mod helpers;
+mod host;
+pub(crate) use host::VmAccess;
+pub(super) use host::{Deferred, dispatch_host};
 mod memory;
 
 use super::{Opcode, Vm};
@@ -43,9 +46,12 @@ struct KeySlot {
 struct Program {
     code: memory::Mapping,
     calls: Box<[direct::CallSite]>,
+    globals: Box<[Cell<u64>]>,
     keys: Box<[std::cell::RefCell<KeySlot>]>,
     entries: Box<[u32]>,
+    enumerations: Box<[std::cell::RefCell<Enumeration>]>,
     _types: Option<Box<[JsValue; 8]>>,
+    _literals: Box<[JsValue]>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -64,6 +70,10 @@ struct Stats {
     records: u64,
     builtins: u64,
     leaves: u64,
+    host_returns: u64,
+    host_restores: u64,
+    sibling_returns: u64,
+    sibling_restores: u64,
 }
 
 thread_local! {
@@ -95,7 +105,7 @@ pub(crate) fn report() {
             clean,
         ] = COUNTS.with(|v| std::array::from_fn(|i| v[i].replace(0)));
         eprintln!(
-            "JIT inline={inline} returned={returned} clean={clean} compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions} calls={} invokes={} constructed={} direct={} pic={} materialized={} records={} builtins={} leaves={}",
+            "JIT inline={inline} returned={returned} clean={clean} compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions} calls={} invokes={} constructed={} direct={} pic={} materialized={} records={} builtins={} leaves={} host_returns={} host_restores={} sibling_returns={} sibling_restores={}",
             s.compiled,
             s.hits,
             s.frames,
@@ -109,7 +119,11 @@ pub(crate) fn report() {
             s.materialized,
             s.records,
             s.builtins,
-            s.leaves
+            s.leaves,
+            s.host_returns,
+            s.host_restores,
+            s.sibling_returns,
+            s.sibling_restores
         );
         REBUILT.with(|v| {
             for (i, c) in v.iter().enumerate() {
@@ -169,20 +183,32 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         })
     };
     let program = compiled.as_ref()?;
-    let start = *program.entries.get(frame.pc as usize)?;
-    if start == 0 || start & EXIT != 0 {
+    let resume = vm.deferred.as_deref().filter(|d| !d.stack.is_empty());
+    let (program, pc, rp, env, can_call) = if let Some(d) = resume {
+        let top = d.stack.last().expect("suspended call");
+        (
+            helpers::compiled(&top.code).expect("compiled resume"),
+            d.pc,
+            top.rp,
+            top.env,
+            0,
+        )
+    } else {
+        (
+            program,
+            frame.pc,
+            frame.rp,
+            environment(frame),
+            leaf_room(vm),
+        )
+    };
+    let start = *program.entries.get(pc as usize)?;
+    if start == 0 || (start & EXIT != 0 && resume.is_none()) {
         return None;
     }
     let entry = program.code.entry();
-    let target = program.code.address(start);
-    let env = environment(frame);
-    let can_call = leaf_room(vm);
-    let rp = frame.rp as usize;
-    let regs = vm
-        .stack
-        .stack
-        .get_mut(rp..rp + code.register_count as usize)?
-        .as_mut_ptr();
+    let target = program.code.address(start & !EXIT);
+    let regs = vm.stack.stack[rp as usize..].as_mut_ptr();
     boa_gc::native_mutation();
     let mut run = direct::Run {
         base: std::ptr::null_mut(),
@@ -194,11 +220,22 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         realm: std::ptr::null(),
         global: 0,
         nesting: 0,
+        root_fp: 0,
+        root_locator: 0,
+        root_argc: 0,
+        root_this: false,
+        mapped_layout: 0,
+        global_object: 0,
+        root_iterators: std::ptr::null_mut(),
+        array_next: 0,
         empty: thin_vec::ThinVec::new(),
         spare: thin_vec::ThinVec::new(),
         vm,
         stack: arrayvec::ArrayVec::new(),
     };
+    if let Some(d) = run.vm.deferred.as_mut() {
+        run.stack.extend(d.stack.drain(..));
+    }
     run.refresh();
     // SAFETY: only verified bytecode boundaries have nonzero entries.
     // Every transfer validates its next code block and reloads the
@@ -207,6 +244,18 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
     run.publish();
     debug_assert_eq!(run.nesting, 0);
     if !run.stack.is_empty() {
+        let left = (result >> 32) as u32;
+        if left > 1 && host::suspend(&mut run, result as u32) {
+            // The outer loop charges through the call before allowing
+            // re-entry. No machine stack or VM borrow crosses this point.
+            let charged = limit - left + 1;
+            if let Some(mut stats) = STATS.get() {
+                stats.hits += 1;
+                stats.steps += u64::from(charged);
+                STATS.set(Some(stats));
+            }
+            return Some((result as u32 as usize, None, charged));
+        }
         if STATS.get().is_some() {
             let key = if (result >> 32) == 0 {
                 256
@@ -294,3 +343,76 @@ type Entry =
 
 #[cfg(test)]
 mod tests;
+
+// One immutable string prefix per for-in site. Never retain the shape,
+// receiver or prototype here. The iterator owns the original shared shape
+// and its cursor, so an IC replacement can always resume ordinary iteration.
+#[derive(Debug, Default)]
+#[repr(C)]
+struct Enumeration {
+    layout: u32,
+    epoch: u64,
+    keys: thin_vec::ThinVec<JsValue>,
+}
+
+impl Enumeration {
+    fn prepare(&mut self, record: &mut crate::builtins::iterable::IteratorRecord) {
+        use crate::object::PROTOTYPE_EPOCH;
+        let object = &record.iterator;
+        if !object.is_ordinary() {
+            return;
+        }
+        let Ok(data) = object.try_borrow() else {
+            return;
+        };
+        let Some(shape) = data.shape().shared() else {
+            return;
+        };
+        let id = shape.layout_id();
+        if id == 0 || data.properties().index_property_keys().next().is_some() {
+            return;
+        }
+        if id != self.layout {
+            self.layout = 0;
+            self.epoch = 0;
+            self.keys.clear();
+            let mut cursor = 0;
+            loop {
+                let old = cursor;
+                match shape.next_string(&mut cursor) {
+                    Ok(Some(key)) if cursor == old + 1 && cursor <= 64 => {
+                        self.keys.push(key.into())
+                    }
+                    Ok(None) if cursor == old => break,
+                    _ => return,
+                }
+            }
+            self.layout = id;
+        }
+        // Only cache a terminal, empty prototype chain. Ordinary writes
+        // to a watched prototype revoke the epoch. A miss resumes at the
+        // exact current cursor and rechecks inherited properties.
+        let epoch = PROTOTYPE_EPOCH.get();
+        if epoch != self.epoch && epoch != u64::MAX {
+            self.epoch = 0;
+            if let Some(proto) = data.shape().shared_prototype() {
+                if !proto.is_ordinary() {
+                    return;
+                }
+                let Ok(proto) = proto.try_borrow() else {
+                    return;
+                };
+                if proto.shape().prototype().is_some()
+                    || proto.properties().index_property_keys().next().is_some()
+                    || proto.shape().has_enumerable_string()
+                {
+                    return;
+                }
+                proto.watched.set(true);
+            }
+            self.epoch = epoch;
+        }
+        record.enumeration.first = Some(shape.clone());
+        record.enumeration.native_layout = id;
+    }
+}

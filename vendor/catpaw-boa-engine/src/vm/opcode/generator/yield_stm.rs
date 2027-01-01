@@ -23,8 +23,8 @@ impl GeneratorYield {
         value: RegisterOperand,
         context: &mut Context,
     ) -> ControlFlow<CompletionRecord> {
-        let value = context.vm.get_register(value.into());
-        context.vm.set_return_value(value.clone());
+        let value = context.vm.get_register(value.into()).clone();
+        context.vm.set_return_value(value);
         context.handle_yield()
     }
 }

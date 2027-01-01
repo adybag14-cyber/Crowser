@@ -28,7 +28,9 @@ pub(crate) struct ForInIterator {
     // The initial shared shape is also an immutable snapshot of the
     // original named properties. A cursor avoids building both a key
     // vector and a visited set on the common, single-object path.
-    first: Option<(crate::object::shape::SharedShape, usize)>,
+    pub(crate) first: Option<crate::object::shape::SharedShape>,
+    pub(crate) cursor: usize,
+    pub(crate) native_layout: u32,
 }
 
 #[derive(Debug, Default, Clone, Finalize, Trace)]
@@ -58,13 +60,13 @@ impl ForInIterator {
             if data.properties().index_property_keys().next().is_some() {
                 return Err(());
             }
-            self.first = Some((shape.clone(), 0));
+            self.first = Some(shape.clone());
         }
-        let (original, cursor) = self.first.as_mut().expect("initialized above");
+        let original = self.first.as_mut().expect("initialized above");
         if original.layout_id() != shape.layout_id() {
             return Err(());
         }
-        if let Some(name) = original.next_string(cursor)? {
+        if let Some(name) = original.next_string(&mut self.cursor)? {
             return Ok(Some(name.into()));
         }
         // Prototype properties can change even when the receiver does not.
@@ -93,11 +95,12 @@ impl ForInIterator {
     ) -> JsResult<Option<JsValue>> {
         // The ordinary path needs only a shape and cursor. Allocate the
         // descriptor snapshot and visited sets only after a guard fails.
+        self.native_layout = 0;
         let slow = self.slow.get_or_insert_default();
-        if let Some((original, cursor)) = self.first.take() {
+        if let Some(original) = self.first.take() {
             slow.remaining_keys = original.keys();
             slow.visited_keys
-                .extend(slow.remaining_keys.drain(..cursor));
+                .extend(slow.remaining_keys.drain(..self.cursor));
             slow.remaining_keys.reverse();
             slow.snapshot = true;
         }

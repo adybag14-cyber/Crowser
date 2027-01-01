@@ -29,11 +29,11 @@ use boa_gc::{Finalize, Trace};
 /// [spec]: https://tc39.es/ecma262/#sec-array-iterator-objects
 #[derive(Debug, Clone, Finalize, Trace, JsData)]
 pub(crate) struct ArrayIterator {
-    array: JsObject,
-    next_index: u64,
+    pub(crate) array: JsObject,
+    pub(crate) next_index: u64,
     #[unsafe_ignore_trace]
-    kind: PropertyNameKind,
-    done: bool,
+    pub(crate) kind: PropertyNameKind,
+    pub(crate) done: bool,
 }
 
 impl IntrinsicObject for ArrayIterator {

@@ -1083,8 +1083,9 @@ pub(crate) fn function_call(
         } else if this.is_null_or_undefined() {
             context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
             let this: JsValue = context.realm().global_this().clone().into();
-            context.vm.stack.set_this(
-                context.vm.frames.last().js_expect("frame must exist")?,
+            let vm: &mut crate::vm::Vm = &mut context.vm;
+            vm.stack.set_this(
+                vm.frames.last().js_expect("frame must exist")?,
                 this.clone(),
             );
             ThisBindingStatus::Initialized(this)
@@ -1094,8 +1095,9 @@ pub(crate) fn function_call(
                 .js_expect("conversion cannot fail")?
                 .into();
             context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
-            context.vm.stack.set_this(
-                context.vm.frames.last().js_expect("frame must exist")?,
+            let vm: &mut crate::vm::Vm = &mut context.vm;
+            vm.stack.set_this(
+                vm.frames.last().js_expect("frame must exist")?,
                 this.clone(),
             );
             ThisBindingStatus::Initialized(this)
@@ -1276,8 +1278,9 @@ fn function_construct(
     }
 
     let context = context.context();
-    context.vm.stack.set_this(
-        context.vm.frames.last().js_expect("frame must exist")?,
+    let vm: &mut crate::vm::Vm = &mut context.vm;
+    vm.stack.set_this(
+        vm.frames.last().js_expect("frame must exist")?,
         this.map(JsValue::new).unwrap_or_default(),
     );
 

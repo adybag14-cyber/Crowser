@@ -97,8 +97,8 @@ pub(crate) struct SetAccumulator;
 impl SetAccumulator {
     #[inline(always)]
     pub(crate) fn operation(register: RegisterOperand, context: &mut Context) {
-        let value = context.vm.get_register(register.into());
-        context.vm.set_return_value(value.clone());
+        let value = context.vm.get_register(register.into()).clone();
+        context.vm.set_return_value(value);
     }
 }
 
@@ -118,8 +118,8 @@ pub(crate) struct Move;
 impl Move {
     #[inline(always)]
     pub(crate) fn operation((dst, src): (RegisterOperand, RegisterOperand), context: &mut Context) {
-        let value = context.vm.get_register(src.into());
-        context.vm.set_register(dst.into(), value.clone());
+        let value = context.vm.get_register(src.into()).clone();
+        context.vm.set_register(dst.into(), value);
     }
 }
 
@@ -160,8 +160,8 @@ pub(crate) struct PushFromRegister;
 impl PushFromRegister {
     #[inline(always)]
     pub(crate) fn operation(dst: RegisterOperand, context: &mut Context) {
-        let value = context.vm.get_register(dst.into());
-        context.vm.stack.push(value.clone());
+        let value = context.vm.get_register(dst.into()).clone();
+        context.vm.stack.push(value);
     }
 }
 
@@ -181,9 +181,8 @@ pub(crate) struct SetRegisterFromAccumulator;
 impl SetRegisterFromAccumulator {
     #[inline(always)]
     pub(crate) fn operation(register: RegisterOperand, context: &mut Context) {
-        context
-            .vm
-            .set_register(register.into(), context.vm.get_return_value());
+        let value = context.vm.get_return_value();
+        context.vm.set_register(register.into(), value);
     }
 }
 

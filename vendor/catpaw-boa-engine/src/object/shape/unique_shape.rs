@@ -47,6 +47,10 @@ pub(crate) struct Initializer {
 }
 
 impl UniqueShape {
+    #[allow(dead_code)]
+    pub(crate) const ID_OFFSET: usize =
+        boa_gc::GcBox::<Inner>::VALUE_OFFSET + std::mem::offset_of!(Inner, layout_id);
+
     pub(crate) fn defer(&self, pending: Gc<GcRefCell<Option<Initializer>>>) {
         *self.inner.pending.borrow_mut() = Some(pending);
     }
