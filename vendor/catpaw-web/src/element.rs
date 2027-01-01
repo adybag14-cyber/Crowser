@@ -116,7 +116,7 @@ fn attribute_changed(
     if local == "style" && namespace.unwrap_or_default().is_empty() {
         crate::csp::style_attribute(cx.page, el);
     }
-    if local.starts_with("on") {
+    if namespace.is_none() && local.starts_with("on") {
         cx.dom_mut().note_on_attr();
         events::content_handler_changed(cx.page, el, local);
     }
@@ -207,14 +207,17 @@ fn attribute_changed(
         "type" => cx.dom().is_html_element(el, "object") || cx.dom().is_html_element(el, "embed"),
         _ => false,
     };
-    if frame_change {
+    if frame_change && namespace.is_none() {
         if crate::frames::is_frame_element(&cx.dom(), el) {
             crate::frames::iframe_changed(cx.page, el);
         } else if cx.page.frames.child_of(el).is_some() {
             crate::frames::subtree_removed(cx.page, el);
         }
     }
-    if matches!(local, "width" | "height") && cx.dom().is_html_element(el, "canvas") {
+    if namespace.is_none()
+        && matches!(local, "width" | "height")
+        && cx.dom().is_html_element(el, "canvas")
+    {
         crate::canvas::size_changed(cx.page, el);
     }
     if matches!(local, "multiple" | "size")
@@ -338,6 +341,7 @@ pub(crate) fn remove_attr(cx: &mut Cx<'_>, el: NodeId, local: &str) {
         .element_mut(el)
         .and_then(|data| data.remove_attr(local));
     if let Some(removed) = removed {
+        attributes::removed(cx.page, el, "", local, &removed.value);
         attribute_changed(cx, el, local, None, Some(removed.value));
     }
 }
@@ -383,6 +387,7 @@ pub(crate) fn validate_and_extract(
 ) -> Fallible<QualName> {
     let namespace = namespace.filter(|ns| !ns.is_empty());
     let (prefix, local) = match qualified_name.split_once(':') {
+        Some(("", _)) if for_element => return Err(invalid_name(qualified_name)),
         Some((prefix, local)) if !prefix.is_empty() => (Some(prefix), local),
         _ => (None, qualified_name),
     };
@@ -416,8 +421,8 @@ pub(crate) fn validate_and_extract(
 }
 
 /// The name to look attributes up by: lowercased for HTML elements.
-fn lookup_name(el: &ElementData, mut qualified_name: String) -> String {
-    if el.is_html() {
+fn lookup_name(dom: &Dom, node: NodeId, mut qualified_name: String) -> String {
+    if dom.element(node).is_some_and(ElementData::is_html) && node::in_html_document(dom, node) {
         qualified_name.make_ascii_lowercase();
     }
     qualified_name
@@ -1326,8 +1331,8 @@ impl web::ElementImpl for Web {
         this: NodeId,
         qualified_name: String,
     ) -> Fallible<Option<String>> {
+        let name = lookup_name(&cx.dom(), this, qualified_name);
         with_element(cx, this, |el| {
-            let name = lookup_name(el, qualified_name);
             el.attrs
                 .iter()
                 .find(|a| attr_matches(a, &name))
@@ -1424,8 +1429,8 @@ impl web::ElementImpl for Web {
         }
         let (local, namespace, old) = {
             let mut dom = cx.dom_mut();
+            let name = lookup_name(&dom, this, qualified_name);
             let el = dom.element_mut(this).ok_or_else(stale)?;
-            let name = lookup_name(el, qualified_name);
             match el.attrs.iter_mut().find(|a| attr_matches(a, &name)) {
                 Some(existing) => {
                     let old = std::mem::replace(&mut existing.value, value);
@@ -1475,14 +1480,21 @@ impl web::ElementImpl for Web {
     fn remove_attribute(cx: &mut Cx<'_>, this: NodeId, qualified_name: String) -> Fallible<()> {
         let removed = {
             let mut dom = cx.dom_mut();
+            let name = lookup_name(&dom, this, qualified_name);
             let el = dom.element_mut(this).ok_or_else(stale)?;
-            let name = lookup_name(el, qualified_name);
             el.attrs
                 .iter()
                 .position(|a| attr_matches(a, &name))
                 .map(|i| el.attrs.remove(i))
         };
         if let Some(removed) = removed {
+            attributes::removed(
+                cx.page,
+                this,
+                &removed.name.ns,
+                &removed.name.local,
+                &removed.value,
+            );
             let namespace = (!removed.name.ns.is_empty()).then(|| removed.name.ns.to_string());
             attribute_changed(
                 cx,
@@ -1511,6 +1523,7 @@ impl web::ElementImpl for Web {
                 .map(|i| el.attrs.remove(i))
         };
         if let Some(removed) = removed {
+            attributes::removed(cx.page, this, &ns, &local_name, &removed.value);
             let namespace = (!ns.is_empty()).then_some(ns.as_str());
             attribute_changed(cx, this, &local_name, namespace, Some(removed.value));
         }
@@ -1543,8 +1556,8 @@ impl web::ElementImpl for Web {
     }
 
     fn has_attribute(cx: &mut Cx<'_>, this: NodeId, qualified_name: String) -> Fallible<bool> {
+        let name = lookup_name(&cx.dom(), this, qualified_name);
         with_element(cx, this, |el| {
-            let name = lookup_name(el, qualified_name);
             el.attrs.iter().any(|a| attr_matches(a, &name))
         })
     }
@@ -2711,6 +2724,8 @@ mod tests {
         assert!(is_valid_attribute_name("data-x"));
         assert!(!is_valid_attribute_name("a=b"));
         assert!(validate_and_extract(None, "svg:rect", true).is_err());
+        assert!(validate_and_extract(Some("urn:x".into()), ":foo", true).is_err());
+        assert!(validate_and_extract(Some("urn:x".into()), "a::foo", true).is_ok());
         assert!(validate_and_extract(Some(XML_NS.into()), "xml:lang", false).is_ok());
         assert!(validate_and_extract(Some("urn:x".into()), "xmlns", false).is_err());
     }

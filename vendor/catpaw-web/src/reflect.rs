@@ -30,7 +30,7 @@ pub(crate) fn parse_float(input: &str) -> Option<f64> {
         i += 1;
     }
     let mut seen_digit = i > int_start;
-    if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+    if bytes.get(i) == Some(&b'.') {
         i += 1;
         while bytes.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;
@@ -67,6 +67,17 @@ pub fn get_string(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String>
         return Ok(crate::overlays::command(&cx.dom(), this));
     }
     let value = element::get_attr(cx, this, attr);
+    if attr == "autocomplete" {
+        let dom = cx.dom();
+        let hidden = dom.is_html_element(this, "input")
+            && dom
+                .attr(this, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+        return Ok(crate::forms::autocomplete(
+            value.as_deref().unwrap_or_default(),
+            hidden,
+        ));
+    }
     if attr == "label" && value.is_none() && cx.dom().is_html_element(this, "option") {
         return Ok(crate::forms::option_text(&cx.dom(), this));
     }
@@ -191,8 +202,18 @@ pub fn get_unsigned_long(
     let positive = limit != "none";
     let default = if positive && default == 0 { 1 } else { default };
     let minimum = if positive { 1 } else { 0 };
-    let parsed = element::get_attr(cx, this, attr)
-        .and_then(|v| parse_integer(&v))
+    let parsed = element::get_attr(cx, this, attr).and_then(|v| parse_integer(&v));
+    // Table spans have their own clamped range. Only rowspan allows
+    // zero, meaning all remaining rows in the group.
+    if matches!(attr, "span" | "colspan" | "rowspan") {
+        let (min, max) = if attr == "rowspan" {
+            (0, 65534)
+        } else {
+            (1, 1000)
+        };
+        return Ok(parsed.filter(|v| *v >= 0).unwrap_or(1).clamp(min, max) as u32);
+    }
+    let parsed = parsed
         .filter(|v| (minimum..=i64::from(MAX_REFLECTED)).contains(v))
         .map(|v| v as u32);
     Ok(parsed.unwrap_or(default))
@@ -240,7 +261,9 @@ pub fn set_double(
     if limit != "none" && value <= 0.0 {
         return Ok(());
     }
-    element::set_attr(cx, this, attr, value.to_string())
+    // Use the same shortest decimal and exponent thresholds as Web IDL.
+    let serialized = cx.script.to_dom_string(&catpaw_js::Value::Number(value))?;
+    element::set_attr(cx, this, attr, serialized)
 }
 
 /// A URL attribute: the value resolved against the document base URL, or the
@@ -302,6 +325,8 @@ mod tests {
         assert_eq!(parse_float(" -2e3x"), Some(-2000.0));
         assert_eq!(parse_float(".5"), Some(0.5));
         assert_eq!(parse_float("5."), Some(5.0));
+        assert_eq!(parse_float("1.e2tail"), Some(100.0));
+        assert_eq!(parse_float(".e2"), None);
         assert_eq!(parse_float("1e"), Some(1.0));
         assert_eq!(parse_float("abc"), None);
     }

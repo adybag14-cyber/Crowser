@@ -191,6 +191,30 @@ fn erase(cx: &mut Cx<'_>, element: NodeId, namespace: &str, local: &str) -> Fall
     )
 }
 
+/// A removed attribute stops following the element immediately. A later
+/// attribute with the same expanded name must get a different wrapper.
+pub(crate) fn removed(
+    page: &PageState,
+    element: NodeId,
+    namespace: &str,
+    local: &str,
+    value: &str,
+) {
+    let mut known = page.attrs.known.borrow_mut();
+    if known.is_empty() {
+        return;
+    }
+    let Some(id) = known.remove(&(element, namespace.to_owned(), local.to_owned())) else {
+        return;
+    };
+    let document = page.dom.borrow().owner_document(element);
+    page.try_with::<AttrObject, _>(id, |attr| {
+        attr.element = None;
+        attr.document = document;
+        attr.value = value.to_owned();
+    });
+}
+
 /// Takes the attribute behind `attr` off `element`, leaving the object on
 /// its own with the value the attribute had.
 fn detach(cx: &mut Cx<'_>, element: NodeId, attr: ObjectId) -> Fallible<()> {
@@ -244,9 +268,10 @@ pub(crate) fn set(cx: &mut Cx<'_>, element: NodeId, attr: ObjectId) -> Fallible<
     }
     if let Some(old) = old {
         // The object of the attribute being replaced keeps its value.
-        let value = see(cx, old)?.value;
+        let previous = see(cx, old)?;
         cx.page.with::<AttrObject, _>(old, |a| {
-            a.value = value;
+            a.value = previous.value;
+            a.document = previous.document;
             a.element = None;
         })?;
     }

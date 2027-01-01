@@ -41,8 +41,10 @@ pub fn parse_cookie_date(text: &str) -> Option<f64> {
             day = digits.parse().ok();
             continue;
         }
-        if month.is_none() && token.len() >= 3 {
-            let name = token[..3].to_ascii_lowercase();
+        if month.is_none()
+            && let Some(prefix) = token.get(..3)
+        {
+            let name = prefix.to_ascii_lowercase();
             let months = [
                 "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
             ];
@@ -55,7 +57,7 @@ pub fn parse_cookie_date(text: &str) -> Option<f64> {
             let mut y: i64 = digits.parse().ok()?;
             if (70..=99).contains(&y) {
                 y += 1900;
-            } else if (0..=69).contains(&y) && digits.len() <= 2 {
+            } else if (0..=69).contains(&y) {
                 y += 2000;
             }
             year = Some(y);
@@ -63,6 +65,15 @@ pub fn parse_cookie_date(text: &str) -> Option<f64> {
     }
     let ((h, m, s), day, month, year) = (time?, day?, month?, year?);
     if !(1..=31).contains(&day) || year < 1601 || h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    let max_day = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > max_day {
         return None;
     }
     // Days from the civil date (Howard Hinnant's algorithm).
@@ -84,27 +95,34 @@ pub fn parse_cookie_date(text: &str) -> Option<f64> {
 /// already or the date does not parse.
 pub fn relative_expiry(cookie: &str, now_ms: f64) -> String {
     let parts: Vec<&str> = cookie.split(';').collect();
-    let attribute = |name: &str| {
-        parts.iter().skip(1).position(|p| {
-            p.trim()
-                .split('=')
-                .next()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
-        })
-    };
-    if attribute("max-age").is_some() {
-        return cookie.to_string();
+    // Use the last successfully parsed Expires. An earlier duplicate
+    // must not become a Max-Age that overrides a later expiry date.
+    let mut expiry = None;
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        let value = value.trim_matches([' ', '\t']);
+        if value.len() > 1024 {
+            continue;
+        }
+        if name.trim().eq_ignore_ascii_case("max-age") {
+            let digits = value.strip_prefix('-').unwrap_or(value);
+            if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+                return cookie.to_string();
+            }
+        } else if name.trim().eq_ignore_ascii_case("expires")
+            && let Some(date) = parse_cookie_date(value)
+        {
+            expiry = Some((i, date));
+        }
     }
-    let Some(i) = attribute("expires") else {
-        return cookie.to_string();
-    };
-    let value = parts[i + 1].split_once('=').map(|(_, v)| v).unwrap_or("");
-    let Some(expires) = parse_cookie_date(value) else {
+    let Some((i, expires)) = expiry else {
         return cookie.to_string();
     };
     let seconds = ((expires - now_ms) / 1000.0).floor() as i64;
     let mut out: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
-    out[i + 1] = format!(" max-age={}", seconds.max(0));
+    out[i] = format!(" max-age={}", seconds.max(0));
     out.join(";")
 }
 
@@ -123,11 +141,21 @@ mod tests {
             Some(1_445_412_480_000.0)
         );
         assert_eq!(parse_cookie_date("not a date"), None);
+        assert_eq!(parse_cookie_date("😃"), None);
+        assert_eq!(parse_cookie_date("29 Feb 2023 00:00:00"), None);
+        assert!(parse_cookie_date("29 Feb 2024 00:00:00").is_some());
     }
 
     #[test]
     fn expiry_is_counted_on_the_page_clock() {
         let now = parse_cookie_date("Mon, 21 Sep 2026 12:00:00 GMT").unwrap();
+        assert_eq!(
+            relative_expiry(
+                "x=1; Expires=01 Jan 1970 00:00:00; Expires=21 Sep 2026 12:10:00; Expires=bad",
+                now
+            ),
+            "x=1; Expires=01 Jan 1970 00:00:00; max-age=600; Expires=bad"
+        );
         assert_eq!(
             relative_expiry(
                 "session=bob; expires=Mon, 21 Sep 2026 12:10:00 GMT; path=/",

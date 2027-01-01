@@ -114,6 +114,164 @@ pub struct CookieEntry {
     pub same_site: Option<String>,
 }
 
+// RFC 6265bis, the Set-Cookie parsing algorithm. This precedes whitespace
+// trimming and parsing *any* attribute, including ignored or duplicate ones.
+fn contains_cookie_ctl(field: &[u8]) -> bool {
+    field.iter().any(|&b| matches!(b, 0..=8 | 10..=31 | 127))
+}
+
+/// The wire format omits the equals sign when the cookie name is empty.
+fn cookie_pair(cookie: &StoredCookie) -> String {
+    if cookie.name().is_empty() {
+        cookie.value().to_owned()
+    } else {
+        format!("{}={}", cookie.name(), cookie.value())
+    }
+}
+
+// cookie::Cookie::parse requires a name. Parse attributes with a temporary
+// name and restore the empty name before looking up the cookie in the jar.
+fn parse_raw(text: &str) -> Option<RawCookie<'static>> {
+    let pair = text.split(';').next()?;
+    let value = match pair.split_once('=') {
+        Some((name, _)) if !name.trim_matches([' ', '\t']).is_empty() => {
+            return RawCookie::parse(text.to_owned()).ok();
+        }
+        Some((_, value)) => value,
+        None => pair,
+    };
+    let value = value.trim_matches([' ', '\t']);
+    if value.is_empty() {
+        return None;
+    }
+    let mut cookie = RawCookie::parse(format!("_={value}{}", &text[pair.len()..])).ok()?;
+    cookie.set_name("");
+    Some(cookie)
+}
+
+/// RFC 6265 section 5.1.1 scans independent tokens. In particular the month
+/// can precede the day, and the time can precede the year (asctime).
+fn http_cookie_date(value: &str) -> Option<cookie::time::OffsetDateTime> {
+    use cookie::time::{Date, Month, Time};
+    let mut day = None;
+    let mut month = None;
+    let mut year = None;
+    let mut clock = None;
+    let delim = |c| matches!(c, '\t' | ' '..='/' | ';'..='@' | '['..='\u{60}' | '{'..='~');
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    for token in value.split(delim).filter(|s| !s.is_empty()) {
+        if clock.is_none()
+            && let Some((h, ms)) = token.split_once(':')
+            && let Some((m, s)) = ms.split_once(':')
+            && [h, m]
+                .iter()
+                .all(|s| (1..=2).contains(&s.len()) && digits(s) == s.len())
+            && (1..=2).contains(&digits(s))
+        {
+            clock = Some(
+                Time::from_hms(
+                    h.parse().ok()?,
+                    m.parse().ok()?,
+                    s[..digits(s)].parse().ok()?,
+                )
+                .ok()?,
+            );
+            continue;
+        }
+        let num = &token[..digits(token)];
+        if day.is_none() && (1..=2).contains(&num.len()) {
+            day = Some(num.parse().ok()?);
+        } else if month.is_none()
+            && let Some(prefix) = token.get(..3)
+            && let Some(i) = [
+                "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+            ]
+            .iter()
+            .position(|name| prefix.eq_ignore_ascii_case(name))
+        {
+            month = Some(Month::try_from(i as u8 + 1).ok()?);
+        } else if year.is_none() && (2..=4).contains(&num.len()) {
+            year = Some(match num.parse::<i32>().ok()? {
+                y @ 0..=69 => y + 2000,
+                y @ 70..=99 => y + 1900,
+                y => y,
+            });
+        }
+    }
+    let date = Date::from_calendar_date(year.filter(|y| *y >= 1601)?, month?, day?).ok()?;
+    Some(date.with_time(clock?).assume_utc())
+}
+
+fn parse_field(url: &Url, text: &str) -> Option<RawCookie<'static>> {
+    let mut parts = text.split(';');
+    let mut field = parts.next()?.to_owned();
+    let mut expires = None;
+    for attr in parts {
+        let (name, value) = attr.split_once('=').unwrap_or((attr, ""));
+        let value = value.trim_matches([' ', '\t']);
+        if value.len() > 1024 {
+            continue;
+        }
+        if name
+            .trim_matches([' ', '\t'])
+            .eq_ignore_ascii_case("expires")
+        {
+            expires = http_cookie_date(value).or(expires);
+            continue;
+        }
+        field.push(';');
+        field.push_str(attr);
+    }
+    let mut cookie = parse_raw(&field)?;
+    if let Some(date) = expires {
+        cookie.set_expires(date);
+    }
+    accepts_cookie(url, &cookie).then_some(cookie)
+}
+
+/// Check the original attributes, before the store supplies a default path
+/// or normalizes Domain. A prefix is matched ASCII case-insensitively.
+fn accepts_cookie(url: &Url, cookie: &RawCookie<'_>) -> bool {
+    if cookie.name().len() + cookie.value().len() > 4096 {
+        return false;
+    }
+    let secure = cookie.secure() == Some(true);
+    if secure && !matches!(url.scheme(), "https" | "wss") {
+        // Match the jar's secure handling of local development origins.
+        let local = match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if !local {
+            return false;
+        }
+    }
+    let nameless = cookie.name().is_empty();
+    let name = if nameless {
+        cookie.value()
+    } else {
+        cookie.name()
+    };
+    if !name.starts_with("__") {
+        return true;
+    }
+    let prefixed = |prefix: &str| {
+        name.get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    };
+    let host = prefixed("__Host-");
+    let http = prefixed("__Http-") || prefixed("__Host-Http-");
+    if (host || http || prefixed("__Secure-")) && (nameless || !secure) {
+        return false;
+    }
+    if host && (cookie.domain().is_some() || cookie.path() != Some("/")) {
+        return false;
+    }
+    !http || cookie.http_only() == Some(true)
+}
+
 impl CookieJar {
     pub fn new() -> Self {
         Self::default()
@@ -129,7 +287,7 @@ impl CookieJar {
         let pairs: Vec<String> = jar
             .sorted(jar.store.matches(url))
             .into_iter()
-            .map(|c| format!("{}={}", c.name(), c.value()))
+            .map(cookie_pair)
             .collect();
         if pairs.is_empty() {
             None
@@ -142,8 +300,11 @@ impl CookieJar {
     pub fn store_response(&self, url: &Url, headers: &HeaderMap) {
         let mut jar = self.lock();
         for value in headers.get_all(SET_COOKIE) {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            if let Ok(cookie) = RawCookie::parse(text) {
+            if contains_cookie_ctl(value.as_bytes()) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(value.as_bytes());
+            if let Some(cookie) = parse_field(url, &text) {
                 jar.insert(&cookie, url);
             }
         }
@@ -161,7 +322,7 @@ impl CookieJar {
             .collect();
         jar.sorted(visible)
             .into_iter()
-            .map(|c| format!("{}={}", c.name(), c.value()))
+            .map(cookie_pair)
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -169,7 +330,10 @@ impl CookieJar {
     /// Stores a cookie set by script (`document.cookie = "..."`). Script
     /// cannot create `HttpOnly` cookies; such a string is ignored.
     pub fn store_from_script(&self, url: &Url, cookie: &str) {
-        let Ok(parsed) = RawCookie::parse(cookie.to_string()) else {
+        if contains_cookie_ctl(cookie.as_bytes()) {
+            return;
+        }
+        let Some(parsed) = parse_field(url, cookie) else {
             return;
         };
         if parsed.http_only().unwrap_or(false) {
@@ -225,14 +389,17 @@ impl CookieJar {
     /// Adds the cookies of a jar saved with [`CookieJar::to_json`], as if
     /// created in the order they are listed.
     pub fn load_json(&self, json: &str) -> Result<usize, String> {
-        let loaded: Vec<StoredCookie> =
-            serde_json::from_str(json).map_err(|e| format!("reading the cookie file: {e}"))?;
+        let loaded = serde_json::from_str::<Vec<SavedCookie>>(json)
+            .map_err(|e| format!("reading the cookie file: {e}"))?
+            .into_iter()
+            .map(SavedCookie::restore)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut jar = self.lock();
         // Restore the original absolute expiration, not a fresh Max-Age.
         // An expired replacement may still contain the previous raw value.
         let mut count = 0;
         for cookie in loaded.into_iter().filter(|c| !c.is_expired()) {
-            let url = cookie_url(&cookie);
+            let url = cookie_url(&cookie.domain, &cookie);
             jar.insert_stored(cookie, &url);
             count += 1;
         }
@@ -290,9 +457,53 @@ impl CookieJar {
     }
 }
 
+// cookie_store writes an empty-name cookie as "=value", but the upstream
+// deserializer requires a nonempty name. Keep its ordinary format and
+// restore the same path, domain and absolute expiration in either case.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedCookie {
+    Regular(StoredCookie),
+    Nameless {
+        raw_cookie: String,
+        path: cookie_store::CookiePath,
+        domain: cookie_store::CookieDomain,
+        expires: cookie_store::CookieExpiration,
+    },
+}
+
+impl SavedCookie {
+    fn restore(self) -> Result<StoredCookie, String> {
+        match self {
+            Self::Regular(cookie) => Ok(cookie),
+            Self::Nameless {
+                raw_cookie,
+                path,
+                domain,
+                expires,
+            } => {
+                let raw = parse_raw(&raw_cookie)
+                    .filter(|c| {
+                        raw_cookie.starts_with('=')
+                            && c.name().is_empty()
+                            && !contains_cookie_ctl(raw_cookie.as_bytes())
+                    })
+                    .ok_or("invalid cookie in cookie file")?;
+                let url = cookie_url(&domain, &raw);
+                let mut cookie = cookie_store::Cookie::try_from_raw_cookie(&raw, &url)
+                    .map_err(|e| format!("reading the cookie file: {e}"))?;
+                cookie.domain = domain;
+                cookie.path = path;
+                cookie.expires = expires;
+                Ok(cookie)
+            }
+        }
+    }
+}
+
 /// A URL the cookie would have been set from, for re-inserting it.
-fn cookie_url(cookie: &cookie_store::Cookie<'_>) -> Url {
-    let domain = match &cookie.domain {
+fn cookie_url(domain: &cookie_store::CookieDomain, cookie: &RawCookie<'_>) -> Url {
+    let domain = match domain {
         cookie_store::CookieDomain::HostOnly(host) | cookie_store::CookieDomain::Suffix(host) => {
             host.as_str()
         }
@@ -319,6 +530,89 @@ mod tests {
             headers.append(SET_COOKIE, HeaderValue::from_static(cookie));
         }
         jar.store_response(url, &headers);
+    }
+
+    #[test]
+    fn nameless_cookies_share_a_key_and_round_trip() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://example.test/a/b").unwrap();
+        set(
+            &jar,
+            &url,
+            &["first", "named=2", "=old=1", "=__Secure-x=1; Secure"],
+        );
+        assert_eq!(jar.request_header(&url).as_deref(), Some("old=1; named=2"));
+        jar.store_from_script(&url, "third");
+        jar.store_from_script(&url, "=");
+        let restored = CookieJar::new();
+        assert_eq!(restored.load_json(&jar.to_json()).unwrap(), 2);
+        assert_eq!(restored.script_header(&url), "third; named=2");
+        assert_eq!(restored.entries()[0].name, "");
+        restored.store_from_script(&url, "expired; Max-Age=0");
+        assert_eq!(restored.script_header(&url), "named=2");
+    }
+
+    #[test]
+    fn expiry_tokens_and_attribute_lengths() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://example.test/a/b").unwrap();
+        set(
+            &jar,
+            &url,
+            &[
+                "a=1; Expires=Thu Apr 10 1980 16:33:12 GMT-0700 (PDT)",
+                "b=2; expires=Fri Jan 01 03:14:07 2038",
+                "c=3; Expires=Thu Apr 10 1980 16:33:12 GMT; Max-Age=1000",
+            ],
+        );
+        assert_eq!(jar.script_header(&url), "b=2; c=3");
+        jar.store_from_script(&url, &format!("d=4; Domain={}", "x".repeat(1025)));
+        assert_eq!(jar.script_header(&url), "b=2; c=3; d=4");
+    }
+
+    #[test]
+    fn controls_in_any_part_reject_the_field_before_parsing() {
+        let url = Url::parse("https://example.test/").unwrap();
+        let jar = CookieJar::new();
+        for code in (0..=31u8).chain([127]).filter(|&b| b != b'\t') {
+            for field in ["a#=b", "a=b#", "a=b; Path=/#; Path=/", "a=b; ignored=#"] {
+                let value = field.replace('#', &char::from(code).to_string());
+                jar.store_from_script(&url, &value);
+                assert!(jar.is_empty(), "{value:?}");
+            }
+        }
+        // HeaderMap already rejects most controls. HTAB is allowed.
+        set(&jar, &url, &["a=1; Path=/\t", "b=2; Ignored=\t"]);
+        assert_eq!(jar.script_header(&url), "a=1; b=2");
+        jar.store_from_script(&url, "a=; Max-Age=0; Ignored=\x7f");
+        assert_eq!(jar.script_header(&url), "a=1; b=2");
+    }
+
+    #[test]
+    fn prefixes_require_explicit_attributes_for_http_and_script() {
+        let jar = CookieJar::new();
+        let url = Url::parse("https://example.test/").unwrap();
+        let http = Url::parse("http://example.test/").unwrap();
+        for field in [
+            "__Host-a=x; Secure",
+            "__Host-a=x; Secure; Path=/; Domain=example.test",
+            "__hOSt-a=x; Secure; Path=/path",
+            "__sEcUrE-a=x; Path=/",
+            "__HTTP-a=x; Secure",
+            "__Host-Http-a=x; Secure; Path=/",
+        ] {
+            set(&jar, &url, &[field]);
+            jar.store_from_script(&url, field);
+        }
+        set(&jar, &http, &["__Secure-a=x; Secure"]);
+        assert!(jar.is_empty());
+        set(&jar, &url, &["__Host-Http-a=1; Secure; HttpOnly; Path=/"]);
+        jar.store_from_script(&url, "__Host-b=2; Path=/; Secure");
+        assert_eq!(
+            jar.request_header(&url).unwrap(),
+            "__Host-Http-a=1; __Host-b=2"
+        );
+        assert_eq!(jar.script_header(&url), "__Host-b=2");
     }
 
     #[test]

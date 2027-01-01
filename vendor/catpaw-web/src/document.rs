@@ -20,6 +20,21 @@ use crate::{Web, events, implementation, node, scripting, window};
 
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 
+/// XML 1.0 (Fifth Edition), productions [4], [4a] and [5]. PI targets
+/// use XML Name even in HTML documents, unlike element local names.
+fn is_xml_name(name: &str) -> bool {
+    fn start(c: char) -> bool {
+        matches!(c, ':' | '_' | 'a'..='z' | 'A'..='Z' |
+            '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' |
+            '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' |
+            '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' |
+            '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(start) && chars.all(|c| start(c) ||
+        matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
+}
+
 fn html_element(dom: &Dom, document: NodeId) -> Option<NodeId> {
     dom.child_elements(document)
         .next()
@@ -256,6 +271,8 @@ fn url(cx: &Cx<'_>, document: NodeId) -> String {
 fn charset(cx: &Cx<'_>, document: NodeId) -> String {
     if has_window(cx, document) {
         cx.page.document_state.borrow().charset.clone()
+    } else if let Some(peer) = crate::frames::peer_page(cx.page, document) {
+        peer.document_state.borrow().charset.clone()
     } else {
         "UTF-8".to_string()
     }
@@ -591,7 +608,7 @@ impl web::DocumentImpl for Web {
         target: String,
         data: String,
     ) -> Fallible<NodeId> {
-        if !is_valid_element_name(&target) {
+        if !is_xml_name(&target) {
             return Err(Exception::invalid_character(format!(
                 "'{target}' is not a valid processing instruction target"
             )));
@@ -787,13 +804,21 @@ impl web::DocumentImpl for Web {
         Ok(state
             .cookies
             .iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .map(|(k, v)| {
+                if k.is_empty() {
+                    v.clone()
+                } else {
+                    format!("{k}={v}")
+                }
+            })
             .collect::<Vec<_>>()
             .join("; "))
     }
 
     fn set_cookie(cx: &mut Cx<'_>, this: NodeId, value: String) -> Fallible<()> {
-        if !has_window(cx, this) {
+        // Reject the original field before expiry conversion can discard
+        // bytes. This also covers documents using the in-memory fallback.
+        if !has_window(cx, this) || crate::cookie_store::contains_cookie_ctl(&value) {
             return Ok(());
         }
         if let Some(net) = cx.page.net() {
@@ -805,16 +830,18 @@ impl web::DocumentImpl for Web {
         }
         // Without a network there is no jar: keep name=value pairs so that
         // scripts can read back what they wrote.
-        let pair = value.split(';').next().unwrap_or_default().trim();
+        let pair = value.split(';').next().unwrap_or_default();
         let (name, val) = pair.split_once('=').unwrap_or(("", pair));
-        if name.is_empty() && val.is_empty() {
+        let name = name.trim_matches([' ', '\t']);
+        let val = val.trim_matches([' ', '\t']);
+        if name.len() + val.len() > 4096 || (name.is_empty() && val.is_empty()) {
             return Ok(());
         }
         cx.page
             .document_state
             .borrow_mut()
             .cookies
-            .insert(name.trim().to_string(), val.trim().to_string());
+            .insert(name.to_string(), val.to_string());
         Ok(())
     }
 
@@ -1044,5 +1071,26 @@ impl web::DocumentOrShadowRootImpl for Web {
         } else {
             focused.or_else(|| body(&dom, this))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_xml_name;
+
+    #[test]
+    fn xml_processing_instruction_targets() {
+        for name in [
+            ":",
+            "xml:style",
+            "A\u{b7}\u{300}\u{203f}",
+            "\u{fffd}",
+            "\u{effff}",
+        ] {
+            assert!(is_xml_name(name), "{name}");
+        }
+        for name in ["", "0a", "A=", "a\u{d7}", "\u{37e}", "\u{b7}a", "\u{f0000}"] {
+            assert!(!is_xml_name(name), "{name}");
+        }
     }
 }

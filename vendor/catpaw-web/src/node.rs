@@ -356,12 +356,18 @@ pub(crate) fn insert(
             nodes_of(&dom, &node),
         )
     };
-    if nodes.is_empty() {
-        return;
-    }
     if is_fragment {
         for &n in nodes.iter() {
             remove(cx, n, true);
+        }
+        // Adopt the fragment too, even when it was empty. Its detached
+        // children are adopted individually below with their callbacks.
+        let document = cx.dom().owner_document(parent);
+        if cx.dom().owner_document(node) != document {
+            cx.dom_mut().adopt_subtree(node, document);
+        }
+        if nodes.is_empty() {
+            return;
         }
         mutation_observer::queue_child_list(cx.page, node, &[], &nodes, None, None);
     } else if attached {
@@ -853,7 +859,9 @@ pub(crate) fn clone_with_registry(
     let cdata = dom.node(node).cdata;
     let new = dom.create(kind);
     dom.node_mut(new).cdata = cdata;
-    dom.clone_shadow_tree(node, new, false);
+    // Clonable shadow roots include their own subtree independently of
+    // the light-DOM children (e.g. a partially selected range host).
+    dom.clone_shadow_tree(node, new, true);
     if is_template {
         let contents = dom.create_fragment(FragmentKind::TemplateContents { host: new });
         if let Some(el) = dom.element_mut(new) {
@@ -1209,14 +1217,17 @@ impl web::NodeImpl for Web {
                     break;
                 };
                 let suffix = data_of(cx, next)?;
+                // Empty siblings have endpoints too. Relocate them before
+                // removal even when there is no character data to append.
+                let index = *at.get_or_insert_with(|| {
+                    cx.dom()
+                        .children(parent)
+                        .position(|n| n == text)
+                        .unwrap_or_default() as u32
+                        + 1
+                });
+                let length = utf16_len(&suffix);
                 if !suffix.is_empty() {
-                    let index = *at.get_or_insert_with(|| {
-                        cx.dom()
-                            .children(parent)
-                            .position(|n| n == text)
-                            .unwrap_or_default() as u32
-                            + 1
-                    });
                     // Append one sibling, publish its old value and relocate
                     // UTF-16 endpoints before queuing that sibling's removal.
                     // Keep the growing string in the arena so a long run with
@@ -1231,7 +1242,6 @@ impl web::NodeImpl for Web {
                         body.push_str(&suffix);
                         len
                     };
-                    let length = utf16_len(&suffix);
                     crate::range::data_replaced(cx.page, text, prefix, 0, length);
                     {
                         let dom = cx.dom();
@@ -1239,9 +1249,9 @@ impl web::NodeImpl for Web {
                         mutation_observer::queue_character_data(cx.page, text, &body[..old_len]);
                     }
                     scripting::character_data_changed(cx, text);
-                    crate::range::merge_text(cx.page, parent, index, next, text, prefix);
-                    prefix = prefix.saturating_add(length);
                 }
+                crate::range::merge_text(cx.page, parent, index, next, text, prefix);
+                prefix = prefix.saturating_add(length);
                 remove(cx, next, false);
             }
         }

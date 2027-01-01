@@ -15,6 +15,92 @@ use crate::generated::{self as web, InterfaceId};
 use crate::page::{Cx, NavigationRequest, PageState};
 use crate::{Web, file_api, node};
 
+/// Return the IDL-exposed autofill value. The field name determines
+/// which optional prefixes are allowed. Only a final webauthn credential
+/// token may follow it. Hidden inputs wear the autofill anchor mantle.
+pub(crate) fn autocomplete(value: &str, hidden: bool) -> String {
+    let lower = value.to_ascii_lowercase();
+    let tokens: Vec<_> = lower.split_ascii_whitespace().collect();
+    let mut fields = tokens.as_slice();
+    if matches!(fields, ["on" | "off"]) {
+        return if hidden {
+            String::new()
+        } else {
+            fields[0].into()
+        };
+    }
+    if let Some((&"webauthn", rest)) = fields.split_last() {
+        if rest.is_empty() {
+            return "webauthn".into();
+        }
+        fields = rest;
+    }
+    let Some((&field, mut prefix)) = fields.split_last() else {
+        return String::new();
+    };
+    match field {
+        "tel" | "tel-country-code" | "tel-national" | "tel-area-code" | "tel-local"
+        | "tel-local-prefix" | "tel-local-suffix" | "tel-extension" | "email" | "impp" => {
+            if let [rest @ .., "home" | "work" | "mobile" | "fax" | "pager"] = prefix {
+                prefix = rest;
+            }
+        }
+        "name"
+        | "honorific-prefix"
+        | "given-name"
+        | "additional-name"
+        | "family-name"
+        | "honorific-suffix"
+        | "nickname"
+        | "username"
+        | "new-password"
+        | "current-password"
+        | "one-time-code"
+        | "organization-title"
+        | "organization"
+        | "street-address"
+        | "address-line1"
+        | "address-line2"
+        | "address-line3"
+        | "address-level4"
+        | "address-level3"
+        | "address-level2"
+        | "address-level1"
+        | "country"
+        | "country-name"
+        | "postal-code"
+        | "cc-name"
+        | "cc-given-name"
+        | "cc-additional-name"
+        | "cc-family-name"
+        | "cc-number"
+        | "cc-exp"
+        | "cc-exp-month"
+        | "cc-exp-year"
+        | "cc-csc"
+        | "cc-type"
+        | "transaction-currency"
+        | "transaction-amount"
+        | "language"
+        | "bday"
+        | "bday-day"
+        | "bday-month"
+        | "bday-year"
+        | "sex"
+        | "url"
+        | "photo" => {}
+        _ => return String::new(),
+    }
+    if let [rest @ .., "shipping" | "billing"] = prefix {
+        prefix = rest;
+    }
+    if prefix.is_empty() || matches!(prefix, [section] if section.starts_with("section-")) {
+        tokens.join(" ")
+    } else {
+        String::new()
+    }
+}
+
 fn is_html(dom: &Dom, el: NodeId, local: &str) -> bool {
     dom.is_html_element(el, local)
 }
@@ -1607,5 +1693,23 @@ impl web::FormDataEventImpl for Web {
             _ => None,
         })?;
         form_data.ok_or_else(|| Exception::invalid_state("the event has no form data"))
+    }
+}
+
+#[cfg(test)]
+mod autofill_tests {
+    use super::autocomplete;
+
+    #[test]
+    fn validates_order_and_field_category() {
+        assert_eq!(
+            autocomplete(" Section-X	Billing  HOME TEL WEBauthn", false),
+            "section-x billing home tel webauthn"
+        );
+        assert_eq!(autocomplete("on", true), "");
+        assert_eq!(autocomplete("OFF", false), "off");
+        assert_eq!(autocomplete("shipping home name", false), "");
+        assert_eq!(autocomplete("work billing email", false), "");
+        assert_eq!(autocomplete("off webauthn", false), "");
     }
 }

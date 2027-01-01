@@ -4,6 +4,10 @@ use crate::page::PageState;
 use catpaw_js::{Exception, Fallible};
 use url::Url;
 
+pub(crate) fn contains_cookie_ctl(field: &str) -> bool {
+    field.bytes().any(|b| matches!(b, 0..=8 | 10..=31 | 127))
+}
+
 pub struct Change {
     pub name: String,
     pub value: String,
@@ -71,10 +75,7 @@ pub fn set(page: &PageState, change: Change) -> Fallible<()> {
         max_age,
     } = change;
     let bad = || Exception::type_error("Invalid cookie attributes");
-    let invalid = |s: &str| {
-        s.bytes()
-            .any(|ch| matches!(ch,0..=8 | 10..=31 | 127 | b';'))
-    };
+    let invalid = |s: &str| contains_cookie_ctl(s) || s.contains(';');
     let lower = name.to_ascii_lowercase();
     if invalid(&name)
         || invalid(&value)

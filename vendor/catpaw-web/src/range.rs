@@ -141,11 +141,6 @@ fn contained(dom: &Dom, node: NodeId, start: Boundary, end: Boundary) -> bool {
         ) == Ordering::Less
 }
 
-/// <https://dom.spec.whatwg.org/#partially-contained>
-fn partially_contained(dom: &Dom, node: NodeId, start: Boundary, end: Boundary) -> bool {
-    is_inclusive_ancestor(dom, node, start.node) != is_inclusive_ancestor(dom, node, end.node)
-}
-
 fn common_ancestor(dom: &Dom, start: Boundary, end: Boundary) -> NodeId {
     let mut container = start.node;
     while !is_inclusive_ancestor(dom, container, end.node) {
@@ -286,13 +281,15 @@ pub(crate) fn new_range(cx: &Cx<'_>, start: Boundary, end: Boundary) -> ObjectId
 
 /// Runs `f` on every live range's boundary points.
 fn for_each_live(page: &PageState, mut f: impl FnMut(&mut Boundary)) {
-    let ids: Vec<ObjectId> = page.ranges.live.borrow().clone();
-    for id in ids {
-        let _ = page.try_with::<RangeObject, _>(id, |r| {
+    // Mutation hooks run without invoking script. Drop stale weak IDs as
+    // we visit them, without copying the registry on every DOM mutation.
+    page.ranges.live.borrow_mut().retain(|&id| {
+        page.try_with::<RangeObject, _>(id, |r| {
             f(&mut r.start);
             f(&mut r.end);
-        });
-    }
+        })
+        .is_some()
+    });
 }
 
 // ---------------------------------------------------------- mutation hooks
@@ -516,23 +513,36 @@ struct Framing {
     contained: Vec<NodeId>,
 }
 
-fn framing(dom: &Dom, start: Boundary, end: Boundary) -> Fallible<Framing> {
-    let common = common_ancestor(dom, start, end);
-    let first_partial = (start.node != common).then(|| {
-        dom.children(common)
-            .find(|&c| is_inclusive_ancestor(dom, c, start.node))
-            .expect("a child towards the start")
-    });
-    let last_partial = (end.node != common).then(|| {
-        dom.children(common)
-            .find(|&c| is_inclusive_ancestor(dom, c, end.node))
-            .expect("a child towards the end")
-    });
-    let contained_children: Vec<NodeId> = dom
-        .children(common)
-        .filter(|&c| contained(dom, c, start, end))
+// At a given depth only the two paths to the endpoints can be
+// partially selected. The intervening sibling interval is fully selected.
+// No position comparison or traversal of its descendants is necessary.
+fn child_interval(dom: &Dom, parent: NodeId, start: Boundary, end: Boundary) -> Framing {
+    let branch = |node| {
+        std::iter::once(node)
+            .chain(dom.ancestors(node))
+            .take_while(|&n| n != parent)
+            .last()
+    };
+    let first_partial = branch(start.node);
+    let last_partial = branch(end.node);
+    let from = first_partial.map_or(start.offset, |n| index_in_parent(dom, n) + 1);
+    let to = last_partial.map_or(end.offset, |n| index_in_parent(dom, n));
+    let contained = dom
+        .children(parent)
+        .skip(from as usize)
+        .take((to - from) as usize)
         .collect();
-    if contained_children
+    Framing {
+        first_partial,
+        last_partial,
+        contained,
+    }
+}
+
+fn framing(dom: &Dom, start: Boundary, end: Boundary) -> Fallible<Framing> {
+    let result = child_interval(dom, common_ancestor(dom, start, end), start, end);
+    if result
+        .contained
         .iter()
         .any(|&c| matches!(dom.kind(c), NodeKind::Doctype(_)))
     {
@@ -540,11 +550,7 @@ fn framing(dom: &Dom, start: Boundary, end: Boundary) -> Fallible<Framing> {
             "The range contains a doctype.",
         ));
     }
-    Ok(Framing {
-        first_partial,
-        last_partial,
-        contained: contained_children,
-    })
+    Ok(result)
 }
 
 fn new_fragment(cx: &Cx<'_>, document: NodeId) -> NodeId {
@@ -713,6 +719,38 @@ fn extract_contents(
     Ok((fragment, new_point))
 }
 
+/// Fully selected nodes whose parent is only partially selected, in
+/// tree order. Unlike extraction, deletion may remove a document type.
+fn deletion_roots(dom: &Dom, start: Boundary, end: Boundary) -> Vec<NodeId> {
+    let common = common_ancestor(dom, start, end);
+    let mut roots = Vec::new();
+    // Ascend from start, collecting the right siblings on this branch.
+    if start.node != common {
+        roots.extend(dom.children(start.node).skip(start.offset as usize));
+        let mut child = start.node;
+        while let Some(parent) = dom.parent(child).filter(|&n| n != common) {
+            roots.extend(std::iter::successors(dom.next_sibling(child), |&n| {
+                dom.next_sibling(n)
+            }));
+            child = parent;
+        }
+    }
+    roots.extend(child_interval(dom, common, start, end).contained);
+    // Descend to end, collecting the left siblings before each step.
+    if end.node != common {
+        let mut path: Vec<_> = std::iter::once(end.node)
+            .chain(dom.ancestors(end.node))
+            .take_while(|&n| n != common)
+            .collect();
+        path.reverse();
+        for pair in path.windows(2) {
+            roots.extend(dom.children(pair[0]).take_while(|&n| n != pair[1]));
+        }
+        roots.extend(dom.children(end.node).take(end.offset as usize));
+    }
+    roots
+}
+
 /// <https://dom.spec.whatwg.org/#dom-range-deletecontents>
 fn delete_contents(cx: &mut Cx<'_>, start: Boundary, end: Boundary) -> Fallible<Boundary> {
     if start == end {
@@ -722,19 +760,7 @@ fn delete_contents(cx: &mut Cx<'_>, start: Boundary, end: Boundary) -> Fallible<
         delete_data_part(cx, start.node, start.offset, end.offset - start.offset)?;
         return Ok(start);
     }
-    // Nodes to remove: the contained ones whose parent is not contained.
-    let to_remove: Vec<NodeId> = {
-        let dom = cx.dom();
-        let root = common_ancestor(&dom, start, end);
-        dom.descendants(root)
-            .filter(|&n| {
-                contained(&dom, n, start, end)
-                    && !dom
-                        .parent(n)
-                        .is_some_and(|p| contained(&dom, p, start, end))
-            })
-            .collect()
-    };
+    let to_remove = deletion_roots(&cx.dom(), start, end);
     let new_point = point_after_extraction(&cx.dom(), start, end);
     if is_character_data(&cx.dom(), start.node) {
         let len = node_length(&cx.dom(), start.node);
@@ -1009,9 +1035,11 @@ impl web::RangeImpl for Web {
         {
             let dom = cx.dom();
             let root = common_ancestor(&dom, start, end);
-            let splits_a_non_text = dom.traverse(root).any(|n| {
-                !matches!(dom.kind(n), NodeKind::Text(_))
-                    && partially_contained(&dom, n, start, end)
+            let splits_a_non_text = [start.node, end.node].into_iter().any(|endpoint| {
+                std::iter::once(endpoint)
+                    .chain(dom.ancestors(endpoint))
+                    .take_while(|&n| n != root)
+                    .any(|n| !matches!(dom.kind(n), NodeKind::Text(_)))
             });
             if splits_a_non_text {
                 return Err(Exception::invalid_state(
@@ -1028,9 +1056,8 @@ impl web::RangeImpl for Web {
             }
         }
         let fragment = Self::extract_contents(cx, this)?;
-        let children: Vec<NodeId> = cx.dom().children(new_parent).collect();
-        for child in children {
-            node::remove(cx, child, false);
+        if cx.dom().has_children(new_parent) {
+            node::replace_all(cx, None, new_parent);
         }
         insert_node(cx, this, new_parent)?;
         node::pre_insert(cx, fragment, new_parent, None)?;
@@ -1209,4 +1236,94 @@ pub(crate) fn create_range(cx: &Cx<'_>, document: NodeId) -> ObjectId {
         offset: 0,
     };
     new_range(cx, point, point)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::tests::{find, page_with};
+
+    #[test]
+    fn deletion_and_cloning_only_include_whole_subtrees_between_boundaries() {
+        let page =
+            page_with("<body><div id=root><p>a<b>bc</b>d</p><i>e</i><p>f<u>gh</u>i</p></div>");
+        let root = find(&page, "root");
+        let dom = page.dom.borrow();
+        let points: Vec<_> = dom
+            .traverse(root)
+            .flat_map(|node| {
+                (0..=node_length(&dom, node)).map(move |offset| Boundary { node, offset })
+            })
+            .collect();
+        for &start in &points {
+            for &end in &points {
+                if position(&dom, start, end) != Ordering::Less
+                    || start.node == end.node && is_character_data(&dom, start.node)
+                {
+                    continue;
+                }
+                let common = common_ancestor(&dom, start, end);
+                let expected: Vec<_> = dom
+                    .descendants(common)
+                    .filter(|&n| {
+                        contained(&dom, n, start, end)
+                            && !contained(&dom, dom.parent(n).unwrap(), start, end)
+                    })
+                    .collect();
+                assert_eq!(
+                    deletion_roots(&dom, start, end),
+                    expected,
+                    "{start:?}..{end:?}"
+                );
+                let siblings: Vec<_> = expected
+                    .into_iter()
+                    .filter(|&n| dom.parent(n) == Some(common))
+                    .collect();
+                assert_eq!(framing(&dom, start, end).unwrap().contained, siblings);
+            }
+        }
+    }
+
+    #[test]
+    fn live_points_follow_merges_splits_and_removals() {
+        let page = page_with("<body><p id=p>ab</p>");
+        let p = find(&page, "p");
+        let text = page.dom.borrow().first_child(p).unwrap();
+        let empty = page.dom.borrow_mut().create_text("");
+        page.dom.borrow_mut().append_child(p, empty);
+        let id = page.alloc(RangeObject {
+            start: Boundary { node: p, offset: 1 },
+            end: Boundary {
+                node: empty,
+                offset: 0,
+            },
+            live: true,
+        });
+        page.ranges.live.borrow_mut().push(id);
+        let points = || {
+            page.with::<RangeObject, _>(id, |r| [r.start, r.end])
+                .unwrap()
+        };
+        merge_text(&page, p, 1, empty, text, 2);
+        assert_eq!(
+            points(),
+            [Boundary {
+                node: text,
+                offset: 2
+            }; 2]
+        );
+        text_split(&page, text, empty, 1, Some(p), 0);
+        assert_eq!(
+            points(),
+            [Boundary {
+                node: empty,
+                offset: 1
+            }; 2]
+        );
+        node_removing(&page, &page.dom.borrow(), empty, p);
+        assert_eq!(points(), [Boundary { node: p, offset: 1 }; 2]);
+        page.free_object(id);
+        data_replaced(&page, text, 0, 1, 2);
+        assert!(page.ranges.is_empty());
+    }
 }
