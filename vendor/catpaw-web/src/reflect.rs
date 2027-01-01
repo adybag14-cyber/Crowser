@@ -15,7 +15,42 @@ fn is_html_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
 }
 
+pub use crate::dnd::is_draggable;
 pub(crate) use catpaw_dom::parse_integer;
+
+/// The obsolete color properties on Document forward only to a body,
+/// never to a frameset or to a detached body from an earlier document.
+pub fn color_body(cx: &Cx<'_>, document: NodeId) -> Option<NodeId> {
+    let dom = cx.dom();
+    crate::document::body(&dom, document).filter(|&n| dom.is_html_element(n, "body"))
+}
+
+/// Enumerated attributes limited to known values. Setters preserve the
+/// supplied DOMString including its case and any unrecognized keywords.
+pub fn limited_string(cx: &Cx<'_>, element: NodeId, attr: &str) -> String {
+    let dom = cx.dom();
+    let value = dom
+        .attr(element, attr)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let known = match attr {
+        "inputmode" => matches!(
+            value.as_str(),
+            "none" | "text" | "tel" | "url" | "email" | "numeric" | "decimal" | "search"
+        ),
+        "enterkeyhint" => matches!(
+            value.as_str(),
+            "enter" | "done" | "go" | "next" | "previous" | "search" | "send"
+        ),
+        "referrerpolicy" => crate::referrer::from_token(&value).is_some(),
+        "scope" => matches!(value.as_str(), "row" | "col" | "rowgroup" | "colgroup"),
+        "as" => value == "fetch" || crate::generated::RequestDestination::parse(&value).is_some(),
+        "content" if value != "drawable" => return "fallback".to_owned(),
+        "content" => true,
+        _ => false,
+    };
+    if known { value } else { String::new() }
+}
 
 /// <https://html.spec.whatwg.org/multipage/#rules-for-parsing-floating-point-number-values>
 pub(crate) fn parse_float(input: &str) -> Option<f64> {
@@ -60,6 +95,19 @@ pub(crate) fn parse_float(input: &str) -> Option<f64> {
 }
 
 pub fn get_string(cx: &mut Cx<'_>, this: NodeId, attr: &str) -> Fallible<String> {
+    if attr == "writingsuggestions" {
+        let dom = cx.dom();
+        let mut current = Some(this);
+        while let Some(el) = current {
+            if let Some(value) = dom.attr(el, attr) {
+                return Ok((!value.eq_ignore_ascii_case("false")).to_string());
+            }
+            current = dom
+                .parent_element(el)
+                .filter(|&id| dom.element(id).is_some_and(|e| e.is_html()));
+        }
+        return Ok("true".into());
+    }
     if attr == "closedby" && cx.dom().is_html_element(this, "dialog") {
         return Ok(crate::overlays::closed_by(&cx.dom(), this).to_owned());
     }
@@ -244,6 +292,24 @@ pub fn get_double(
     default: f64,
     limit: &str,
 ) -> Fallible<f64> {
+    if cx.dom().is_html_element(this, "meter") {
+        // Each fallback or bound uses the already normalized endpoints.
+        let dom = cx.dom();
+        let number = |name| dom.attr(this, name).and_then(parse_float);
+        let min = number("min").unwrap_or(0.);
+        let max = number("max").unwrap_or(1.).max(min);
+        let low = || number("low").unwrap_or(min).clamp(min, max);
+        return Ok(match attr {
+            "min" => min,
+            "max" => max,
+            "low" => low(),
+            "high" => number("high").unwrap_or(max).clamp(low(), max),
+            "optimum" => number("optimum")
+                .unwrap_or_else(|| min.midpoint(max))
+                .clamp(min, max),
+            _ => number("value").unwrap_or(0.).clamp(min, max),
+        });
+    }
     let positive = limit != "none";
     let parsed = element::get_attr(cx, this, attr)
         .and_then(|v| parse_float(&v))

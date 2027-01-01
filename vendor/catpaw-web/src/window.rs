@@ -833,9 +833,24 @@ impl web::LocationImpl for Web {
     }
 
     fn set_protocol(cx: &mut Cx<'_>, this: ObjectId, value: String) -> Fallible<()> {
-        navigate_edited(cx, this, |u| {
-            let _ = url::quirks::set_protocol(u, &value);
-        })
+        let mut url = current(cx, this, Clone::clone)?;
+        // With a scheme-start override the parser strips tabs and newlines,
+        // but never trims spaces or C0 controls. Ignore input after ':'.
+        let mut scheme = value.split(':').next().unwrap_or_default().to_owned();
+        scheme.retain(|c| !matches!(c, '\t' | '\n' | '\r'));
+        if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            return Err(Exception::dom("SyntaxError", "Invalid URL scheme"));
+        }
+        // A valid but disallowed scheme transition leaves the copy intact.
+        let _ = url.set_scheme(&scheme);
+        if !matches!(url.scheme(), "http" | "https") {
+            return Ok(());
+        }
+        navigate_location(cx, this, url, false)
     }
 
     fn host(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
@@ -986,6 +1001,75 @@ pub fn named_window_property(cx: &mut Cx<'_>, name: &str) -> Option<Value> {
         _ => Some(Value::Object(crate::collections::static_html_collection(
             cx.page, nodes,
         ))),
+    }
+}
+
+impl PageState {
+    pub fn protocol_handlers_exposed(&self) -> bool {
+        is_secure(&self.url.borrow())
+    }
+
+    /// HTML, normalize protocol handler parameters. This headless embedder
+    /// declines registration after validation. It cannot obtain user consent
+    /// and never modifies the system's handlers.
+    pub fn protocol_handler(&self, scheme: &str, template: &str) -> Fallible<()> {
+        let scheme = scheme.to_ascii_lowercase();
+        let custom = scheme
+            .strip_prefix("web+")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()));
+        if !custom
+            && !matches!(
+                scheme.as_str(),
+                "bitcoin"
+                    | "ftp"
+                    | "ftps"
+                    | "geo"
+                    | "im"
+                    | "irc"
+                    | "ircs"
+                    | "magnet"
+                    | "mailto"
+                    | "matrix"
+                    | "mms"
+                    | "news"
+                    | "nntp"
+                    | "openpgp4fpr"
+                    | "sftp"
+                    | "sip"
+                    | "sms"
+                    | "smsto"
+                    | "ssh"
+                    | "tel"
+                    | "urn"
+                    | "webcal"
+                    | "wtai"
+                    | "xmpp"
+            )
+        {
+            return Err(Exception::dom(
+                "SecurityError",
+                "The scheme cannot be handled",
+            ));
+        }
+        if !template.contains("%s") {
+            return Err(Exception::dom(
+                "SyntaxError",
+                "Missing %s in protocol handler URL",
+            ));
+        }
+        let url = self
+            .resolve_document_url(template)
+            .ok_or_else(|| Exception::dom("SyntaxError", "Invalid protocol handler URL"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || self.config.sandbox_origin
+            || self.storage_origin() != Some(url.origin().ascii_serialization().as_str())
+        {
+            return Err(Exception::dom(
+                "SecurityError",
+                "Expected a same-origin HTTP(S) URL",
+            ));
+        }
+        Ok(())
     }
 }
 
