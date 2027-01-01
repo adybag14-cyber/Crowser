@@ -10,20 +10,29 @@ fn now() -> u64 {
 }
 
 impl Connection {
+    pub(super) fn history_change(&mut self, v: &View, url: &str, fragment: bool) {
+        self.recorded_history.insert(v.id.clone());
+        let mut params = json!({"context":v.id,"userContext":v.user,"timestamp":now(),"url":url});
+        if fragment {
+            self.history_serial += 1;
+            params["navigation"] = format!("fragment-{}", self.history_serial).into();
+            self.emit("browsingContext.fragmentNavigated", v, params);
+        } else {
+            self.emit("browsingContext.historyUpdated", v, params);
+        }
+    }
     pub(super) fn history_events(&mut self, old: &[View], new: &[View]) {
         for v in new {
-            if let Some(before) = old
-                .iter()
-                .find(|o| o.id == v.id && o.epoch == v.epoch && o.url != v.url)
+            if !self.recorded_history.contains(&v.id)
+                && let Some(before) = old
+                    .iter()
+                    .find(|o| o.id == v.id && o.epoch == v.epoch && o.url != v.url)
             {
-                let mut params =
-                    json!({"context":v.id,"userContext":v.user,"timestamp":now(),"url":v.url});
-                if before.url.split('#').next() == v.url.split('#').next() {
-                    params["navigation"] = V::Null;
-                    self.emit("browsingContext.fragmentNavigated", v, params);
-                } else {
-                    self.emit("browsingContext.historyUpdated", v, params);
-                }
+                self.history_change(
+                    v,
+                    &v.url,
+                    before.url.split('#').next() == v.url.split('#').next(),
+                );
             }
         }
     }
@@ -103,7 +112,7 @@ impl Connection {
             {
                 let method = msg.level.as_str();
                 let level = if method == "log" { "info" } else { method };
-                let mut entry = json!({"source":{"realm":v.realm(),"context":v.id},"level":level,"text":msg.text,"timestamp":now()});
+                let mut entry = json!({"source":{"realm":v.realm(),"context":v.id,"userContext":v.user},"level":level,"text":msg.text,"timestamp":now()});
                 if thrown {
                     entry["type"] = "javascript".into();
                 } else {
@@ -126,17 +135,21 @@ impl Connection {
         let accept = flag(p, "accept", true)?;
         let text = optional(p, "userText")?;
         self.prompts.remove(&v.id);
-        let kind = b
+        let dialog = b
             .tabs
             .get_mut(&v.tab)
             .and_then(|tab| tab.live().ok())
             .and_then(|page| page.frame_state(v.frame).cloned())
             .and_then(|state| state.dialogs.borrow_mut().pop())
-            .ok_or_else(|| fault("no such alert", "No open dialog"))?
-            .kind;
+            .ok_or_else(|| fault("no such alert", "No open dialog"))?;
+        let kind = dialog.kind;
         let mut event = json!({"context":v.id,"userContext":v.user,"accepted":accept,"type":kind});
         if accept && kind == "prompt" {
-            event["userText"] = text.unwrap_or("").into();
+            let current = match &dialog.answer {
+                catpaw_engine::DialogAnswer::Text(s) => s.as_str(),
+                _ => "",
+            };
+            event["userText"] = text.unwrap_or(current).into();
         }
         self.emit("browsingContext.userPromptClosed", v, event);
         Ok(json!({}))

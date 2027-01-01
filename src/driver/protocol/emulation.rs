@@ -132,6 +132,7 @@ fn geolocation(p: &V) -> Result<V> {
 fn validated(method: &str, p: &V) -> Result<(&'static str, V)> {
     let key = match method {
         "emulation.setGeolocationOverride" => return Ok(("geolocation", geolocation(p)?)),
+        "emulation.setForcedColorsModeThemeOverride" => "theme",
         "emulation.setLocaleOverride" => "locale",
         "emulation.setTimezoneOverride" => "timezone",
         "emulation.setUserAgentOverride" => "userAgent",
@@ -210,6 +211,7 @@ fn validated(method: &str, p: &V) -> Result<(&'static str, V)> {
                                 | "landscape-secondary"
                         )
                     ) => {}
+            "theme" if matches!(v.as_str(), Some("light" | "dark")) => {}
             "enabled" if v == false => {}
             "viewportMeta" if v == true => {}
             "networkConditions" if v["type"] == "offline" => {}
@@ -279,7 +281,11 @@ impl Settings {
             b.config.javascript = false;
         }
         let features = self.get(v, "features");
-        if let Some(s) = features["prefers-color-scheme"].as_str() {
+        if let Some(s) = self
+            .get(v, "theme")
+            .as_str()
+            .or_else(|| features["prefers-color-scheme"].as_str())
+        {
             b.config.dark = s == "dark";
         }
         if let Some(s) = features["prefers-reduced-motion"].as_str() {
@@ -363,7 +369,16 @@ impl Settings {
                 }
                 return Ok(());
             }
-            "features" | "screenOrientation" | "clientHints" => {
+            "features" | "theme" => {
+                let mut features = self.get(v, "features").clone();
+                if let Some(theme) = self.get(v, "theme").as_str() {
+                    features["prefers-color-scheme"] = theme.into();
+                }
+                let script = format!("({})(\"features\",{})", include_str!("media.js"), features);
+                page.eval(&script).map_err(crate::page::script_error)?;
+                return Ok(());
+            }
+            "screenOrientation" | "clientHints" => {
                 let script = format!("({})({},{})", include_str!("media.js"), json!(key), val);
                 page.eval(&script).map_err(crate::page::script_error)?;
                 return Ok(());
@@ -376,7 +391,7 @@ impl Settings {
     }
 }
 
-pub(super) fn permission(b: &Browser, p: &V) -> Result<V> {
+pub(in crate::driver) fn permission(b: &Browser, p: &V) -> Result<V> {
     let name = string(&p["descriptor"], "name")?;
     if !matches!(
         name,

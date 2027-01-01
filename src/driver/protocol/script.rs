@@ -29,6 +29,20 @@ pub(super) fn serialization(value: &V) -> Result<()> {
     Ok(())
 }
 
+// ECMAScript Date Time String Format is a syntax check. A valid
+// expanded year can still produce an invalid Date after TimeClip.
+fn date_string(s: &str) -> bool {
+    static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+           r"(?x)^(?:[0-9]{4}|[+-][0-9]{6})",
+           r"(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12][0-9]|3[01]))?)?",
+           r"(?:T(?:(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:[.][0-9]{3})?)?|24:00(?::00(?:[.]000)?)?)",
+           r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?$"
+        )).expect("valid date expression")
+    });
+    !s.starts_with("-000000") && FORMAT.is_match(s)
+}
+
 pub(super) fn local_value(v: &V) -> Result<()> {
     if !v.is_object() {
         return Err(invalid("argument"));
@@ -48,12 +62,7 @@ pub(super) fn local_value(v: &V) -> Result<()> {
                     Some("NaN" | "-0" | "Infinity" | "-Infinity")
                 ) => {}
         "string" | "bigint" if value.is_string() => {}
-        "date"
-            if value.as_str().is_some_and(|s| {
-                s.trim_start_matches(['+', '-'])
-                    .starts_with(|c: char| c.is_ascii_digit())
-                    && !s.contains(' ')
-            }) => {}
+        "date" if value.as_str().is_some_and(date_string) => {}
         "boolean" if value.is_boolean() => {}
         "regexp" => {
             string(value, "pattern")?;
@@ -264,10 +273,28 @@ impl Connection {
         limits.virtual_ms = limits.virtual_ms.max(50.0);
         let page = tab.live()?;
         let scope = ScopeId::Frame(v.frame);
-        if p["userActivation"] == true
-            && let Some(state) = page.frame_state(v.frame)
-        {
-            state.note_user_activation();
+        if let Some(state) = page.frame_state(v.frame) {
+            if p["userActivation"] == true {
+                state.note_user_activation();
+            }
+            let active = state.has_transient_activation();
+            let _ = page.eval(&format!(
+                r#"(()=>{{
+                const prior=navigator.userActivation;
+                if(!prior || Object.hasOwn(navigator,'userActivation')) {{
+                    const hasBeenActive={active} || !!prior?.hasBeenActive;
+                    Reflect.defineProperty(navigator,'userActivation',{{configurable:true,
+                        value:Object.freeze({{isActive:{active},hasBeenActive}})}});
+                }}
+            }})()"#
+            ));
+        }
+        let track_history = self.subscriptions.values().any(|s| {
+            s.events.contains("browsingContext.historyUpdated")
+                || s.events.contains("browsingContext.fragmentNavigated")
+        });
+        if track_history {
+            let _ = page.eval(&format!("({})()", include_str!("history.js")));
         }
         boa_engine::Script::register_host_expression(Some("crowser:inspector"), MAPPER);
         if let Some(name) = &sandbox {
@@ -296,7 +323,7 @@ impl Connection {
                     if let Some(out) = task.poll(page) {
                         break out.map_err(crate::page::script_error)?;
                     }
-                    if !page.intercepted_requests().is_empty() {
+                    if self.bluetooth_events(page, v)? || !page.intercepted_requests().is_empty() {
                         self.pending_script = Some(Pending {
                             task,
                             view: v.clone(),
@@ -325,6 +352,17 @@ impl Connection {
                 }}));
             }
         };
+        if track_history
+            && let Ok(raw) = page.eval("window[Symbol.for('crowser.webdriver.historyChanges')]()")
+            && let Ok(changes) = serde_json::from_str::<Vec<V>>(&raw)
+        {
+            for change in changes {
+                if let Some(url) = change["url"].as_str() {
+                    self.history_change(v, url, change["fragment"] == true);
+                }
+            }
+        }
+        self.bluetooth_events(page, v)?;
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
@@ -352,7 +390,7 @@ impl Connection {
                 self.emit(
                     "script.message",
                     v,
-                    json!({"source":{"context":v.id,"realm":realm},
+                    json!({"source":{"context":v.id,"realm":realm,"userContext":v.user},
                     "channel":m["channel"],"data":m["data"]}),
                 );
             }

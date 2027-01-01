@@ -1,6 +1,7 @@
 """Exercise standalone BiDi sessions, realms, typed values and resource cleanup."""
 from pathlib import Path
 import base64
+import http.client
 import struct
 import json
 import re
@@ -61,6 +62,7 @@ def check_emulation(call, context, evaluate):
     cases = [
         ("setLocaleOverride", "locale", "fr-FR", ["en_US", "x-", 3, "en--US"]),
         ("setTimezoneOverride", "timezone", "UTC", ["Europe/Bielefeld", "+1:00", True]),
+        ("setForcedColorsModeThemeOverride", "theme", "dark", [0, True, "auto", []]),
         ("setTouchOverride", "maxTouchPoints", 3.0, [True, -1, 0.5, 2**53]),
         ("setScreenSettingsOverride", "screenArea", {"width": 400.0, "height": 600.0},
          [{}, [], {"width": 1, "height": False}]),
@@ -267,10 +269,25 @@ def check_network(call, context, evaluate, events, resume_fetch):
                 "body": string("async"), "cookies": [{"name": "one", "value": string("1")}]
             }) == "async"
             assert "one=1" in evaluate("document.cookie")["result"]["value"]
-            for cookies, expected in [([], "absent"), ([{"name":"two","value":string("2")}], "two=2")]:
+            for cookies, expected in [([], "absent"), ([{"name":"two","value":string("2")}], "two=2"),
+                                      ([{"name":"one","value":string("3")}], "one=3")]:
+                events.clear()
                 assert resume_fetch(context, "/cookies", "continueRequest", {"cookies": cookies}) == expected
+                before = next(e["params"]["request"] for e in events if e["method"]=="network.beforeRequestSent")
+                after = next(e["params"]["request"] for e in events if e["method"]=="network.responseCompleted")
+                assert before["request"] == after["request"]
+                assert len(before["cookies"]) == 1 and before["cookies"][0]["value"] == string("1"), before
+                assert after["cookies"] == (before["cookies"] if expected=="one=3" else [])
             assert resume_fetch(context, "/cookies", "continueRequest", {}) == "one=1"
             call("network.removeIntercept",rule)
+            events.clear()
+            assert evaluate("fetch('/cookies').then(r=>r.text())")["result"]["value"] == "one=1"
+            request = next(e["params"]["request"] for e in events if e["method"]=="network.beforeRequestSent")
+            assert request["cookies"] == before["cookies"], request
+            events.clear()
+            assert evaluate("fetch('/cookies',{credentials:'omit'}).then(r=>r.text())")["result"]["value"] == "absent"
+            assert next(e["params"]["request"]["cookies"] for e in events
+                        if e["method"]=="network.beforeRequestSent") == []
             rule = call("network.addIntercept", {"phases": ["responseStarted"], **scope})
             events.clear()
             navigation = call("browsingContext.navigate", {"context":context,"url":url+"/doc","wait":"none"})
@@ -343,6 +360,122 @@ def check_nodes_and_events(call, context, evaluate, events):
     call("browser.setDownloadBehavior",{"downloadBehavior":None})
 
 
+def check_bluetooth(call, evaluate, resume, context):
+    target = {"context": context}
+    adapter = "bluetooth.simulateAdapter"
+    for state in (None, True, "other", 1, {}, []):
+        call(adapter, dict(target, state=state), INVALID)
+    call(adapter, {"context":"unknown", "state":"powered-on"}, "no such frame")
+    for state in ("absent", "powered-off", "powered-on"):
+        call(adapter, dict(target, state=state))
+        assert evaluate("navigator.bluetooth.getAvailability()")["result"]["value"] == (state != "absent")
+    device = dict(target, address="09:09:09:09:09:09")
+    peripheral = dict(device, name="Demo", manufacturerData=[{"key":17, "data":"AA=="}],
+                      knownServiceUuids=[])
+    add = "bluetooth.simulatePreconnectedPeripheral"
+    for bad in (None, [1], [{"key":-1,"data":"AA=="}], [{"key":0,"data":1}]):
+        call(add, dict(peripheral, manufacturerData=bad), INVALID)
+    call(add, peripheral)
+    service = dict(device, serviceUuid="0000180d-0000-1000-8000-00805f9b34fb")
+    characteristic = dict(service, characteristicUuid="00002a21-0000-1000-8000-00805f9b34fb")
+    descriptor = dict(characteristic, descriptorUuid="00002901-0000-1000-8000-00805f9b34fb")
+    subscription = call("session.subscribe", {"events":["bluetooth"], "contexts":[context]})
+    result = resume("navigator.bluetooth.requestDevice({filters:[{name:'Demo'}]}).then(d=>d.name)",
+                    "requestDevicePromptUpdated", "handleRequestDevicePrompt",
+                    lambda e:dict(target, prompt=e["prompt"], device=e["devices"][0]["id"], accept=True))
+    assert result == string("Demo")
+    result = resume("navigator.bluetooth.getDevices().then(([d])=>d.gatt.connect()).then(g=>g.connected)",
+                    "gattConnectionAttempted", "simulateGattConnectionResponse",
+                    lambda e:dict(device, code=0))
+    assert result == {"type":"boolean", "value":True}
+    for method, payload in (("simulateService", dict(device, uuid=service["serviceUuid"])),
+                            ("simulateCharacteristic", dict(characteristic, characteristicProperties={"read":True})),
+                            ("simulateDescriptor", descriptor)):
+        call("bluetooth."+method, dict(payload,type="add"))
+        call("bluetooth."+method, dict(payload,type="add"), INVALID)
+    call("bluetooth.simulateCharacteristic", dict(characteristic, type="remove",
+         characteristicProperties={"read":True}), INVALID)
+    call("bluetooth.simulateDescriptorResponse", dict(descriptor,type="read",code=0), INVALID)
+    expression = ("navigator.bluetooth.getDevices().then(([d])=>d.gatt.getPrimaryService('"
+                  +service["serviceUuid"]+"')).then(s=>s.getCharacteristic('"
+                  +characteristic["characteristicUuid"]+"'))")
+    result = resume(expression+".then(c=>c.readValue()).then(v=>v.getUint8(0))",
+                    "characteristicEventGenerated", "simulateCharacteristicResponse",
+                    lambda e:dict(characteristic, type="read", code=0, data=[23]))
+    assert result["value"] == 23
+
+    def respond_write(event):
+        assert event["type"] == "write-with-response" and event["data"] == [1, 2]
+        return dict(characteristic, type="write", code=0)
+
+    resume(expression+".then(c=>c.writeValueWithResponse(new Uint8Array([1,2])))",
+           "characteristicEventGenerated", "simulateCharacteristicResponse", respond_write)
+    result = resume(expression+".then(c=>c.getDescriptor('"+descriptor["descriptorUuid"]+
+                    "')).then(d=>d.readValue()).then(v=>v.getUint8(0))",
+                    "descriptorEventGenerated", "simulateDescriptorResponse",
+                    lambda e:dict(descriptor, type="read", code=0, data=[42]))
+    assert result["value"] == 42
+    call("bluetooth.simulateGattDisconnection", device)
+    assert not evaluate("navigator.bluetooth.getDevices().then(([d])=>d.gatt.connected)")["result"]["value"]
+    call("bluetooth.disableSimulation", target)
+    call(add, peripheral, "unknown error")
+    call("session.unsubscribe", {"subscriptions":[subscription["subscription"]]})
+
+
+def check_classic_upgrade(port):
+    """BiDi targets and the current Classic window are independent."""
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    root = "/session"
+
+    def classic(method, path, body=None):
+        client.request(method, root + path, json.dumps(body) if body is not None else None,
+                       {"Content-Type":"application/json"})
+        reply = client.getresponse()
+        value = json.loads(reply.read())["value"]
+        assert reply.status == 200, (path, value)
+        return value
+
+    caps = {"webSocketUrl": True, "unhandledPromptBehavior": "ignore"}
+    session = classic("POST", "", {"capabilities":{"alwaysMatch":caps}})
+    root += "/" + session["sessionId"]
+    ws = websocket.create_connection(session["capabilities"]["webSocketUrl"], timeout=8, suppress_origin=True)
+    events = []
+    seq = 0
+
+    def bidi(method, **params):
+        nonlocal seq
+        seq += 1
+        ws.send(json.dumps({"id":seq, "method":method, "params":params}))
+        while True:
+            message = json.loads(ws.recv())
+            if message["type"] == "event":
+                events.append(message)
+                continue
+            assert message["id"] == seq and message["type"] == "success", message
+            return message["result"]
+
+    try:
+        first = classic("GET", "/window")
+        classic("POST", "/url", {"url":"data:text/html,<iframe srcdoc='child'></iframe>"})
+        classic("POST", "/frame", {"id":0})
+        second = bidi("browsingContext.create", type="tab")["context"]
+        bidi("browsingContext.navigate", context=second, url="data:text/html,second")
+        assert classic("GET", "/window") == first
+        assert classic("POST", "/execute/sync", {"script":"return document.body.innerText","args":[]}) == "child"
+        classic("POST", "/frame", {"id":None})
+        bidi("session.subscribe", events=["browsingContext.userPromptOpened","browsingContext.userPromptClosed"])
+        bidi("script.evaluate", target={"context":first}, expression="prompt('name')", awaitPromise=False)
+        assert classic("GET", "/alert/text") == "name"
+        classic("POST", "/alert/text", {"text":"  hello  "})
+        bidi("browsingContext.handleUserPrompt", context=first, accept=True)
+        closed = next(e["params"] for e in events if e["method"]=="browsingContext.userPromptClosed")
+        assert closed["userText"] == "  hello  " and closed["accepted"], closed
+    finally:
+        ws.close()
+        classic("DELETE", "")
+        client.close()
+
+
 def check(binary):
     with subprocess.Popen([binary,"serve","--webdriver","--allow-private-networks","--port=0","--max-sessions=1"],
                           stderr=subprocess.PIPE, text=True) as server:
@@ -367,6 +500,25 @@ def check(binary):
                         return
                     assert msg["type"]=="success",(method,msg)
                     return msg["result"]
+
+            def resume_bluetooth(expression, event, command, response):
+                nonlocal seq
+                seq += 2
+                params = {"target":target, "expression":expression, "awaitPromise":True, "userActivation":True}
+                ws.send(json.dumps({"id":seq-1, "method":"script.evaluate", "params":params}))
+                replies = {}
+                while len(replies) < 2:
+                    msg = json.loads(ws.recv())
+                    if msg["type"] == "event":
+                        if msg["method"] == "bluetooth."+event:
+                            assert msg["params"]["context"] == second
+                            ws.send(json.dumps({"id":seq, "method":"bluetooth."+command,
+                                                "params":response(msg["params"])}))
+                    else:
+                        assert msg["type"] == "success", msg
+                        replies[msg["id"]] = msg["result"]
+                assert replies[seq-1]["type"] == "success", replies
+                return replies[seq-1]["result"]
 
             def resume_fetch(context, path, command, changes):
                 """Resume a paused request while its script command is still outstanding."""
@@ -495,11 +647,51 @@ def check(binary):
             assert evaluate("seen.length")["result"]["value"]==0
             call("browsingContext.navigate",dict(target,url="data:text/html,<iframe srcdoc='child'></iframe>"))
             sub=call("browsingContext.getTree",dict(root=second))["contexts"][0]["children"][0]["context"]
+            child_shot = call("browsingContext.captureScreenshot", {"context":sub})
+            assert dimensions(child_shot) == (300,150), dimensions(child_shot)
             assert evaluate("frames[0]")["result"]=={"type":"window","value":{"context":sub}}
             nested=evaluate("(()=>{let a=[];for(let i=1;i<100;++i)a=[a];return a})()")["result"]
             for _ in range(99):
                 nested=nested["value"][0]
             assert nested=={"type":"array","value":[]}
+            assert all(realm["userContext"] == group for realm in
+                       call("script.getRealms", target)["realms"])
+            assert any(e["method"]=="script.message" and e["params"]["source"]["userContext"]==group
+                       for e in events)
+            call("browsingContext.traverseHistory", dict(target, delta=0))
+            call("browsingContext.traverseHistory", dict(target, delta=0.5), INVALID)
+            date_args = {"target":target, "functionDeclaration":"d=>d instanceof Date && Number.isNaN(d.getTime())",
+                         "awaitPromise":False}
+            for value in ("-000000-01-01", "2024-01-01T00:00+24:00", "2024-01-01T24:30Z", "2024-13-01"):
+                call("script.callFunction", dict(date_args,arguments=[{"type":"date","value":value}]), INVALID)
+            for value in ("+275760-09-13T00:00:00.001Z", "-271821-04-19T23:59:59.999Z",
+                          "+275760-09-13T00:00:00.000-01:00", "-271821-04-20T00:00:00.000+01:00"):
+                assert call("script.callFunction", dict(date_args,arguments=[
+                    {"type":"date","value":value}]))["result"]["value"] is True, value
+            window = tree["clientWindow"]
+            size = call("browser.setClientWindowState", {"clientWindow":window, "state":"normal",
+                        "x":-5.0, "width":780.0})
+            assert size["x"] == -5 and size["width"] == 780
+            background = call("browsingContext.create", {"type":"tab", "referenceContext":second,
+                              "background":True, "userContext":group})["context"]
+            def focused(context):
+                return call("script.evaluate", {"target":{"context":context},
+                            "expression":"document.hasFocus()", "awaitPromise":False})["result"]["value"]
+            assert not focused(background) and focused(second)
+            call("browsingContext.activate", {"context":background})
+            assert focused(background) and not focused(second)
+            call("browsingContext.close", {"context":background})
+            call("browsingContext.activate", target)
+            assert focused(second)
+            history = call("session.subscribe", {"events":["browsingContext.historyUpdated",
+                           "browsingContext.fragmentNavigated"], "contexts":[second]})
+            events.clear()
+            result = evaluate("history.pushState(null,'',location.href+'#a');history.replaceState({},'')")
+            assert result["type"] == "success", result
+            updates = [e["params"] for e in events if e["method"] == "browsingContext.historyUpdated"]
+            assert len(updates)==2 and all("navigation" not in e for e in updates), events
+            call("session.unsubscribe", {"subscriptions":[history["subscription"]]})
+            check_bluetooth(call, evaluate, resume_bluetooth, second)
             check_storage(call, second, group)
             check_emulation(call, second, evaluate)
             check_nodes_and_events(call, second, evaluate, events)
@@ -511,6 +703,7 @@ def check(binary):
             call("session.unsubscribe",{"subscriptions":[subscription]})
             call("session.end")
             ws.close()
+            check_classic_upgrade(port)
             print("BiDi user contexts, subscriptions, typed values, handles, nodes and sandbox passed")
         finally:
             server.terminate()
