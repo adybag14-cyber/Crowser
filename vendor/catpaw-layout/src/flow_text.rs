@@ -10,9 +10,9 @@ use style::servo_arc::Arc;
 use style::values::specified::box_::DisplayInside;
 
 impl LayoutTree {
-    /// Keep block identities for direct text replacements and text-node
-    /// edits. Styles, participating boxes and the formatting context must
-    /// be unchanged. Layout itself still computes sizes and positions.
+    /// Keep block identities for text edits and changes to a block's
+    /// child list. The page checks stylesheet and scroll generations
+    /// before attempting an update.
     pub fn update_flow_text(
         &mut self,
         input: &BuildInput<'_>,
@@ -50,8 +50,19 @@ impl LayoutTree {
         if changes.is_empty() {
             return false;
         }
+        // Pure attribute updates belong to update_box_styles. In
+        // particular, avoid building two sets of candidate text owners
+        // for every CSSOM write.
+        if !restyled.is_empty()
+            && changes
+                .iter()
+                .all(|c| matches!(*c, Change::Data(n) if dom.contains(n) && dom.is_element(n)))
+        {
+            return false;
+        }
         self.update_direct_text(input, changes, restyled)
             || self.update_nested_text(input, changes, restyled)
+            || self.update_block_children(input, changes, restyled)
     }
 
     fn update_direct_text(
@@ -263,7 +274,7 @@ impl LayoutTree {
             || &self.containment != state
             || !std::sync::Arc::ptr_eq(&self.fonts, input.fonts)
             || !self.top_layer.is_empty()
-            || !self.generated.is_empty()
+            || self.generated.has_pseudos()
             || !self.transformed_branches.is_empty()
             || !self.column_fragments.is_empty()
             || !self.snap_containers.is_empty()
@@ -330,6 +341,9 @@ impl LayoutTree {
             if !element.is_html()
                 || element.shadow_root.is_some()
                 || element.template_contents.is_some()
+                // Only these elements and list items (checked below)
+                // supply HTML numbering inputs to existing markers.
+                || matches!(&*element.name.local, "ol" | "ul" | "menu")
                 || !dom.is_connected(node)
             {
                 return false;
@@ -368,6 +382,16 @@ impl LayoutTree {
         if updates.is_empty() {
             return false;
         }
+        // An empty block cannot change the constraints inside an
+        // unrelated atomic inline (e.g. a button). Restrict this exception
+        // to direct children of ordinary block containers.
+        let empty_blocks = updates.iter().all(|(id, _)| {
+            let b = &self.boxes[*id];
+            b.kind == BoxKind::Block
+                && b.children.is_empty()
+                && b.parent
+                    .is_some_and(|p| self.boxes[p].kind == BoxKind::Block)
+        });
         if geometry
             && (!self.oof_root.is_empty()
                 || self.boxes.values().any(|b| {
@@ -381,7 +405,7 @@ impl LayoutTree {
                         || b.style.get_box().float.is_floating()
                         || b.style.get_column().is_multicol()
                         || b.has_legend
-                        || b.inline.as_ref().is_some_and(|ic| !ic.boxes.is_empty())
+                        || !empty_blocks && b.inline.as_ref().is_some_and(|ic| !ic.boxes.is_empty())
                         || !b.style.clone_contain().is_empty()
                         || crate::anchor_position::has_references(b)
                 }))
@@ -391,10 +415,10 @@ impl LayoutTree {
         let mut cleared_parent = None;
         for (id, style) in updates {
             let b = &mut self.boxes[id];
-            b.style = style;
+            let previous = std::mem::replace(&mut b.style, style);
             if geometry {
                 b.transplanted = false;
-                b.cache.clear();
+                b.update_size_cache(&previous);
                 // No layout runs between these assignments. A second
                 // sibling cannot have repopulated any ancestor cache.
                 let mut next = b.parent;

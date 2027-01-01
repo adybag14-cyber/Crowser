@@ -68,6 +68,24 @@ impl<T> NodeTable<T> {
         }
     }
 
+    /// Visit the old keys even when a detached DOM subtree has been
+    /// dismantled or its arena indices have already been recycled.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(NodeId, &T) -> bool) {
+        for page in &mut self.pages {
+            let Some(bucket) = page else { continue };
+            for slot in &mut bucket.slots {
+                if slot.as_ref().is_some_and(|(key, value)| !keep(*key, value)) {
+                    *slot = None;
+                    bucket.used -= 1;
+                    self.len -= 1;
+                }
+            }
+            if bucket.used == 0 {
+                *page = None;
+            }
+        }
+    }
+
     pub(crate) fn remove(&mut self, key: NodeId) {
         let (page, offset) = position(key);
         let Some(Some(bucket)) = self.pages.get_mut(page) else {

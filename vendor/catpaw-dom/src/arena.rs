@@ -655,9 +655,14 @@ impl Dom {
         let sample = &input[..input.len().min(32 * 1024)];
         let count = sample.iter().filter(|&&c| c == b'<').count();
         let expected = (count + count / 3 + 8).min(4096);
-        dom.nodes.reserve(expected);
-        dom.journal.reserve(expected.min(4096));
+        dom.reserve_nodes(expected);
         dom
+    }
+
+    pub(crate) fn reserve_nodes(&mut self, count: usize) {
+        self.nodes.reserve(count);
+        self.journal
+            .reserve(count.min(JOURNAL_LIMIT - self.journal.len()));
     }
 
     pub fn with_url(url: Option<Url>) -> Self {

@@ -163,7 +163,7 @@ pub struct StyleEngine {
         String,
         Arc<style::shared_lock::Locked<style::properties::PropertyDeclarationBlock>>,
     >,
-    size_containers: Vec<NodeId>,
+    pub(crate) size_containers: Vec<NodeId>,
     metrics: crate::fonts::CatFontMetricsProvider,
     fonts_generation: u64,
     pub(crate) stylist: Stylist,
@@ -1005,19 +1005,26 @@ impl StyleEngine {
             self.table.clear_data();
             self.clear_snapshots();
         }
-        let restyled = self.traverse(dom, root);
-        let is_container = |&node: &NodeId| {
-            use style::values::computed::ContainerType;
-            self.primary_style(node).is_some_and(|style| {
-                style.clone_container_type().intersects(
-                    ContainerType::SIZE | ContainerType::INLINE_SIZE | ContainerType::SCROLL_STATE,
-                )
-            })
-        };
-        if full || !self.size_containers.is_empty() {
-            self.size_containers = self.table.element_ids().filter(is_container).collect();
+        let TraversalResult {
+            restyled,
+            containers,
+        } = self.traverse(dom, root);
+        // Initial styles generate no restyle damage. Record query containers
+        // during traversal so a newly inserted one participates immediately.
+        // Only an index containing unvisited nodes needs reconciliation.
+        if full || self.size_containers.is_empty() {
+            self.size_containers = containers;
         } else {
-            self.size_containers = restyled.iter().copied().filter(is_container).collect();
+            self.size_containers = self
+                .table
+                .element_ids()
+                .filter(|&node| {
+                    dom.contains(node)
+                        && self
+                            .primary_style(node)
+                            .is_some_and(|style| is_query_container(&style))
+                })
+                .collect();
         }
         self.clear_snapshots();
         self.styled = true;
@@ -1056,7 +1063,7 @@ impl StyleEngine {
     /// Runs Stylo's traversal from the root element: every element without
     /// style data is styled, the others as their restyle hints, snapshots
     /// and dirty bits say. Returns the elements whose style changed.
-    fn traverse(&mut self, dom: &Dom, root: NodeId) -> Vec<NodeId> {
+    fn traverse(&mut self, dom: &Dom, root: NodeId) -> TraversalResult {
         let traversal_flags = if std::mem::take(&mut self.refresh_keyframes) {
             TraversalFlags::ForCSSRuleChanges
         } else {
@@ -1096,21 +1103,21 @@ impl StyleEngine {
                 registered_speculative_painters: &NoPainters,
             };
             let token = RecalcStyle::pre_traverse(root_node, &context);
-            let mut restyled = Vec::new();
+            let mut result = TraversalResult::default();
             if token.should_traverse() {
                 let traversal = RecalcStyle {
                     context,
-                    restyled: Mutex::new(Vec::new()),
+                    result: Mutex::default(),
                 };
                 style::driver::traverse_dom(&traversal, token, None);
-                restyled = traversal
-                    .restyled
+                result = traversal
+                    .result
                     .into_inner()
                     .unwrap_or_else(|e| e.into_inner());
             }
             stylist.rule_tree().maybe_gc();
             thread_state::exit(ThreadState::LAYOUT);
-            restyled
+            result
         })
     }
 
@@ -1491,11 +1498,23 @@ pub(crate) fn element_state(dom: &Dom, id: NodeId) -> ElementState {
     state
 }
 
+fn is_query_container(style: &ComputedValues) -> bool {
+    use style::values::computed::ContainerType;
+    style
+        .clone_container_type()
+        .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE | ContainerType::SCROLL_STATE)
+}
+
+#[derive(Default)]
+struct TraversalResult {
+    restyled: Vec<NodeId>,
+    containers: Vec<NodeId>,
+}
+
 /// The traversal: style each element in pre-order.
 struct RecalcStyle<'a> {
     context: SharedStyleContext<'a>,
-    /// The elements whose style changed (they have restyle damage).
-    restyled: Mutex<Vec<NodeId>>,
+    result: Mutex<TraversalResult>,
 }
 
 #[allow(unsafe_code)]
@@ -1513,11 +1532,18 @@ impl DomTraversal<CatNode> for RecalcStyle<'_> {
             // There is no layout pass to consume the damage: it is noted
             // here and cleared, so that the next traversal does not visit
             // the element for it.
-            if !data.damage.is_empty() {
-                self.restyled
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(el.id);
+            let container = data
+                .styles
+                .get_primary()
+                .is_some_and(|style| is_query_container(style));
+            if !data.damage.is_empty() || container {
+                let mut result = self.result.lock().unwrap_or_else(|e| e.into_inner());
+                if !data.damage.is_empty() {
+                    result.restyled.push(el.id);
+                }
+                if container {
+                    result.containers.push(el.id);
+                }
             }
             data.clear_restyle_flags_and_damage();
             unsafe { style::dom::TElement::unset_dirty_descendants(&el) };
@@ -2108,6 +2134,100 @@ mod tests {
         }
         // Only reordered sheets restyle from scratch.
         assert!(full_restyles < 60, "{full_restyles} restyles from scratch");
+    }
+
+    #[test]
+    fn simple_child_edits_keep_styles_and_skip_clean_traversals() {
+        let mut dom = parse_html(
+            "<!doctype html><main id=list><div id=a><b>A</b></div><div id=b>B</div><div id=c>C</div></main>",
+            &Default::default(),
+        ).dom;
+        let mut engine = fresh_engine_with(
+            &dom,
+            &[(
+                1,
+                "main > div {height:24px} .row {color:red} b,span,i {margin:0 6px}",
+            )],
+        );
+        engine.take_restyled();
+        let parent = find(&dom, "list");
+        let a = find(&dom, "a");
+        let b = find(&dom, "b");
+        let c = find(&dom, "c");
+        let bold = dom.first_child(a).unwrap();
+        let saved = [a, bold, c].map(|id| (id, engine.primary_style(id).unwrap()));
+        dom.detach(b);
+        engine.restyle(&dom);
+        assert!(engine.primary_style(b).is_none());
+        dom.append_child(parent, a);
+        engine.restyle(&dom);
+        assert_eq!(engine.restyle_counts(), (1, 0));
+        dom.insert_before(parent, b, Some(a));
+        engine.restyle(&dom);
+        assert_eq!(engine.restyle_counts(), (1, 1));
+        assert!(engine.primary_style(b).is_some());
+        assert_eq!(engine.take_restyled(), Restyled::default());
+        for (id, style) in saved {
+            assert!(Arc::ptr_eq(&style, &engine.primary_style(id).unwrap()));
+        }
+    }
+
+    #[test]
+    fn removing_the_last_query_container_updates_the_container_index() {
+        let mut dom = parse_html(
+            "<!doctype html><main><div id=box></div></main>",
+            &Default::default(),
+        )
+        .dom;
+        let mut engine = fresh_engine_with(&dom, &[(1, "#box {container-type:inline-size}")]);
+        assert!(engine.has_size_containers());
+        let node = find(&dom, "box");
+        dom.detach(node);
+        engine.restyle(&dom);
+        assert!(!engine.has_size_containers());
+        let parent = dom
+            .traverse(dom.document())
+            .find(|&n| dom.is_html_element(n, "main"))
+            .unwrap();
+        dom.append_child(parent, node);
+        engine.restyle(&dom);
+        assert!(engine.has_size_containers());
+    }
+
+    #[test]
+    fn batched_structural_selectors_match_a_fresh_cascade() {
+        let mut dom = parse_html(
+            "<!doctype html><main id=list><div id=a></div><div id=b></div><div id=c></div><div id=d></div></main>",
+            &Default::default(),
+        ).dom;
+        let parent = find(&dom, "list");
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|id| find(&dom, id));
+        let sheets = [(
+            1,
+            "div:nth-child(2n) {width:20px} div:last-child {height:3px}
+            #a + div {margin-left:4px} #b ~ div {padding-left:2px}
+            div:only-child {color:blue} main:empty {height:22px}",
+        )];
+        let mut engine = fresh_engine_with(&dom, &sheets);
+        let mut check = |dom: &Dom| {
+            engine.restyle(dom);
+            assert_eq!(
+                styles_of(&engine, dom),
+                styles_of(&fresh_engine_with(dom, &sheets), dom)
+            );
+        };
+        dom.detach(b);
+        dom.append_child(parent, a);
+        check(&dom);
+        dom.detach(c);
+        dom.detach(d);
+        check(&dom);
+        dom.detach(a);
+        check(&dom);
+        for row in [d, b, a, c] {
+            dom.append_child(parent, row);
+        }
+        check(&dom);
     }
 
     #[test]

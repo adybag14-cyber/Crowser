@@ -20,6 +20,9 @@ mod containment;
 pub use containment::ContainmentState;
 pub use tree::ColumnFragment;
 mod anchor_position;
+mod flow_blocks;
+#[cfg(test)]
+mod flow_tests;
 mod flow_text;
 pub mod gaps;
 mod generated;
@@ -289,6 +292,9 @@ pub struct LayoutTree {
     /// Structural cache keys are needed only when comparing two box
     /// trees. Multiple in-place edits can invalidate them together.
     fingerprints_current: bool,
+    /// Short text runs from one removal batch, eligible for the next
+    /// insertion into the same container. Never retains detached boxes.
+    removed_text: Option<(BoxId, Box<inline::ShapedCache>)>,
 }
 
 /// What a tree built with [`LayoutTree::rebuild`] took from the last one.
@@ -445,6 +451,7 @@ impl LayoutTree {
             snap_containers: Vec::new(),
             reused: Reused::default(),
             fingerprints_current: false,
+            removed_text: None,
         };
         construct::build(
             &mut tree,
