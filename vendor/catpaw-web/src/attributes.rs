@@ -17,6 +17,25 @@ use crate::generated as web;
 use crate::page::{Cx, PageState};
 use crate::{Web, node, platform_object};
 
+impl Web {
+    /// Parse an SVG path attribute into absolute segments. Move, line,
+    /// quadratic, cubic and close have distinct coordinate counts. As for
+    /// rendering, stop at the first invalid command.
+    pub fn svg_path_segments(data: &str) -> Vec<Vec<f64>> {
+        use svgtypes::{SimplePathSegment as Segment, SimplifyingPathParser};
+        SimplifyingPathParser::from(data)
+            .map_while(Result::ok)
+            .map(|cmd| match cmd {
+                Segment::MoveTo { x, y } => vec![x, y, 0.0],
+                Segment::LineTo { x, y } => vec![x, y],
+                Segment::Quadratic { x1, y1, x, y } => vec![x1, y1, x, y],
+                Segment::CurveTo { x1, y1, x2, y2, x, y } => vec![x1, y1, x2, y2, x, y],
+                Segment::ClosePath => Vec::new(),
+            })
+            .collect()
+    }
+}
+
 pub struct AttrObject {
     /// The element the attribute is on, as far as is known.
     element: Option<NodeId>,

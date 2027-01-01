@@ -1151,3 +1151,289 @@ impl ScriptHost for BoaHost<'_> {
         })
     }
 }
+
+// The destination is available only during a synchronous call through a
+// checked lease. No arena indices or cross-realm JS values enter script.
+struct FrameImport {
+    page: Rc<catpaw_web::PageState>,
+    document: catpaw_dom::NodeId,
+    result: std::cell::Cell<Option<catpaw_dom::NodeId>>,
+}
+scoped_tls_hkt::scoped_thread_local!(static FRAME_IMPORT: FrameImport);
+
+pub(crate) fn import_frame_element(
+    ctx: &mut Context,
+    document: catpaw_dom::NodeId,
+    api: &boa_engine::JsObject,
+    node: &JsValue,
+) -> boa_engine::JsResult<Option<catpaw_dom::NodeId>> {
+    let target = FrameImport {
+        page: rt::runtime(ctx).page.clone(),
+        document,
+        result: Default::default(),
+    };
+    let Some(copy) = api
+        .get(boa_engine::js_string!("copyElement"), ctx)?
+        .as_callable()
+    else {
+        return Ok(None);
+    };
+    FRAME_IMPORT.set(&target, || {
+        copy.call(&JsValue::undefined(), std::slice::from_ref(node), ctx)
+    })?;
+    Ok(target.result.get())
+}
+
+/// A child exports its active document as the embedding page's document
+/// view. Its children, however, may already have live peer wrappers (e.g.
+/// a Range boundary). Route list reads through the same window membrane.
+pub(crate) fn frame_document_api(
+    ctx: &mut Context,
+    doc: catpaw_dom::NodeId,
+    read: boa_engine::native_function::NativeFunctionPointer,
+) -> boa_engine::JsResult<Option<JsValue>> {
+    use boa_engine::{JsObject, property::PropertyDescriptor};
+    use catpaw_js::WindowRef;
+    use catpaw_web::{
+        Web, frames,
+        generated::{DocumentImpl, InterfaceId, NodeImpl},
+    };
+
+    let local = rt::runtime(ctx);
+    let frames = &local.page.frames;
+    let Some(element) = frames.document_owner(doc) else {
+        return Ok(None);
+    };
+    let Some(frame) = frames.child_of(element) else {
+        return Ok(None);
+    };
+    let Some((_, cell)) = frames
+        .tree()
+        .borrow()
+        .same_origin_realm::<Context>(&local.page, frame)
+    else {
+        return Ok(None);
+    };
+    let WindowRef::Remote(id) = rt::with_cx(ctx, |cx| frames::window_of(cx, frame)) else {
+        return Ok(None);
+    };
+    // Use a temporary, non-enumerable own data slot for the WindowProxy
+    // read. Never overwrite a page property or evaluate an author getter.
+    let key = JsString::from("\0document.children");
+    {
+        let Ok(mut child) = cell.try_borrow_mut() else {
+            return Ok(None);
+        };
+        let source = rt::runtime(&child);
+        if !frames.viewing_source(element, &source.page.dom) {
+            return Ok(None);
+        }
+        let global = child.global_object();
+        if global.has_own_property(key.clone(), &mut child)? {
+            return Ok(None);
+        }
+        let root = source.page.document();
+        let owner = source.wrap_node(root, &mut child);
+        let list = if let Some(list) = rt::cached(&owner, "childNodes", &mut child) {
+            list
+        } else {
+            let list = rt::with_cx(&mut child, |cx| Web::child_nodes(cx, root));
+            let list = rt::ret(list, &mut child)?;
+            rt::cache(&owner, "childNodes", &list, &mut child);
+            list
+        };
+        let api = rt::new_plain_object(&mut child);
+        api.create_data_property_or_throw(boa_engine::js_string!("childNodes"), list, &mut child)?;
+        let ctor = source
+            .prelude
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .dom_exception
+            .clone();
+        api.create_data_property_or_throw(
+            boa_engine::js_string!("DOMException"),
+            ctor,
+            &mut child,
+        )?;
+        for name in [
+            "createDocumentFragment",
+            "createRange",
+            "removeChild",
+            "insertBefore",
+            "compareDocumentPosition",
+            "bindView",
+            "copyElement",
+            "documentElement",
+            "doctype",
+        ] {
+            let native = NativeFunction::from_copy_closure(move |_, args, ctx| {
+                if name == "documentElement" {
+                    return rt::ret(rt::with_cx(ctx, |cx| Web::document_element(cx, root)), ctx);
+                }
+                if name == "doctype" {
+                    return rt::ret(rt::with_cx(ctx, |cx| Web::doctype(cx, root)), ctx);
+                }
+                if name == "copyElement" {
+                    let node = rt::node_from_js(rt::arg(args, 0), InterfaceId::Element, ctx)?;
+                    if FRAME_IMPORT.is_set() {
+                        FRAME_IMPORT.with(|target| {
+                            target.result.set(frames::import_detached_element(
+                                &target.page,
+                                target.document,
+                                &rt::runtime(ctx).page,
+                                node,
+                            ));
+                        });
+                    }
+                    return Ok(JsValue::undefined());
+                }
+                if name == "bindView" {
+                    let doc = rt::runtime(ctx).wrap_node(root, ctx);
+                    rt::cache(&doc, "[[EmbeddingView]]", rt::arg(args, 0), ctx);
+                    return Ok(JsValue::undefined());
+                }
+                if name == "compareDocumentPosition" {
+                    let node = rt::node_from_js(rt::arg(args, 0), InterfaceId::Node, ctx)?;
+                    return rt::ret(
+                        rt::with_cx(ctx, |cx| Web::compare_document_position(cx, root, node)),
+                        ctx,
+                    );
+                }
+                if name == "insertBefore" {
+                    let node = rt::node_from_js(rt::arg(args, 0), InterfaceId::Node, ctx)?;
+                    let before = args
+                        .get(1)
+                        .filter(|v| !v.is_null_or_undefined())
+                        .map(|v| rt::node_from_js(v, InterfaceId::Node, ctx))
+                        .transpose()?;
+                    return rt::ret(
+                        rt::with_cx(ctx, |cx| Web::insert_before(cx, root, node, before)),
+                        ctx,
+                    );
+                }
+                if name == "removeChild" {
+                    let node = rt::node_from_js(rt::arg(args, 0), InterfaceId::Node, ctx)?;
+                    return rt::ret(
+                        rt::with_cx(ctx, |cx| Web::remove_child(cx, root, node)),
+                        ctx,
+                    );
+                }
+                if name == "createRange" {
+                    rt::ret(rt::with_cx(ctx, |cx| Web::create_range(cx, root)), ctx)
+                } else {
+                    rt::ret(
+                        rt::with_cx(ctx, |cx| Web::create_document_fragment(cx, root)),
+                        ctx,
+                    )
+                }
+            });
+            let factory =
+                boa_engine::object::FunctionObjectBuilder::new(child.realm(), native).build();
+            api.create_data_property_or_throw(JsString::from(name), factory, &mut child)?;
+        }
+        global.insert_property(
+            key.clone(),
+            PropertyDescriptor::builder()
+                .value(api)
+                .writable(false)
+                .enumerable(false)
+                .configurable(true)
+                .build(),
+        );
+    }
+    let target = JsObject::from_proto_and_data(
+        None,
+        rt::ObjectWrapper {
+            id,
+            iface: InterfaceId::CatPawRemoteWindow,
+        },
+    );
+    let result = read(
+        &JsValue::undefined(),
+        &[target.into(), key.clone().into()],
+        ctx,
+    );
+    let mut child = cell.borrow_mut();
+    child
+        .global_object()
+        .delete_property_or_throw(key, &mut child)?;
+    result.map(Some)
+}
+
+fn extension(ctx: &mut Context, source: &'static str) -> boa_engine::JsResult<JsValue> {
+    Script::register_host_expression(None, source);
+    Script::parse_host_expression(source, None, ctx)?.evaluate(ctx)
+}
+
+pub(crate) fn install_extensions(ctx: &mut Context, realm: rt::Realm) -> boa_engine::JsResult<()> {
+    use boa_engine::{js_string, object::FunctionObjectBuilder, property::Attribute};
+    use catpaw_web::generated::InterfaceId as I;
+    let pattern = extension(ctx, include_str!("extensions/urlpattern.js"))?;
+    ctx.register_global_property(
+        js_string!("URLPattern"),
+        pattern,
+        Attribute::WRITABLE | Attribute::CONFIGURABLE,
+    )?;
+    if realm != rt::Realm::Window {
+        return Ok(());
+    }
+    // Touch and TouchList share their private brand with TouchEvent.
+    rt::resolve_lazy_global(&js_string!("TouchEvent"), ctx)?;
+    let handler = NativeFunction::from_copy_closure(|this, args, ctx| {
+        let node = rt::this_node(this, I::Element, ctx)?;
+        let target = catpaw_js::EventTargetRef::Node(node);
+        let ty = rt::string_from_js(rt::arg(args, 0), ctx)?;
+        if let Some(v) = args.get(1) {
+            let cb = rt::event_handler_from_js(v, ctx)?;
+            rt::ret(
+                rt::with_cx(ctx, |cx| {
+                    catpaw_web::events::set_event_handler(cx, target, &ty, cb)
+                }),
+                ctx,
+            )
+        } else {
+            rt::ret(
+                rt::with_cx(ctx, |cx| catpaw_web::events::event_handler(cx, target, &ty)),
+                ctx,
+            )
+        }
+    });
+    let handler = FunctionObjectBuilder::new(ctx.realm(), handler).build();
+    extension(ctx, include_str!("extensions/math-events.js"))?
+        .as_callable()
+        .unwrap()
+        .call(&JsValue::undefined(), &[handler.into()], ctx)?;
+    extension(ctx, include_str!("extensions/processing-instruction.js"))?;
+    let activation = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let page = &rt::runtime(ctx).page;
+        Ok(if rt::arg(args, 0).to_boolean() {
+            catpaw_web::frames::has_been_active(page)
+        } else {
+            page.has_transient_activation()
+        }
+        .into())
+    });
+    let activation = FunctionObjectBuilder::new(ctx.realm(), activation).build();
+    extension(ctx, include_str!("extensions/window-events.js"))?
+        .as_callable()
+        .unwrap()
+        .call(&JsValue::undefined(), &[activation.into()], ctx)?;
+    let template = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let node = rt::node_from_js(rt::arg(args, 0), I::DocumentFragment, ctx)?;
+        let rt = rt::runtime(ctx);
+        let host = match rt.page.dom.borrow().kind(node) {
+            catpaw_dom::NodeKind::DocumentFragment(
+                catpaw_dom::FragmentKind::TemplateContents { host },
+            ) => *host,
+            _ => return Ok(JsValue::null()),
+        };
+        Ok(rt.wrap_node(host, ctx))
+    });
+    let template = FunctionObjectBuilder::new(ctx.realm(), template).build();
+    extension(ctx, include_str!("extensions/positional.js"))?
+        .as_callable()
+        .unwrap()
+        .call(&JsValue::undefined(), &[template.into()], ctx)?;
+    Ok(())
+}

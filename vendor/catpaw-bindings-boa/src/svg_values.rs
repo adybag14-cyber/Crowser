@@ -3,6 +3,47 @@
 use super::*;
 
 pub(super) const NAMES: &[&str] = &[
+    "SVGFilterElement",
+    "SVGFEBlendElement",
+    "SVGFEColorMatrixElement",
+    "SVGFEComponentTransferElement",
+    "SVGComponentTransferFunctionElement",
+    "SVGFEFuncRElement",
+    "SVGFEFuncGElement",
+    "SVGFEFuncBElement",
+    "SVGFEFuncAElement",
+    "SVGFECompositeElement",
+    "SVGFEConvolveMatrixElement",
+    "SVGFEDiffuseLightingElement",
+    "SVGFEDistantLightElement",
+    "SVGFEPointLightElement",
+    "SVGFESpotLightElement",
+    "SVGFEDisplacementMapElement",
+    "SVGFEDropShadowElement",
+    "SVGFEFloodElement",
+    "SVGFEGaussianBlurElement",
+    "SVGFEImageElement",
+    "SVGFEMergeElement",
+    "SVGFEMergeNodeElement",
+    "SVGFEMorphologyElement",
+    "SVGFEOffsetElement",
+    "SVGFESpecularLightingElement",
+    "SVGFETileElement",
+    "SVGFETurbulenceElement",
+    "SVGUnitTypes",
+    "SVGTransform",
+    "SVGTransformList",
+    "SVGStringList",
+    "SVGAnimatedTransformList",
+    "SVGAnimatedEnumeration",
+    "SVGAnimatedInteger",
+    "SVGAnimatedBoolean",
+    "SVGAnimationElement",
+    "SVGAnimateElement",
+    "SVGSetElement",
+    "SVGAnimateMotionElement",
+    "SVGMPathElement",
+    "SVGAnimateTransformElement",
     "SVGLength",
     "SVGNumber",
     "SVGAngle",
@@ -42,6 +83,29 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
+    extension_call(
+        ctx,
+        include_str!("extensions/svg-interfaces.js"),
+        &[api.clone().into()],
+    )?;
+    let parse = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let data = string_from_js(arg(args, 0), ctx)?;
+        catpaw_web::Web::svg_path_segments(&data).into_js(ctx)
+    });
+    let parse = function(ctx, parse, "parsePath", 1, false);
+    let snapshot = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let nodes = args
+            .iter()
+            .map(|v| node_from_js(v, I::SVGElement, ctx))
+            .collect::<JsResult<Vec<_>>>()?;
+        catpaw_web::static_node_list(&runtime(ctx).page, nodes).into_js(ctx)
+    });
+    let snapshot = function(ctx, snapshot, "snapshot", 0, false);
+    extension_call(
+        ctx,
+        include_str!("extensions/svg-geometry.js"),
+        &[api.clone().into(), parse.into(), snapshot.into()],
+    )?;
     rt.builtins.borrow_mut().insert(KEY, api.clone().into());
     Ok(api)
 }
@@ -168,4 +232,30 @@ pub(super) fn install(ctx: &Context, proto: &JsObject, kind: I) {
             method_descriptor(function(ctx, op, name, length, false)),
         );
     }
+}
+
+/// The native arena uses SVGElement for elements without a generated
+/// interface. Resolve their more specific binding at wrapper creation.
+pub(super) fn install_creation(ctx: &Context, holder: &JsObject, op: &OpDef) -> bool {
+    let original = op.func;
+    let create = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        let value = original(this, args, ctx)?;
+        if let Some(Native::Node(_, kind)) = value.with_object(direct_native).flatten()
+            && kind.is_a(I::SVGElement)
+        {
+            let api = api(ctx)?;
+            if kind == I::SVGElement {
+                api.get(js_string!("specialize"), ctx)?
+                    .as_callable()
+                    .ok_or_else(illegal_invocation)?
+                    .call(&value, &[], ctx)?;
+            }
+        }
+        Ok(value)
+    });
+    holder.insert_property(
+        JsString::from(op.name),
+        method_descriptor(function(ctx, create, op.name, op.length, false)),
+    );
+    true
 }

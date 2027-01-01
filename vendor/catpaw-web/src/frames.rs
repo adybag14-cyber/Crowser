@@ -26,6 +26,11 @@ use crate::generated::{self as web, InterfaceId};
 use crate::page::{Cx, PageState};
 use crate::{Web, event_loop, node, platform_object};
 
+/// Sticky user activation survives consumption of the transient grant.
+pub fn has_been_active(page: &PageState) -> bool {
+    page.sticky_activation.get()
+}
+
 /// A frame in the tree the embedder keeps; the top-level page is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FrameId(pub u32);
@@ -466,6 +471,12 @@ impl FrameState {
     pub fn ensure_initial_window(&self, page: &PageState, frame: FrameId) {
         let Some(parent) = self.id() else { return };
         let el = self.element_of(frame);
+        if let Some(el) = el
+            && let Some(Some(doc)) = self.views.borrow().get(&el).copied()
+            && let Some(mirror) = self.mirrors.borrow_mut().get_mut(&doc)
+        {
+            mirror.publish_root(page, doc, frame);
+        }
         if page.config.sandbox_origin
             || page.config.sandbox_domain
             || page.config.sandbox_scripts
@@ -696,6 +707,12 @@ impl FrameState {
         None
     }
 
+    /// The parser owns documents reopened by the parent. They no longer
+    /// present the previous realm's nodes, even before the next navigation.
+    pub fn has_document_mirror(&self, doc: NodeId) -> bool {
+        self.mirrors.borrow().contains_key(&doc)
+    }
+
     pub fn register_mirror(
         &self,
         doc: NodeId,
@@ -712,6 +729,7 @@ impl FrameState {
             DocumentMirror {
                 source: Rc::downgrade(source),
                 version: dom.version(),
+                root: target.child_elements(doc).next(),
                 nodes,
             },
         );
@@ -1665,6 +1683,40 @@ pub fn import_document(page: &PageState, source: &catpaw_dom::Dom, url: Url) -> 
     doc
 }
 
+/// Import a detached element from a readable frame (for example, a deep
+/// clone of its document element). Never adopt an arena handle, listener
+/// or script execution state belonging to the other page.
+pub fn import_detached_element(
+    page: &PageState,
+    document: NodeId,
+    source: &PageState,
+    node: NodeId,
+) -> Option<NodeId> {
+    let frame = source.frames.id()?;
+    let tree = page.frames.tree();
+    let tree = tree.try_borrow().ok()?;
+    if !tree.may_read(page, frame)
+        || !tree
+            .active_document(frame)
+            .is_some_and(|p| std::ptr::eq(&*p, source))
+    {
+        return None;
+    }
+    let dom = source.dom.try_borrow().ok()?;
+    if !dom.contains(node) || dom.parent(node).is_some() {
+        return None;
+    }
+    let element = dom.element(node)?;
+    let mut target = page.dom.try_borrow_mut().ok()?;
+    let copy = target.create_element(element.name.clone(), element.attrs.to_vec());
+    if element.is_html() && &*element.name.local == "script" {
+        target.set_script_already_started(copy, true);
+    }
+    copy_contents(&mut target, copy, &dom, node, None);
+    target.adopt_subtree(copy, document);
+    Some(copy)
+}
+
 /// When the initial blank document is activated, the embedding realm can
 /// already have changed it synchronously. Adopt an inert structural copy
 /// without reparsing or executing embedded source.
@@ -1729,12 +1781,55 @@ pub(crate) fn copy_contents(
 /// Only the origin-checked, active source may update this view. Never
 /// transfer script objects or execute scripts while reflecting mutations.
 struct DocumentMirror {
+    root: Option<NodeId>,
     source: std::rc::Weak<RefCell<catpaw_dom::Dom>>,
     version: u64,
     nodes: HashMap<NodeId, NodeId>,
 }
 
 impl DocumentMirror {
+    // A replacement document element installed by the embedding document
+    // must be visible before the next call into the child. Only copy inert
+    // nodes and never follow a stale mirror across navigation.
+    fn publish_root(&mut self, page: &PageState, doc: NodeId, frame: FrameId) {
+        let Ok(view) = page.dom.try_borrow() else {
+            return;
+        };
+        if !view.contains(doc) {
+            return;
+        }
+        let Some(root) = view.child_elements(doc).next() else {
+            return;
+        };
+        if self.root == Some(root) {
+            return;
+        }
+        let tree = page.frames.tree();
+        let tree = tree.borrow();
+        if !tree.may_read(page, frame) {
+            return;
+        }
+        let Some(peer) = tree.active_document(frame) else {
+            return;
+        };
+        if !self.source.ptr_eq(&Rc::downgrade(&peer.dom)) {
+            return;
+        }
+        let Ok(mut active) = peer.dom.try_borrow_mut() else {
+            return;
+        };
+        if active.version() != self.version {
+            return;
+        }
+        sync_initial_document(&mut active, &view, doc);
+        self.nodes = active
+            .traverse(active.document())
+            .zip(view.traverse(doc))
+            .collect();
+        self.root = Some(root);
+        self.version = active.version();
+    }
+
     fn refresh(&mut self, page: &PageState, doc: NodeId, active: &PageState) {
         use catpaw_dom::{Change, ElementData, NodeKind};
         if !self.source.ptr_eq(&Rc::downgrade(&active.dom)) {
@@ -1865,6 +1960,7 @@ impl DocumentMirror {
                 }
             }
         }
+        self.root = target.child_elements(doc).next();
     }
 }
 
@@ -1899,6 +1995,25 @@ pub(crate) fn script_adopted_from_view(page: &PageState, script: NodeId) -> bool
         .dom
         .try_borrow()
         .is_ok_and(|dom| dom.contains(node) && dom.owner_document(node) != doc)
+}
+
+/// Compare the live documents rather than stale copies when both arguments
+/// are frame views. An old view must never resolve to a successor document.
+pub fn equal_views(page: &PageState, left: NodeId, right: NodeId) -> Option<bool> {
+    let frames = &page.frames;
+    let tree = frames.tree();
+    let tree = tree.try_borrow().ok()?;
+    let source = |doc| {
+        let element = frames.document_owner(doc)?;
+        let id = frames.child_of(element)?;
+        let peer = tree.active_document(id)?;
+        (tree.may_read(page, id) && frames.viewing_source(element, &peer.dom)).then_some(peer)
+    };
+    let a = source(left)?;
+    let b = source(right)?;
+    let a = a.dom.try_borrow().ok()?;
+    let b = b.dom.try_borrow().ok()?;
+    Some(crate::nodes_equal(&a, a.document(), &b, b.document()))
 }
 
 /// Refresh a view after parsing resumes without replacing its nodes.
@@ -2359,6 +2474,7 @@ pub(crate) fn input_open(page: &PageState, doc: NodeId) -> bool {
 pub(crate) fn begin_write(cx: &mut Cx<'_>, doc: NodeId) {
     let page = cx.page;
     let owner = writable_owner(page, doc);
+    page.frames.mirrors.borrow_mut().remove(&doc);
     crate::scripting::clear_document_listeners(page, doc);
     node::replace_all(cx, None, doc);
     let mut url = page.url.borrow().clone();
