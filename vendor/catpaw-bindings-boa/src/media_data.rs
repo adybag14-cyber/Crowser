@@ -1,4 +1,4 @@
-//! Lazy WebCodecs data objects. The page-facing wrapper validates Web IDL
+//! Lazy media data objects and codec control interfaces. The page-facing wrapper validates Web IDL
 //! inputs and owns each handle. PCM conversion is bounded and checks both
 //! actual buffer sizes before reading or writing samples.
 use super::*;
@@ -8,6 +8,20 @@ pub(super) const NAMES: &[&str] = &[
     "EncodedVideoChunk",
     "AudioData",
     "VideoColorSpace",
+    "AudioDecoder",
+    "AudioEncoder",
+    "VideoDecoder",
+    "VideoEncoder",
+    "ImageDecoder",
+    "ImageTrack",
+    "ImageTrackList",
+    "RTCIceCandidate",
+    "RTCSessionDescription",
+    "RTCError",
+    "RTCErrorEvent",
+    "RTCPeerConnectionIceEvent",
+    "RTCPeerConnectionIceErrorEvent",
+    "RTCDTMFToneChangeEvent",
 ];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -32,10 +46,26 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
         9,
         false,
     );
+    let expand = function(
+        ctx,
+        NativeFunction::from_fn_ptr(expand_pcm),
+        "expandPCM",
+        2,
+        false,
+    );
+    let secure = with_cx(ctx, |cx| {
+        <catpaw_web::Web as catpaw_web::generated::WindowOrWorkerGlobalScopeImpl>::is_secure_context(cx)
+    }).map_err(|err|exception_to_js(err,ctx))?;
     let api = extension_call(
         ctx,
         include_str!("extensions/media-data.js"),
-        &[copy.into(), check.into()],
+        &[
+            copy.into(),
+            check.into(),
+            expand.into(),
+            secure.into(),
+            (rt.realm.get() == Realm::Window).into(),
+        ],
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
@@ -63,6 +93,52 @@ pub(crate) fn bridge(ctx: &mut Context) -> JsValue {
     })
     .to_js_function(ctx.realm())
     .into()
+}
+
+// AudioData has no packed s24 or companded formats. Expand s24 to
+// left-aligned signed 32-bit PCM and G.711 code words to linear s16.
+fn expand_pcm(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let input =
+        JsArrayBuffer::from_object(arg(args, 0).as_object().ok_or_else(illegal_invocation)?)?;
+    let codec = arg(args, 1).as_string().ok_or_else(illegal_invocation)?;
+    let packed = codec == js_string!("pcm-s24");
+    let alaw = codec == js_string!("alaw");
+    if !packed && !alaw && codec != js_string!("ulaw") {
+        return Err(illegal_invocation());
+    }
+    let bytes = input.data().ok_or_else(illegal_invocation)?;
+    let (width, stride) = if packed { (3, 4) } else { (1, 2) };
+    let len = bytes.len() / width;
+    if !bytes.len().is_multiple_of(width) || len > MAX_BYTES / stride {
+        return Err(type_error("Invalid PCM packet size"));
+    }
+    let mut out = Vec::with_capacity(len * stride);
+    if packed {
+        for sample in bytes.chunks_exact(3) {
+            let n = i32::from_le_bytes([0, sample[0], sample[1], sample[2]]);
+            out.extend_from_slice(&n.to_ne_bytes());
+        }
+    } else {
+        for &code in bytes.iter() {
+            let word = if alaw { code ^ 0x55 } else { !code };
+            let segment = (word >> 4) & 7;
+            let quant = i16::from(word & 15);
+            let value = if alaw {
+                let step = (quant << 4) + 8;
+                if segment == 0 {
+                    step
+                } else {
+                    (step + 256) << (segment - 1)
+                }
+            } else {
+                (((quant << 3) + 132) << segment) - 132
+            };
+            let negative = (word & 128 != 0) != alaw;
+            out.extend_from_slice(&(if negative { -value } else { value }).to_ne_bytes());
+        }
+    }
+    drop(bytes);
+    ArrayBufferData(out).into_js(ctx)
 }
 
 fn width(format: usize) -> usize {
