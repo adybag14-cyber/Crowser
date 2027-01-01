@@ -97,7 +97,12 @@ pub(super) fn validate(input: &V) -> Result<Fields> {
                         ensure!(
                             matches!(
                                 kind.as_str(),
-                                "alert" | "confirm" | "prompt" | "beforeUnload" | "default"
+                                "alert"
+                                    | "confirm"
+                                    | "prompt"
+                                    | "beforeUnload"
+                                    | "default"
+                                    | "file"
                             ) && valid(handler),
                             "Invalid prompt handler"
                         );

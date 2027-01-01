@@ -1,8 +1,13 @@
 //! WebDriver BiDi dispatch on the browser's owning thread.
 pub(super) mod actions;
 pub(super) mod capture;
+mod emulation;
+mod events;
+mod network;
+mod nodes;
 mod preload;
 mod script;
+mod storage;
 use super::{Browser, DriverSession, Request, State, Tools, capabilities};
 use anyhow::{Result, ensure};
 use catpaw_engine::FrameId;
@@ -25,6 +30,17 @@ fn fault(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     Fault(code, message.into()).into()
 }
 pub(super) fn fault_code(err: &anyhow::Error) -> Option<&'static str> {
+    use catpaw_engine::page::ActionError;
+    use catpaw_web::input::InputError;
+    if let Some(ActionError::Input(input)) = err.downcast_ref::<ActionError>() {
+        return Some(match input {
+            InputError::Disabled | InputError::NotEditable => "invalid element state",
+            InputError::NotVisible | InputError::OutOfReach => "element not interactable",
+            InputError::Occluded { .. } => "element click intercepted",
+            InputError::Detached => "stale element reference",
+            InputError::TooManyFiles => "invalid argument",
+        });
+    }
     err.downcast_ref::<Fault>().map(|f| f.0)
 }
 fn invalid(name: &str) -> anyhow::Error {
@@ -51,14 +67,16 @@ fn flag(p: &V, field: &str, default: bool) -> Result<bool> {
 const MAX_SAFE: u64 = (1 << 53) - 1;
 fn uint(value: &V, name: &str) -> Result<u64> {
     value
-        .as_u64()
-        .filter(|n| *n <= MAX_SAFE)
+        .as_f64()
+        .filter(|n| (0.0..=MAX_SAFE as f64).contains(n) && n.fract() == 0.0)
+        .map(|n| n as u64)
         .ok_or_else(|| invalid(name))
 }
 fn sint(value: &V, name: &str) -> Result<i64> {
     value
-        .as_i64()
-        .filter(|n| n.unsigned_abs() <= MAX_SAFE)
+        .as_f64()
+        .filter(|n| n.abs() <= MAX_SAFE as f64 && n.fract() == 0.0)
+        .map(|n| n as i64)
         .ok_or_else(|| invalid(name))
 }
 fn list<'a>(p: &'a V, field: &str) -> Result<&'a [V]> {
@@ -78,6 +96,24 @@ fn strings(p: &V, field: &str) -> Result<BTreeSet<String>> {
         .collect()
 }
 
+fn bytes(v: &V) -> Result<Vec<u8>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let value = string(v, "value")?;
+    match string(v, "type")? {
+        "base64" => STANDARD.decode(value).map_err(|_| invalid("base64")),
+        "string" => Ok(value.as_bytes().to_vec()),
+        _ => Err(invalid("bytes type")),
+    }
+}
+
+fn wire_bytes(value: &[u8]) -> V {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    match std::str::from_utf8(value) {
+        Ok(s) => json!({"type":"string","value":s}),
+        Err(_) => json!({"type":"base64","value":STANDARD.encode(value)}),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Connection {
     windows: BTreeMap<String, Window>,
@@ -86,6 +122,14 @@ pub(super) struct Connection {
     subscriptions: BTreeMap<String, Subscription>,
     events: Vec<V>,
     initialized: bool,
+    settings: emulation::Settings,
+    prompts: BTreeMap<String, u64>,
+    network: network::Network,
+    pending_script: Option<script::Pending>,
+    waiting: Vec<(V, script::Pending)>,
+    deferred_navigation: Option<String>,
+    navigation_replies: BTreeMap<String, V>,
+    origin_jars: BTreeMap<(String, String), String>,
     sandboxes: BTreeMap<String, (String, String)>,
 }
 
@@ -130,6 +174,7 @@ struct View {
     user: String,
     window: String,
     epoch: u64,
+    opener: Option<String>,
 }
 
 fn context_id(tab: &str, frame: FrameId) -> String {
@@ -151,7 +196,7 @@ impl View {
     }
     fn describe(&self, views: &[View], depth: u64, root: bool) -> V {
         let mut entry = json!({"context":self.id,"userContext":self.user,"clientWindow":self.window,
-            "url":self.url,"originalOpener":null,"children":null});
+            "url":self.url,"originalOpener":self.opener,"children":null});
         if root {
             entry["parent"] = json!(self.parent);
         }
@@ -225,6 +270,10 @@ impl Connection {
                             .parent
                             .filter(|_| !frame.popup)
                             .map(|f| context_id(tab, f)),
+                        opener: frame
+                            .parent
+                            .filter(|_| frame.popup)
+                            .map(|f| context_id(tab, f)),
                         url: frame.url.to_string(),
                         user: group.to_owned(),
                         window: window.clone(),
@@ -251,7 +300,18 @@ impl Connection {
         for old in previous.iter().rev() {
             let next = current.iter().find(|v| v.id == old.id);
             if next.is_none_or(|v| v.epoch != old.epoch) {
-                self.emit("script.realmDestroyed", old, json!({"realm":old.realm()}));
+                let realm = old.realm();
+                let sandboxes: Vec<_> = self
+                    .sandboxes
+                    .iter()
+                    .filter(|(_, (owner, _))| owner == &realm)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in sandboxes {
+                    self.sandboxes.remove(&id);
+                    self.emit("script.realmDestroyed", old, json!({"realm":id}));
+                }
+                self.emit("script.realmDestroyed", old, json!({"realm":realm}));
             }
             if next.is_none() {
                 self.emit(
@@ -264,11 +324,12 @@ impl Connection {
         for item in current {
             let old = previous.iter().find(|v| v.id == item.id);
             if old.is_none() {
-                self.emit(
-                    "browsingContext.contextCreated",
-                    item,
-                    item.describe(current, 0, true),
-                );
+                self.emit("browsingContext.contextCreated", item, {
+                    let mut info = item.describe(current, 0, true);
+                    info["hasPlannedNavigation"] = (item.url != "about:blank").into();
+                    info["url"] = "about:blank".into();
+                    info
+                });
             }
             if old.is_none_or(|v| v.epoch != item.epoch) {
                 self.emit("script.realmCreated", item, item.realm_info());
@@ -278,6 +339,24 @@ impl Connection {
 
     fn browser(&mut self, b: &mut Browser, name: &str, p: &V, views: &[View]) -> Result<V> {
         match name {
+            "browser.setDownloadBehavior" => {
+                let value = p
+                    .get("downloadBehavior")
+                    .ok_or_else(|| invalid("downloadBehavior"))?;
+                if !value.is_null() {
+                    match string(value, "type")? {
+                        "allowed" => {
+                            string(value, "destinationFolder")?;
+                        }
+                        "denied" => {}
+                        _ => return Err(invalid("downloadBehavior")),
+                    }
+                }
+                let scope = emulation::Scope::parse(b, p, views)?;
+                self.settings
+                    .store(&scope, "downloadBehavior", value.clone());
+                Ok(json!({}))
+            }
             "browser.getUserContexts" => {
                 let users: Vec<_> = b
                     .contexts
@@ -329,6 +408,8 @@ impl Connection {
                 }
                 b.contexts.remove(id);
                 self.preferences.remove(id);
+                self.settings.remove_user(id);
+                self.origin_jars.retain(|(group, _), _| group != id);
                 Ok(json!({}))
             }
             "browser.getClientWindows" => {
@@ -469,9 +550,6 @@ fn event_names(p: &V) -> Result<BTreeSet<String>> {
 impl Connection {
     fn subscribe(&mut self, b: &mut Browser, p: &V, views: &[View], remove: bool) -> Result<V> {
         if remove && p.get("subscriptions").is_some() {
-            if p.get("events").is_some() || p.get("contexts").is_some() {
-                return Err(invalid("subscriptions"));
-            }
             let ids = strings(p, "subscriptions")?;
             if !ids.iter().all(|id| self.subscriptions.contains_key(id)) {
                 return Err(invalid("subscription"));
@@ -515,7 +593,7 @@ impl Connection {
             {
                 sub.events.retain(|key| !events.contains(key));
             }
-            self.subscriptions.retain(|_, s| !s.events.is_empty());
+            // A subscription id remains valid until explicitly removed.
             return Ok(json!({}));
         }
         for item in views {
@@ -537,13 +615,39 @@ impl Connection {
                 let params = if name.starts_with("script.") {
                     item.realm_info()
                 } else {
-                    item.describe(views, 0, true)
+                    let mut info = item.describe(views, 0, true);
+                    info["hasPlannedNavigation"] = false.into();
+                    info
                 };
                 self.events
                     .push(json!({"type":"event","method":name,"params":params}));
+                if name == "script.realmCreated" {
+                    let root = item.realm();
+                    for (id, (owner, sandbox)) in &self.sandboxes {
+                        if owner == &root {
+                            let mut info = item.realm_info();
+                            info["sandbox"] = sandbox.clone().into();
+                            info["realm"] = id.clone().into();
+                            self.events
+                                .push(json!({"type":"event","method":name,"params":info}));
+                        }
+                    }
+                }
             }
         }
-        let id = b.id("sub-");
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|e| fault("unknown error", e.to_string()))?;
+        bytes[6] = bytes[6] & 0x0f | 0x40;
+        bytes[8] = bytes[8] & 0x3f | 0x80;
+        let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+        let id = format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        );
         self.subscriptions.insert(
             id.clone(),
             Subscription {
@@ -628,6 +732,9 @@ impl Connection {
                     .ok_or_else(|| invalid("devicePixelRatio"))? as f32,
             ),
         };
+        if p.get("userContexts").is_none() {
+            view(views, string(p, "context")?)?;
+        }
         if size.is_none() && scale.is_none() {
             return Err(invalid("viewport"));
         }
@@ -686,12 +793,19 @@ impl Connection {
                 return Ok(json!({"contexts":contexts}));
             }
             "browsingContext.create" => return self.create(b, p, views),
+            "browsingContext.stopScreencast" => {
+                string(p, "screencast")?;
+                return Err(fault("no such screencast", "No active screencast"));
+            }
             "browsingContext.setViewport" => return self.set_viewport(b, p, views),
             _ => {}
         }
         let item = view(views, string(p, "context")?)?;
         let top = item.parent.is_none();
         match method {
+            "browsingContext.startScreencast" => events::start_screencast(p, top),
+            "browsingContext.handleUserPrompt" => self.handle_prompt(b, item, p),
+            "browsingContext.locateNodes" => self.locate(b, p, item, views),
             "browsingContext.captureScreenshot" => {
                 item.select(b)?;
                 self.screenshot(b, p, item, views)
@@ -716,7 +830,9 @@ impl Connection {
                 }
                 let prompt = flag(p, "promptUnload", false)?;
                 if item.frame.0 != 0 {
-                    return Err(fault("unsupported operation", "Auxiliary window"));
+                    item.select(b)?;
+                    b.tab_mut()?.live()?.close_popup(item.frame)?;
+                    return Ok(json!({}));
                 }
                 if prompt {
                     item.select(b)?;
@@ -741,26 +857,61 @@ impl Connection {
                 } else {
                     item.url.clone()
                 };
-                if !top || item.frame.0 != 0 {
-                    return Err(fault("unsupported operation", "Child frame navigation"));
-                }
                 item.select(b)?;
                 let id = b.id("nav-");
                 let event = |url: &str| {
                     json!({"context":item.id,"navigation":id,"url":url,
-                    "timestamp":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64})
+                    "userContext":item.user,"timestamp":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64})
                 };
+                if method.ends_with("navigate")
+                    && target.contains('#')
+                    && target.split('#').next() == item.url.split('#').next()
+                {
+                    let tab = b.tab_mut()?;
+                    let page = tab.live()?;
+                    page.eval(&format!("location.href={}", json!(target)))
+                        .map_err(crate::page::script_error)?;
+                    page.follow_navigations()
+                        .map_err(crate::page::script_error)?;
+                    tab.url = page.url();
+                    self.emit("browsingContext.fragmentNavigated", item, event(&target));
+                    return Ok(json!({"url":target,"navigation":id}));
+                }
                 self.emit("browsingContext.navigationStarted", item, event(&target));
-                let result = if method.ends_with("reload") {
+                if item.frame.0 == 0
+                    && method.ends_with("navigate")
+                    && self.intercept_navigation(b, item, &target, &id)?
+                {
+                    if self.navigation_pending(&id)
+                        && matches!(p["wait"].as_str(), Some("interactive" | "complete"))
+                    {
+                        self.deferred_navigation = Some(id.clone());
+                    }
+                    return Ok(json!({"url":target,"navigation":id}));
+                }
+                let previous = b.config.clone();
+                self.settings.navigation(b, item);
+                let result = if item.frame.0 != 0 {
+                    b.tab_mut()?
+                        .live()?
+                        .goto_in(item.frame, url::Url::parse(&target)?)
+                        .map_err(Into::into)
+                } else if method.ends_with("reload") {
                     b.travel(0)
                 } else {
                     b.goto(&target, None)
                 };
+                b.config = previous;
                 if let Err(e) = result {
                     self.emit("browsingContext.navigationFailed", item, event(&target));
                     return Err(fault("unknown error", e.to_string()));
                 }
-                let url = b.tab()?.url.as_str().to_owned();
+                let url = b
+                    .tab_mut()?
+                    .live()?
+                    .url_of(item.frame)
+                    .map_or(target, |u| u.to_string());
+                self.document_events(b, item, &id);
                 self.emit("browsingContext.navigationCommitted", item, event(&url));
                 let ready = b
                     .tab_mut()?
@@ -795,7 +946,7 @@ impl Connection {
                 if index < 0 || index >= history["entries"].as_array().map_or(0, Vec::len) as i64 {
                     return Err(fault("no such history entry", "No entry at this offset"));
                 }
-                b.travel(delta as isize)?;
+                b.move_to(index as usize)?;
                 Ok(json!({}))
             }
             _ => {
@@ -818,10 +969,24 @@ impl Connection {
             "session.subscribe" | "session.unsubscribe" => {
                 self.subscribe(&mut t.browser, p, &views, method == "session.unsubscribe")
             }
+            _ if method.starts_with("network.") => {
+                self.network_command(&mut t.browser, method, p, &views)
+            }
+            _ if method.starts_with("emulation.")
+                || method == "userAgentClientHints.setClientHintsOverride" =>
+            {
+                self.settings.command(&mut t.browser, method, p, &views)
+            }
+            "webExtension.install" | "webExtension.uninstall" => events::extension(method, p),
+            "permissions.setPermission" => emulation::permission(&t.browser, p),
+            "storage.setCookie" | "storage.getCookies" | "storage.deleteCookies" => {
+                self.storage(&mut t.browser, method, p, &views)
+            }
             "session.end" | "browser.close" => Ok(json!({})),
             "script.evaluate" | "script.callFunction" | "script.disown" => {
                 self.run_script(&mut t.browser, method, p, &views)
             }
+            "input.setFiles" => self.set_files(&mut t.browser, p, &views),
             "input.performActions" | "input.releaseActions" => {
                 self.input_command(t, method, p, &views)
             }
@@ -872,10 +1037,16 @@ impl Connection {
             _ => super::bidi_cmd(t, method, p),
         };
         let after = self.views(&t.browser);
+        self.network_events(&mut t.browser, &after);
+        self.settings.refresh(&mut t.browser, &views, &after);
+        self.changes(&views, &after);
         self.sandboxes
             .retain(|_, (owner, _)| after.iter().any(|v| v.realm() == *owner));
-        self.changes(&views, &after);
         self.dispatch_preloads(&mut t.browser, &views, &after);
+        self.page_events(&mut t.browser, &after, &t.webdriver.prompt_behavior);
+        if method.starts_with("script.") || method == "browsingContext.traverseHistory" {
+            self.history_events(&views, &after);
+        }
         result
     }
 }
@@ -953,6 +1124,16 @@ pub(super) fn serve(state: &State, r: &Request, mut socket: WebSocket<TcpStream>
                     let (name, actor) = state
                         .new_session("wd-")
                         .map_err(|e| fault("session not created", e.to_string()))?;
+                    let behavior = caps["unhandledPromptBehavior"].clone();
+                    let timeouts = caps["timeouts"].clone();
+                    if let Err(e) = actor.call(move |t| {
+                        t.webdriver.prompt_behavior = behavior;
+                        t.webdriver.timeouts = timeouts;
+                        V::Null
+                    }) {
+                        state.remove(&name);
+                        return Err(fault("session not created", e.to_string()));
+                    }
                     let result = json!({"sessionId":name,"capabilities":caps});
                     session = Some((name, actor));
                     Ok(result)
@@ -985,9 +1166,17 @@ pub(super) fn serve(state: &State, r: &Request, mut socket: WebSocket<TcpStream>
             let output = actor.call(move |t| {
                 let mut connection = std::mem::take(&mut t.webdriver.connection);
                 let result = connection.command(t, &method, &params);
-                let mut messages = std::mem::take(&mut connection.events);
+                if let Some(nav) = connection.deferred_navigation.take() {
+                    connection.navigation_replies.insert(nav, id);
+                } else if let Some(task) = connection.pending_script.take() {
+                    connection.waiting.push((id, task));
+                } else {
+                    connection.events.push(response(&id, result));
+                }
+                // Header overrides can release a fetch in the same turn.
+                connection.poll_scripts(&mut t.browser);
+                let messages = std::mem::take(&mut connection.events);
                 t.webdriver.connection = connection;
-                messages.push(response(&id, result));
                 V::Array(messages)
             })?;
             if let V::Array(messages) = output {
@@ -1006,4 +1195,45 @@ pub(super) fn serve(state: &State, r: &Request, mut socket: WebSocket<TcpStream>
         state.remove(&id);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_follow_the_json_number_domain() {
+        for bad in [
+            V::Null,
+            json!(true),
+            json!("0"),
+            json!(1.25),
+            json!(MAX_SAFE + 1),
+        ] {
+            assert_eq!(
+                fault_code(&uint(&bad, "size").unwrap_err()),
+                Some("invalid argument")
+            );
+            assert!(sint(&bad, "offset").is_err());
+        }
+        assert_eq!(uint(&json!(2.0), "size").unwrap(), 2);
+        assert_eq!(uint(&json!(MAX_SAFE), "size").unwrap(), MAX_SAFE);
+        assert!(uint(&json!(-1), "size").is_err());
+        assert_eq!(sint(&json!(-2.0), "offset").unwrap(), -2);
+    }
+
+    #[test]
+    fn classic_errors_distinguish_state_from_interactability() {
+        use catpaw_engine::page::ActionError;
+        use catpaw_web::input::InputError;
+        for (error, expected) in [
+            (InputError::Disabled, "invalid element state"),
+            (InputError::NotEditable, "invalid element state"),
+            (InputError::NotVisible, "element not interactable"),
+            (InputError::OutOfReach, "element not interactable"),
+        ] {
+            let e = anyhow::Error::new(ActionError::Input(error));
+            assert_eq!(fault_code(&e), Some(expected));
+        }
+    }
 }

@@ -47,7 +47,13 @@ pub(super) fn local_value(v: &V) -> Result<()> {
                     value.as_str(),
                     Some("NaN" | "-0" | "Infinity" | "-Infinity")
                 ) => {}
-        "string" | "date" | "bigint" if value.is_string() => {}
+        "string" | "bigint" if value.is_string() => {}
+        "date"
+            if value.as_str().is_some_and(|s| {
+                s.trim_start_matches(['+', '-'])
+                    .starts_with(|c: char| c.is_ascii_digit())
+                    && !s.contains(' ')
+            }) => {}
         "boolean" if value.is_boolean() => {}
         "regexp" => {
             string(value, "pattern")?;
@@ -170,7 +176,31 @@ fn unpack(raw: &str) -> Result<V> {
         .ok_or_else(|| fault("unknown error", "Empty result"))
 }
 
+pub(super) struct Pending {
+    task: catpaw_engine::page::Inspection,
+    view: View,
+}
 impl Connection {
+    pub(super) fn poll_scripts(&mut self, b: &mut Browser) {
+        for (id, job) in std::mem::take(&mut self.waiting) {
+            let result = b
+                .tabs
+                .get_mut(&job.view.tab)
+                .and_then(|t| t.live().ok())
+                .map_or_else(
+                    || Some(Err("Context destroyed".to_owned())),
+                    |page| job.task.poll(page),
+                );
+            if let Some(result) = result {
+                let result = result
+                    .map_err(crate::page::script_error)
+                    .and_then(|s| self.finish_script(&job.view, &s));
+                self.events.push(super::response(&id, result));
+            } else {
+                self.waiting.push((id, job));
+            }
+        }
+    }
     pub(super) fn run_script(
         &mut self,
         b: &mut Browser,
@@ -184,7 +214,7 @@ impl Connection {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let v = match (optional(target, "context")?, optional(target, "realm")?) {
-            (Some(id), None) => view(views, id)?,
+            (Some(id), _) => view(views, id)?,
             (None, Some(key)) => if let Some((owner, named)) = self.sandboxes.get(key) {
                 sandbox = Some(named.clone());
                 views.iter().find(|v| &v.realm() == owner)
@@ -234,6 +264,11 @@ impl Connection {
         limits.virtual_ms = limits.virtual_ms.max(50.0);
         let page = tab.live()?;
         let scope = ScopeId::Frame(v.frame);
+        if p["userActivation"] == true
+            && let Some(state) = page.frame_state(v.frame)
+        {
+            state.note_user_activation();
+        }
         boa_engine::Script::register_host_expression(Some("crowser:inspector"), MAPPER);
         if let Some(name) = &sandbox {
             page.select_inspector_world(Some(&format!("bidi:{name}")))
@@ -261,6 +296,13 @@ impl Connection {
                     if let Some(out) = task.poll(page) {
                         break out.map_err(crate::page::script_error)?;
                     }
+                    if !page.intercepted_requests().is_empty() {
+                        self.pending_script = Some(Pending {
+                            task,
+                            view: v.clone(),
+                        });
+                        return Ok(V::Null);
+                    }
                     if left == 0 || Instant::now() >= deadline {
                         return Err(fault("timeout", "Script promise did not settle"));
                     }
@@ -286,7 +328,12 @@ impl Connection {
         page.follow_navigations()
             .map_err(crate::page::script_error)?;
         tab.url = page.url();
-        let mut envelope = unpack(&raw)?;
+        self.finish_script(v, &raw)
+    }
+
+    fn finish_script(&mut self, v: &View, raw: &str) -> Result<V> {
+        let mut envelope = unpack(raw)?;
+        let realm = envelope["out"]["realm"].clone();
         if let Some(e) = envelope.get("failure") {
             let kind = match e["error"].as_str() {
                 Some("no such node") => "no such node",

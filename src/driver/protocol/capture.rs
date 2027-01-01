@@ -183,9 +183,12 @@ impl Connection {
                 "element" => {
                     let id = string(&clip["element"], "sharedId")?;
                     let args = json!({"target":{"context":item.id},"awaitPromise":false,
-                        "functionDeclaration":"el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}",
+                        "functionDeclaration":"el=>{if(el.nodeType!==1)return null;const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}",
                         "arguments":[{"sharedId":id}]});
                     let result = self.run_script(b, "script.callFunction", &args, views)?;
+                    if result["result"]["type"] == "null" {
+                        return Err(fault("no such element", "Clip target is not an element"));
+                    }
                     let r = &result["result"]["value"];
                     let read = |i: usize| {
                         r[i]["value"].as_f64().ok_or_else(|| {

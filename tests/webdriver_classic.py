@@ -56,6 +56,54 @@ def check(binary):
             command("POST", root+"/window", {"handle": first})
             assert command("GET", root+"/title") == ""
             command("GET", root+"/alert/text", None, 404, "no such alert")
+            command("POST", root+"/url", {"url": "data:text/html,"
+                    "<fieldset disabled><legend><input id=a value=hello></legend>"
+                    "<input id=b></fieldset><textarea readonly></textarea>"
+                    "<button disabled></button><input type=number value=42 id=n>"
+                    "<select disabled><optgroup><option>one</option></optgroup></select>"
+                    "<div style='display:none'>hidden</div><p contenteditable>text</p>"})
+
+            def element(selector):
+                result = command("POST", root+"/element", {"using":"css selector", "value":selector})
+                return root+"/element/"+result["element-6066-11e4-a52e-4f735466cecf"]
+
+            for selector in ("fieldset", "#b", "button", "select", "optgroup", "option"):
+                assert command("GET", element(selector)+"/enabled") is False, selector
+            for selector in ("#b", "button", "textarea"):
+                command("POST", element(selector)+"/clear", {}, 400, "invalid element state")
+            for selector in ("#a", "#n"):
+                field = element(selector)
+                assert command("GET", field+"/enabled") is True
+                assert command("POST", field+"/clear", {}) is None
+                assert command("GET", field+"/property/value") == ""
+            command("POST", element("div")+"/click", {}, 400, "element not interactable")
+            command("POST", element("p")+"/clear", {})
+            assert command("GET", element("p")+"/property/textContent") == ""
+
+            input_types = (
+                "button checkbox color date datetime datetime-local email file hidden image month "
+                "number password radio range reset search submit tel text time url week"
+            ).split()
+            non_editable = "button checkbox hidden image radio reset submit".split()
+            for attribute, types in (("disabled", input_types), ("readonly", input_types),
+                                     ("", non_editable)):
+                controls = [f'<input type="{t}" id="input-{t}" {attribute}>' for t in types]
+                controls.extend(f'<button type="{t}" id="button-{t}" {attribute}></button>'
+                                for t in ("button", "reset", "submit"))
+                command("POST", root+"/url", {"url": "data:text/html,"+"".join(controls)})
+                for selector in (["#input-"+t for t in types] +
+                                 ["#button-button", "#button-reset", "#button-submit"]):
+                    handle = element(selector)
+                    assert command("GET", handle+"/enabled") is (attribute != "disabled"), selector
+                    command("POST", handle+"/clear", {}, 400, "invalid element state")
+            command("POST", root+"/url", {"url": "data:text/html,"
+                    "<fieldset disabled><legend>first</legend><legend><input></legend></fieldset>"
+                    "<textarea disabled></textarea><select disabled><optgroup><option>item</option>"
+                    "</optgroup></select>"})
+            for tag in ("input", "textarea", "select", "option", "optgroup"):
+                handle = element(tag)
+                assert command("GET", handle+"/enabled") is False, tag
+                command("POST", handle+"/clear", {}, 400, "invalid element state")
             assert command("DELETE", root+"/window") == []
             command("GET", root+"/window/handles", None, 404, "invalid session id")
             assert command("GET", "/status")["ready"]
