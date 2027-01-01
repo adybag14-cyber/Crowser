@@ -428,6 +428,19 @@ impl IteratorRecord {
         record
     }
 
+    /// Only private for-in records can advance without calling user code.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn step_for_in(&mut self) -> Option<()> {
+        let value = self
+            .enumeration
+            .as_mut()?
+            .advance_ordinary(&self.iterator)
+            .ok()?;
+        self.done = value.is_none();
+        self.direct_value = Some(value.unwrap_or_default());
+        Some(())
+    }
+
     pub(crate) fn is_for_in(&self) -> bool {
         self.enumeration.is_some()
     }
@@ -568,7 +581,10 @@ impl IteratorRecord {
         self.set_done_on_err(|iter| {
             if let Some(state) = &mut iter.enumeration {
                 context.check_runtime_limits()?;
-                let value = state.advance(&mut iter.iterator, context)?;
+                let value = match state.advance_ordinary(&iter.iterator) {
+                    Ok(value) => value,
+                    Err(()) => state.advance(&mut iter.iterator, context)?,
+                };
                 iter.done = value.is_none();
                 iter.direct_value = Some(value.unwrap_or_default());
                 return Ok(iter.done);

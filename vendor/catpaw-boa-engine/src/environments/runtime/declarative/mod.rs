@@ -82,6 +82,7 @@ impl DeclarativeEnvironment {
     ///
     /// Panics if the binding value is out of range or not initialized.
     #[track_caller]
+    #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
         self.kind.get(index)
     }
@@ -102,6 +103,7 @@ impl DeclarativeEnvironment {
     }
 
     #[track_caller]
+    #[inline]
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
         self.kind.is_deleted_binding(index)
     }
@@ -205,6 +207,7 @@ impl DeclarativeEnvironmentKind {
     ///
     /// Panics if the binding value is out of range or not initialized.
     #[track_caller]
+    #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
         match self {
             Self::Lexical(inner) => inner.get(index),
@@ -238,6 +241,7 @@ impl DeclarativeEnvironmentKind {
     }
 
     #[track_caller]
+    #[inline]
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
         match self {
             Self::Function(inner) => inner.is_deleted_binding(index),

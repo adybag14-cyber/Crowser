@@ -144,6 +144,17 @@ pub(super) fn run(
         .checked_sub(frame.loop_iteration_count)?
         .saturating_add(1);
     let remaining = remaining.min(available.min(u64::from(budget)) as i64);
+    if can_call && body.first() == Some(&(O::PrepareNamedCall as u8)) {
+        return super::append::run(
+            frame,
+            body,
+            regs,
+            [counter, bound],
+            delta,
+            remaining,
+            budget,
+        );
+    }
     if can_call && body.first() == Some(&(O::PushFromRegister as u8)) {
         return fold_call(body, regs, counter, bound, delta, remaining, budget);
     }

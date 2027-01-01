@@ -57,7 +57,7 @@ impl BorrowFlag {
     /// # Panic
     ///  - This method will panic if the current `BorrowState` is writing.
     ///  - This method will panic after incrementing if the borrow count overflows.
-    #[inline]
+    #[inline(always)]
     fn add_reading(self) -> Self {
         assert_ne!(self.borrowed(), BorrowState::Writing);
         let flags = Self(self.0 + 1);
@@ -74,6 +74,7 @@ impl BorrowFlag {
     ///
     /// # Panic
     ///  - This method will panic if the current `BorrowState` is not reading.
+    #[inline(always)]
     fn sub_reading(self) -> Self {
         assert_eq!(self.borrowed(), BorrowState::Reading);
         Self(self.0 - 1)
@@ -157,7 +158,7 @@ impl<T: ?Sized> GcRefCell<T> {
     /// # Errors
     ///
     /// Returns an `Err` if the value is currently mutably borrowed.
-    #[inline]
+    #[inline(always)]
     pub fn try_borrow(&self) -> Result<GcRef<'_, T>, BorrowError> {
         if self.borrow.get().borrowed() == BorrowState::Writing {
             return Err(BorrowError);

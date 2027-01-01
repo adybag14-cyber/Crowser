@@ -129,6 +129,12 @@ impl Program {
         }
     }
 
+    /// A direct return of argument zero indexed by argument one.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(super) fn forwarding_get(&self) -> Option<u32> {
+        matches!(self.1, Some(Direct::Index(0, 1))).then_some(self.0.len() as u32)
+    }
+
     /// Only lower fully decoded small bodies with forward control flow.
     /// Every possible instruction, including an untaken branch, is checked.
     pub(crate) fn decode(code: &CodeBlock) -> Option<Self> {
@@ -320,7 +326,7 @@ impl Program {
     /// Direct indexed or own string-keyed data property read with zero
     /// side effects. Falls back on accessors, proxies, or missing keys.
     #[inline]
-    fn read_index(receiver: &JsValue, key: &JsValue) -> Option<JsValue> {
+    pub(super) fn read_index(receiver: &JsValue, key: &JsValue) -> Option<JsValue> {
         if let Some(v) = super::opcode::read_indexed(receiver, key) {
             return Some(v);
         }
@@ -330,7 +336,10 @@ impl Program {
                 return None;
             }
             let obj = obj.try_borrow().ok()?;
-            let prop_key = crate::property::PropertyKey::from(name.clone());
+            let prop_key = crate::property::PropertyKey::from(name);
+            if !matches!(prop_key, crate::property::PropertyKey::String(_)) {
+                return None;
+            }
             let slot = obj.shape().lookup(&prop_key)?;
             if slot.attributes.is_accessor_descriptor() {
                 return None;
@@ -568,7 +577,55 @@ enum Math {
     Return(usize),
 }
 
+/// A subtraction (or a chain of subtractions joined with ||) is a
+/// lexicographic comparison. Preserve operand order and the original
+/// subtraction even for infinities, signed zeros and NaN.
+#[derive(Clone, Copy)]
+struct Difference {
+    left: (usize, usize),
+    right: (usize, usize),
+}
+
+impl Difference {
+    fn lower(mut ops: &[Math]) -> Option<Vec<Self>> {
+        let mut keys = Vec::new();
+        loop {
+            let [
+                Math::Input {
+                    dst: a,
+                    arg: ai,
+                    column: ac,
+                },
+                Math::Input {
+                    dst: b,
+                    arg: bi,
+                    column: bc,
+                },
+                Math::Binary(Opcode::Sub, dst, l, r),
+                tail,
+                rest @ ..,
+            ] = ops
+            else {
+                return None;
+            };
+            if a == b || a != l || b != r {
+                return None;
+            }
+            keys.push(Self {
+                left: (*ai, *ac),
+                right: (*bi, *bc),
+            });
+            match tail {
+                Math::ReturnIf(v, true) if v == dst => ops = rest,
+                Math::Return(v) if v == dst && rest.is_empty() => return Some(keys),
+                _ => return None,
+            }
+        }
+    }
+}
+
 pub(crate) struct NumericSort {
+    differences: Option<Vec<Difference>>,
     ops: Vec<Math>,
     stride: usize,
     inputs: Vec<f64>,
@@ -698,6 +755,10 @@ impl NumericSort {
             return None;
         }
         let mut inputs = Vec::with_capacity(count);
+        // Validate the projection once per run of identical immutable
+        // shapes. A zero stamp (including unique shapes) never hits.
+        let mut layout = 0;
+        let mut slots = Vec::with_capacity(columns.len());
         for (i, item) in items.iter().enumerate() {
             if i % 256 == 0 && !ctx.consume_steps(1) {
                 return None;
@@ -710,22 +771,25 @@ impl NumericSort {
                     return None;
                 }
                 let borrowed = obj.try_borrow().ok()?;
-                for key in &columns {
-                    let slot = borrowed.shape().lookup(key)?;
-                    if slot.attributes.is_accessor_descriptor() {
-                        return None;
+                let id = borrowed.shape().shared_layout_id();
+                if id == 0 || id != layout {
+                    slots.clear();
+                    for key in &columns {
+                        let slot = borrowed.shape().lookup(key)?;
+                        if slot.attributes.is_accessor_descriptor() {
+                            return None;
+                        }
+                        slots.push(slot.index as usize);
                     }
-                    inputs.push(
-                        borrowed
-                            .properties()
-                            .storage
-                            .get(slot.index as usize)?
-                            .as_number()?,
-                    );
+                    layout = id;
+                }
+                for &index in &slots {
+                    inputs.push(borrowed.properties().storage.get(index)?.as_number()?);
                 }
             }
         }
         Some(Self {
+            differences: Difference::lower(&ops),
             ops,
             stride,
             inputs,
@@ -733,6 +797,7 @@ impl NumericSort {
         })
     }
 
+    #[inline]
     pub(crate) fn compare(
         &self,
         left: usize,
@@ -743,6 +808,26 @@ impl NumericSort {
             return Err(crate::error::EngineError::DeadlinePassed.into());
         }
         let rows = [left * self.stride, right * self.stride];
+        if let Some(keys) = &self.differences {
+            for &Difference {
+                left: (a, x),
+                right: (b, y),
+            } in keys
+            {
+                let delta = self.inputs[rows[a] + x] - self.inputs[rows[b] + y];
+                if delta < 0.0 {
+                    return Ok(std::cmp::Ordering::Less);
+                }
+                if delta > 0.0 {
+                    return Ok(std::cmp::Ordering::Greater);
+                }
+            }
+            return Ok(std::cmp::Ordering::Equal);
+        }
+        self.compare_math(rows)
+    }
+
+    fn compare_math(&self, rows: [usize; 2]) -> crate::JsResult<std::cmp::Ordering> {
         let mut values = [0.0_f64; MAX_REGS];
         for op in &self.ops {
             match *op {
@@ -775,6 +860,81 @@ impl NumericSort {
 }
 
 impl Context {
+    /// A filter over a single field can scan a dense array without
+    /// constructing the three callback arguments for every element.
+    /// No JS or GC allocations are allowed during the scan. The caller
+    /// owns a fresh, unobservable output array, so misses can restart.
+    pub(crate) fn filter_by_field(
+        &mut self,
+        callback: &JsObject,
+        source: &JsObject,
+        length: u64,
+    ) -> Option<thin_vec::ThinVec<JsValue>> {
+        use crate::{object::IndexedProperties, property::PropertyKey};
+        if cfg!(any(
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace"
+        )) || self.vm.journal.is_some()
+            || self
+                .vm
+                .stack
+                .stack
+                .len()
+                .saturating_add(3 + CallFrame::FUNCTION_PROLOGUE as usize)
+                >= self.vm.runtime_limits.stack_size_limit()
+        {
+            return None;
+        }
+        self.check_runtime_limits().ok()?;
+        let function = callback.downcast_ref::<OrdinaryFunction>()?;
+        let code = function.codeblock();
+        let program = code.leaf.get_or_init(|| Program::decode(code)).as_ref()?;
+        let Direct::Field(0, site) = program.1? else {
+            return None;
+        };
+        let key = PropertyKey::from(code.ic.get(site)?.name.clone());
+        if !matches!(key, PropertyKey::String(_)) {
+            return None;
+        }
+        let array = source.try_borrow().ok()?;
+        let IndexedProperties::DenseElement(items) = &array.properties().indexed_properties else {
+            return None;
+        };
+        // The species getter may have changed the original array.
+        if items.len() as u64 != length {
+            return None;
+        }
+        let mut selected = thin_vec::ThinVec::new();
+        let (mut layout, mut index) = (0, 0);
+        for item in items {
+            if !self.consume_steps(program.0.len() as u32) {
+                return None;
+            }
+            let keep = item.with_object(|obj| {
+                if !obj.is_ordinary() {
+                    return None;
+                }
+                let data = obj.try_borrow().ok()?;
+                let id = data.shape().shared_layout_id();
+                if id == 0 || id != layout {
+                    let slot = data.shape().lookup(&key)?;
+                    if slot.attributes.is_accessor_descriptor() {
+                        return None;
+                    }
+                    layout = id;
+                    index = slot.index as usize;
+                }
+                Some(data.properties().storage.get(index)?.to_boolean())
+            })??;
+            if keep {
+                selected.push(item.clone());
+            }
+        }
+        self.vm.set_return_value(JsValue::undefined());
+        Some(selected)
+    }
+
     pub(crate) fn numeric_sort(
         &mut self,
         callback: &JsObject,

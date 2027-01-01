@@ -48,6 +48,31 @@ pub(crate) enum RecordValue {
     Undefined,
 }
 
+impl RecordValue {
+    #[inline(always)]
+    fn read(
+        &self,
+        stack: &mut [crate::JsValue],
+        rp: usize,
+        constants: &[Constant],
+    ) -> crate::JsValue {
+        match *self {
+            RecordValue::Temporary(reg) => std::mem::take(&mut stack[rp + reg as usize]),
+            RecordValue::Local(reg) => stack[rp + reg as usize].clone(),
+            RecordValue::Null => crate::JsValue::null(),
+            RecordValue::Undefined => crate::JsValue::undefined(),
+            RecordValue::Integer(n) => n.into(),
+            RecordValue::Bool(b) => b.into(),
+            RecordValue::String(index) => {
+                let Constant::String(ref s) = constants[index as usize] else {
+                    unreachable!("record literal constant")
+                };
+                s.clone().into()
+            }
+        }
+    }
+}
+
 /// Only the property layout is shared. Each invocation receives its own
 /// storage and never borrows values from a prior object or realm.
 #[derive(Clone, Debug, boa_gc::Trace, boa_gc::Finalize)]
@@ -79,24 +104,18 @@ impl RecordLayout {
         if !template.has_prototype(prototype) {
             return None;
         }
-        let mut values = ObjectStorage::with_capacity(self.fields.len());
-        for (_, source) in &self.fields {
-            let v = match *source {
-                RecordValue::Temporary(reg) => std::mem::take(&mut stack[rp + reg as usize]),
-                RecordValue::Local(reg) => stack[rp + reg as usize].clone(),
-                RecordValue::Null => crate::JsValue::null(),
-                RecordValue::Undefined => crate::JsValue::undefined(),
-                RecordValue::Integer(n) => n.into(),
-                RecordValue::Bool(b) => b.into(),
-                RecordValue::String(index) => {
-                    let Constant::String(ref s) = constants[index as usize] else {
-                        unreachable!("record literal constant")
-                    };
-                    s.clone().into()
-                }
-            };
-            values.push(v);
-        }
+        let mut read = |(_, source): &(JsString, RecordValue)| source.read(stack, rp, constants);
+        // Initialize a full inline buffer in property order. Each temporary
+        // is moved exactly once, after the prototype guard succeeds.
+        let values = if let [a, b, c, d] = self.fields.as_slice() {
+            ObjectStorage::from([read(a), read(b), read(c), read(d)])
+        } else {
+            let mut values = ObjectStorage::with_capacity(self.fields.len());
+            for field in &self.fields {
+                values.push(read(field));
+            }
+            values
+        };
         Some(template.create(OrdinaryObject, values))
     }
 

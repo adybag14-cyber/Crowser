@@ -1086,13 +1086,23 @@ pub(crate) fn function_call(
         }
     };
 
+    install_call_environments(context.vm.frame_mut(), function_object, this);
+    Ok(CallValue::Ready)
+}
+
+/// Shared by ordinary dispatch and the synchronous register interpreter.
+/// Allocate a fresh environment for each invocation, including recursion.
+pub(crate) fn install_call_environments(
+    frame: &mut CallFrame,
+    function_object: &JsObject,
+    this: ThisBindingStatus,
+) {
     let mut last_env = 0;
 
-    let has_binding_identifier = context.vm.frame().code_block().has_binding_identifier();
-    let has_function_scope = context.vm.frame().code_block().has_function_scope();
+    let has_binding_identifier = frame.code_block().has_binding_identifier();
+    let has_function_scope = frame.code_block().has_function_scope();
 
     if has_binding_identifier {
-        let frame = context.vm.frame_mut();
         let global = frame.realm.environment();
         let index = frame.environments.push_lexical(1, global);
         frame.environments.put_lexical_value(
@@ -1105,8 +1115,7 @@ pub(crate) fn function_call(
     }
 
     if has_function_scope {
-        let scope = context.vm.frame().code_block().constant_scope(last_env);
-        let frame = context.vm.frame_mut();
+        let scope = frame.code_block().constant_scope(last_env);
         let global = frame.realm.environment();
         frame.environments.push_function(
             scope,
@@ -1114,8 +1123,6 @@ pub(crate) fn function_call(
             global,
         );
     }
-
-    Ok(CallValue::Ready)
 }
 
 /// Construct an instance of this object with the specified arguments.

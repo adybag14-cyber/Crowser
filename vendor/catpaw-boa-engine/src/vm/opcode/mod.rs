@@ -763,11 +763,10 @@ pub(super) fn enter_stacked_call(
         .with_object(|object| {
             let function = object.downcast_ref::<OrdinaryFunction>()?;
             let code = &function.code;
-            if !matches!(code.leaf.get(), Some(None))
-                || code.is_class_constructor()
-                || code.has_binding_identifier()
-                || code.has_function_scope()
-            {
+            // First use still initializes the leaf plan in function_call.
+            // If a previously decoded leaf missed a guard, enter its real
+            // frame here instead of attempting the same plan twice.
+            if code.leaf.get().is_none() || code.is_class_constructor() || !code.is_ordinary() {
                 return None;
             }
             let mut flags = CallFrameFlags::empty();
@@ -802,7 +801,22 @@ pub(super) fn enter_stacked_call(
         vm.stack
             .calling_convention_set_this(argc, frame.realm.global_this().clone().into());
     }
-    start_parameters(vm, &mut frame, left);
+    if frame.code_block.has_function_scope() || frame.code_block.has_binding_identifier() {
+        use crate::environments::ThisBindingStatus;
+        let stack = &vm.stack;
+        let function = stack
+            .calling_convention_get_function(argc)
+            .as_object()
+            .expect("checked ordinary function");
+        let this = if frame.code_block.this_mode == ThisMode::Lexical {
+            ThisBindingStatus::Lexical
+        } else {
+            ThisBindingStatus::Initialized(stack.stack[stack.stack.len() - argc - 2].clone())
+        };
+        crate::builtins::function::install_call_environments(&mut frame, &function, this);
+    } else {
+        start_parameters(vm, &mut frame, left);
+    }
     vm.frame_mut().pc = next_pc;
     vm.push_frame(frame);
     true

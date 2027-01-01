@@ -19,6 +19,7 @@ extern crate self as boa_gc;
 
 mod cell;
 mod pointers;
+mod slab;
 mod trace;
 
 pub(crate) mod internals;
@@ -46,6 +47,7 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     config: GcConfig::default(),
     runtime: GcRuntimeData::default(),
     strongs: Vec::default(),
+    pages: slab::Pages::default(),
     weaks: Vec::default(),
     weak_maps: Vec::default(),
 }));
@@ -84,8 +86,15 @@ struct BoaGc {
     config: GcConfig,
     runtime: GcRuntimeData,
     strongs: Vec<GcErasedPointer>,
+    pages: slab::Pages,
     weaks: Vec<EphemeronPointer>,
     weak_maps: Vec<ErasedWeakMapBoxPointer>,
+}
+
+impl BoaGc {
+    fn nodes(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
+        self.strongs.iter().copied().chain(self.pages.nodes())
+    }
 }
 
 impl Drop for BoaGc {
@@ -130,12 +139,18 @@ struct Allocator;
 
 impl Allocator {
     /// Allocate a new garbage collected value to the Garbage Collector's heap.
+    #[inline]
     fn alloc_gc<T: Trace>(value: GcBox<T>) -> NonNull<GcBox<T>> {
         let element_size = size_of_val::<GcBox<T>>(&value);
         BOA_GC.with(|st| {
             let mut gc = st.borrow_mut();
 
             Self::manage_state(&mut gc);
+            if slab::fits::<T>() {
+                let ptr = gc.pages.allocate(value);
+                gc.runtime.bytes_allocated += element_size;
+                return ptr;
+            }
             // Safety: value cannot be a null pointer, since `Box` cannot return null pointers.
             let ptr = unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(value))) };
             let erased: NonNull<GcBox<NonTraceable>> = ptr.cast();
@@ -204,6 +219,7 @@ impl Allocator {
 }
 
 struct Unreachables {
+    // Candidates collected during marking. Recheck the mark before finalizing.
     strong: Vec<GcErasedPointer>,
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
 }
@@ -231,7 +247,7 @@ impl Collector {
 
         let mut tracer = Tracer::new();
 
-        let unreachables = Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        let unreachables = Self::mark_heap(&mut tracer, gc.nodes(), &gc.weaks, &gc.weak_maps);
 
         assert!(tracer.is_empty(), "The queue should be empty");
 
@@ -239,12 +255,17 @@ impl Collector {
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+            unsafe { Self::finalize(&unreachables) };
 
-            // Reuse the tracer's already allocated capacity to catch any node
-            // resurrected by a custom finalizer, skipping already-marked live nodes
-            // and avoiding allocating a discarded dead-node vector.
-            Self::remark_resurrected(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            // Mark bits only accumulate until sweep, and the collector's
+            // exclusive borrow prevents new allocations. Only the original
+            // unmarked candidates can become newly reachable roots.
+            Self::remark_resurrected(
+                &mut tracer,
+                unreachables.strong.iter().copied(),
+                &gc.weaks,
+                &gc.weak_maps,
+            );
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
@@ -254,6 +275,13 @@ impl Collector {
                 &mut gc.weaks,
                 &mut gc.runtime.bytes_allocated,
             );
+        }
+
+        {
+            let _guard = DropGuard::new();
+            // SAFETY: these nodes participated in all collection phases
+            // alongside boxed nodes, and cannot be accessed during sweep.
+            gc.runtime.bytes_allocated -= unsafe { gc.pages.sweep(false) };
         }
 
         // Weak maps have to be cleared after the sweep, since the process dereferences GcBoxes.
@@ -284,13 +312,13 @@ impl Collector {
     fn trace_non_roots(gc: &BoaGc) {
         // Count all the handles located in GC heap.
         // Then, we can find whether there is a reference from other places, and they are the roots.
-        for node in &gc.strongs {
+        for node in gc.nodes() {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
             unsafe {
-                trace_non_roots_fn(*node);
+                trace_non_roots_fn(node);
             }
         }
 
@@ -304,7 +332,7 @@ impl Collector {
     /// Walk the heap and mark any nodes deemed reachable
     fn mark_heap(
         tracer: &mut Tracer,
-        strongs: &[GcErasedPointer],
+        strongs: impl Iterator<Item = GcErasedPointer>,
         weaks: &[EphemeronPointer],
         weak_maps: &[ErasedWeakMapBoxPointer],
     ) -> Unreachables {
@@ -319,23 +347,19 @@ impl Collector {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let node_ref = unsafe { node.as_ref() };
             if node_ref.is_rooted() {
-                tracer.enqueue(*node);
+                tracer.enqueue(node);
 
                 // SAFETY: all nodes must be valid as this phase cannot drop any node.
                 unsafe {
                     tracer.trace_until_empty();
                 }
             } else if !node_ref.is_marked() {
-                strong_dead.push(*node);
+                strong_dead.push(node);
             }
         }
 
         // 0.1. Early return if there are no ephemerons in the GC
         if weaks.is_empty() {
-            strong_dead.retain_mut(|node| {
-                // SAFETY: node must be valid as this phase cannot drop any node.
-                unsafe { !node.as_ref().is_marked() }
-            });
             return Unreachables {
                 strong: strong_dead,
                 weak: Vec::new(),
@@ -406,13 +430,8 @@ impl Collector {
             previous_len = pending_ephemerons.len();
         }
 
-        // 4. The remaining list should contain the ephemerons that are either unreachable or its key
-        // is dead. Cleanup the strong pointers since this procedure could have marked some more strong
-        // pointers.
-        strong_dead.retain_mut(|node| {
-            // SAFETY: node must be valid as this phase cannot drop any node.
-            unsafe { !node.as_ref().is_marked() }
-        });
+        // The remaining ephemerons are unreachable or have a dead key.
+        // Filter strong candidates in the finalization pass itself.
 
         Unreachables {
             strong: strong_dead,
@@ -424,7 +443,7 @@ impl Collector {
     /// rooted (resurrected) during finalization.
     fn remark_resurrected(
         tracer: &mut Tracer,
-        strongs: &[GcErasedPointer],
+        strongs: impl Iterator<Item = GcErasedPointer>,
         weaks: &[EphemeronPointer],
         weak_maps: &[ErasedWeakMapBoxPointer],
     ) {
@@ -434,7 +453,7 @@ impl Collector {
             let node_ref = unsafe { node.as_ref() };
             if !node_ref.is_marked() && node_ref.is_rooted() {
                 any_resurrected = true;
-                tracer.enqueue(*node);
+                tracer.enqueue(node);
                 // SAFETY: all nodes must be valid as this phase cannot drop any node.
                 unsafe {
                     tracer.trace_until_empty();
@@ -487,10 +506,14 @@ impl Collector {
     /// # Safety
     ///
     /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
-        for node in unreachables.strong {
+    unsafe fn finalize(unreachables: &Unreachables) {
+        for &node in &unreachables.strong {
             // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
             let node_ref = unsafe { node.as_ref() };
+            // A later root or ephemeron may have marked this candidate.
+            if node_ref.is_marked() {
+                continue;
+            }
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
@@ -498,7 +521,7 @@ impl Collector {
                 run_finalizer_fn(node);
             }
         }
-        for node in unreachables.weak {
+        for node in &unreachables.weak {
             // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
             let node = unsafe { node.as_ref() };
             node.finalize_and_clear();
@@ -577,6 +600,10 @@ impl Collector {
         // Not initializing a dropguard since this should only be invoked when BOA_GC is being dropped.
         let _guard = DropGuard::new();
 
+        // SAFETY: the thread-local collector is being destroyed under
+        // DropGuard and will never dereference a node again.
+        unsafe { gc.pages.sweep(true) };
+
         for node in mem::take(&mut gc.strongs) {
             // SAFETY:
             // The `Allocator` must always ensure its start node is a valid, non-null pointer that
@@ -598,6 +625,20 @@ impl Collector {
     }
 }
 
+/// Number of additional boxes of this type that fit before an automatic
+/// collection. This is a scheduling hint for short allocation batches.
+/// Any other GC allocation or explicit collection invalidates the estimate.
+#[must_use]
+pub fn allocation_budget<T: Trace + 'static>() -> usize {
+    BOA_GC.with(|state| {
+        let gc = state.borrow();
+        gc.config
+            .threshold
+            .saturating_sub(gc.runtime.bytes_allocated)
+            / size_of::<GcBox<T>>()
+    })
+}
+
 /// Bytes held in the current thread's managed boxes and the capacity
 /// of their tracking arrays. External buffers are not part of the JS heap.
 #[must_use]
@@ -605,7 +646,8 @@ pub fn managed_heap_bytes() -> (usize, usize) {
     BOA_GC.with(|state| {
         let gc = state.borrow();
         let managed = gc.runtime.bytes_allocated;
-        let tracking = gc.strongs.capacity() * size_of::<GcErasedPointer>()
+        let tracking = gc.pages.overhead()
+            + gc.strongs.capacity() * size_of::<GcErasedPointer>()
             + gc.weaks.capacity() * size_of::<EphemeronPointer>()
             + gc.weak_maps.capacity() * size_of::<ErasedWeakMapBoxPointer>();
         (managed, managed.saturating_add(tracking))

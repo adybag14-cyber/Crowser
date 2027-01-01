@@ -725,43 +725,59 @@ impl JsValue {
     // Keep the string formatting buffers out of the numeric hot path.
     #[inline(never)]
     fn add_string_fast(&self, other: &Self) -> Option<Self> {
-        if let Some(a) = self.as_string() {
-            if let Some(b) = other.as_string() {
-                if a.len().saturating_add(b.len()) < (1 << 28) {
-                    return Some(Self::from(a.append_piece(&b)));
-                }
-                return None;
-            }
-            if let Some(n) = other.0.as_integer32() {
-                let mut buf = [0u8; 12];
-                let digits = fmt_i32_ascii(n, &mut buf);
-                if a.len().saturating_add(digits.len()) < (1 << 28) {
-                    let s = if a.len() <= 32 {
-                        boa_string::JsString::concat(a.as_str(), boa_string::JsStr::latin1(digits))
-                    } else {
-                        a.append_piece(&boa_string::JsString::from(boa_string::JsStr::latin1(
-                            digits,
-                        )))
-                    };
-                    return Some(Self::from(s));
-                }
-                return None;
-            }
+        if let Some(n) = other.0.as_integer32() {
+            return self.with_string(|s| Self::concat_integer(s, n, false))?;
+        }
+        if let Some(n) = self.0.as_integer32() {
+            return other.with_string(|s| Self::concat_integer(s, n, true))?;
+        }
+        self.with_string(|a| {
+            other.with_string(|b| {
+                (a.len().saturating_add(b.len()) < (1 << 28)).then(|| Self::from(a.append_piece(b)))
+            })?
+        })?
+    }
+
+    fn concat_integer(text: &boa_string::JsString, n: i32, prefix: bool) -> Option<Self> {
+        use boa_string::{JsStr, JsStrVariant, JsString, Latin1JsStringBuilder};
+        let mut buf = [0u8; 12];
+        let digits = fmt_i32_ascii(n, &mut buf);
+        let len = text.len().saturating_add(digits.len());
+        if len >= 1 << 28 {
             return None;
         }
-        if let (Some(n), Some(b)) = (self.0.as_integer32(), other.as_string()) {
-            let mut buf = [0u8; 12];
-            let digits = fmt_i32_ascii(n, &mut buf);
-            if b.len().saturating_add(digits.len()) < (1 << 28) {
-                let s = if b.len() <= 32 {
-                    boa_string::JsString::concat(boa_string::JsStr::latin1(digits), b.as_str())
+        if text.len() > 32 {
+            let number = JsString::from(JsStr::latin1(digits));
+            return Some(
+                if prefix {
+                    number.append_piece(text)
                 } else {
-                    boa_string::JsString::from(boa_string::JsStr::latin1(digits)).append_piece(&b)
-                };
-                return Some(Self::from(s));
-            }
+                    text.append_piece(&number)
+                }
+                .into(),
+            );
         }
-        None
+        // Generated labels rarely match an interned name. Fill the final
+        // sequence directly and keep both operands borrowed.
+        let string = match text.as_str().variant() {
+            JsStrVariant::Latin1(bytes) => {
+                let (a, b) = if prefix {
+                    (digits, bytes)
+                } else {
+                    (bytes, digits)
+                };
+                let mut result = Latin1JsStringBuilder::with_capacity(len);
+                result.extend_from_slice(a);
+                result.extend_from_slice(b);
+                // SAFETY: the source is Latin-1 and the formatted integer is ASCII.
+                unsafe { result.build_as_latin1() }
+            }
+            JsStrVariant::Utf16(_) if prefix => {
+                JsString::concat(JsStr::latin1(digits), text.as_str())
+            }
+            JsStrVariant::Utf16(_) => JsString::concat(text.as_str(), JsStr::latin1(digits)),
+        };
+        Some(string.into())
     }
 
     /// Fast path for the binary `-` operator.

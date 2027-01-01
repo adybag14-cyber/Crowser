@@ -244,6 +244,16 @@ impl Proxy {
         })
     }
 
+    /// A live, script-created proxy can be inspected for a transparent
+    /// forwarding trap. Host wrappers must retain their native lookup.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn script_parts(&self) -> Option<&(JsObject, JsObject)> {
+        if self.native_lookup.is_some() {
+            return None;
+        }
+        self.data.as_ref()
+    }
+
     // `10.5.14 ProxyCreate ( target, handler )`
     //
     // More information:
