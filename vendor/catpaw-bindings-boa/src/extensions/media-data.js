@@ -855,6 +855,102 @@
     }
     attributes(RTCDataChannelEvent,["channel"]);
 
+    // The track owns its source, while streams hold an ordered set of tracks.
+    // Cloning keeps the source alive but gives each track independent state.
+    function id() {
+      const bytes = crypto.getRandomValues(new U8(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      return Array.from(bytes,(b,i) =>
+        ([4,6,8,10].includes(i) ? "-" : "") + b.toString(16).padStart(2,"0")).join("");
+    }
+    const trackState = track => get(track,"MediaStreamTrack");
+    const tracks = stream => get(stream,"MediaStream").tracks;
+    class MediaStreamTrack extends EventTarget {
+      constructor(key=undefined,source,muted=false) {
+        if (key !== token) error("Illegal constructor");
+        super();
+        const meta = {kind:source.kind,id:id(),label:source.label,muted,readyState:"live"};
+        states.set(this,{kind:"MediaStreamTrack",meta,enabled:true,source,handlers:new Map()});
+      }
+      get enabled() { return trackState(this).enabled; }
+      set enabled(value) { trackState(this).enabled = !!value; }
+      clone() {
+        const {source,enabled,meta} = trackState(this);
+        const copy = new MediaStreamTrack(token,source,meta.muted);
+        const state = trackState(copy);
+        state.enabled = enabled;
+        state.meta.readyState = meta.readyState;
+        return copy;
+      }
+      stop() { trackState(this).meta.readyState = "ended"; }
+      getSettings() { return {...trackState(this).source.settings}; }
+      getCapabilities() {
+        const {settings} = trackState(this).source, result = {};
+        for (const [name,value] of Object.entries(settings ?? {}))
+          result[name] = {min:value,max:value};
+        return result;
+      }
+    }
+    attributes(MediaStreamTrack,["kind","id","label","muted","readyState"]);
+    handlers(MediaStreamTrack,["mute","unmute","ended"]);
+
+    class MediaStreamTrackEvent extends Event {
+      constructor(type,init) {
+        const {track} = dict(init);
+        trackState(track);
+        super(type,init);
+        states.set(this,{kind:"MediaStreamTrackEvent",meta:{track}});
+      }
+    }
+    attributes(MediaStreamTrackEvent,["track"]);
+    class MediaStream extends EventTarget {
+      constructor(source=[]) {
+        super();
+        const list = states.get(source)?.kind === "MediaStream" ? tracks(source) : [...source];
+        const set = new Set();
+        for (const track of list) { trackState(track); set.add(track); }
+        states.set(this,{kind:"MediaStream",meta:{id:id()},tracks:set,handlers:new Map()});
+      }
+      get active() { return [...tracks(this)].some(t => trackState(t).meta.readyState === "live"); }
+      getTracks() { return [...tracks(this)]; }
+      getAudioTracks() { return [...tracks(this)].filter(t => trackState(t).meta.kind === "audio"); }
+      getVideoTracks() { return [...tracks(this)].filter(t => trackState(t).meta.kind === "video"); }
+      getTrackById(value) {
+        const list = tracks(this);
+        if (!arguments.length) error("Missing track id");
+        const key = str(value);
+        return [...list].find(t => trackState(t).meta.id === key) ?? null;
+      }
+      addTrack(track) { trackState(track); tracks(this).add(track); }
+      removeTrack(track) { trackState(track); tracks(this).delete(track); }
+      clone() {
+        return new MediaStream([...tracks(this)].map(t => MediaStreamTrack.prototype.clone.call(t)));
+      }
+    }
+    attributes(MediaStream,["id"]);
+    handlers(MediaStream,["addtrack","removetrack"]);
+
+    function streamBridge(operation,value,settings) {
+      if (operation === "destination") {
+        const source = {kind:"audio",label:"MediaStreamAudioDestinationNode",node:value,settings};
+        return new MediaStream([new MediaStreamTrack(token,source)]);
+      }
+      if (operation === "track") {
+        if (trackState(value).meta.kind !== "audio") fail("InvalidStateError","Expected an audio track");
+        return value;
+      }
+      // The selected track is fixed at construction, even when removed later.
+      let selected;
+      for (const track of tracks(value)) {
+        const meta = trackState(track).meta;
+        if (meta.kind === "audio" && (!selected || meta.id < trackState(selected).meta.id))
+          selected = track;
+      }
+      if (!selected) fail("InvalidStateError","The stream has no audio track");
+      return selected;
+    }
+
     const connection = pc => get(pc,"RTCPeerConnection");
     function active(state) {
       if (state.meta.signalingState === "closed") fail("InvalidStateError","Connection is closed");
@@ -865,11 +961,260 @@
       setTimeout(() => {
         state.pending = false;
         if (state.meta.signalingState !== "stable" || state.needed ||
-            (!state.restart && !state.channels.size)) return;
+            (!state.restart && !state.channels.size && !state.transceivers.length)) return;
         state.needed = true;
         pc.dispatchEvent(new Event("negotiationneeded"));
       },0);
     }
+    const transceiver = t => get(t,"RTCRtpTransceiver");
+    const sender = s => get(s,"RTCRtpSender");
+    const receiver = r => get(r,"RTCRtpReceiver");
+    const directions = ["sendrecv","sendonly","recvonly","inactive","stopped"];
+    function streamList(values) {
+      const list = [...values];
+      for (const stream of list) tracks(stream);
+      return list;
+    }
+    const finite = value => {
+      const n = +value;
+      if (!Number.isFinite(n)) error("Expected a finite number");
+      return n;
+    };
+    function encoding(value) {
+      const {active=true,codec,maxBitrate,maxFramerate,rid,scaleResolutionDownBy} = dict(value ?? {});
+      const result = {active:!!active};
+      if (codec !== undefined) result.codec = codecInfo(codec);
+      if (maxBitrate !== undefined) result.maxBitrate = maxBitrate >>> 0;
+      if (maxFramerate !== undefined) result.maxFramerate = finite(maxFramerate);
+      if (rid !== undefined) result.rid = str(rid);
+      if (scaleResolutionDownBy !== undefined) result.scaleResolutionDownBy = finite(scaleResolutionDownBy);
+      return result;
+    }
+    function codecInfo(value) {
+      const {mimeType,clockRate,channels,sdpFmtpLine} = dict(value);
+      if (mimeType === undefined || clockRate === undefined) error("Incomplete RTP codec");
+      const info = {mimeType:str(mimeType),clockRate:clockRate >>> 0};
+      if (channels !== undefined) info.channels = ushort(channels);
+      if (sdpFmtpLine !== undefined) info.sdpFmtpLine = str(sdpFmtpLine);
+      return info;
+    }
+    function validateEncodings(list,kind,initial) {
+      const rids = new Set();
+      for (const item of list) {
+        const {rid} = item;
+        if (initial && (rid !== undefined || list.length > 1)) {
+          if (!rid || !/^[a-zA-Z0-9]{1,255}$/.test(rid) || rids.has(rid)) error("Invalid RTP stream id");
+          rids.add(rid);
+        }
+        if (kind === "audio") {
+          delete item.scaleResolutionDownBy;
+          delete item.maxFramerate;
+        } else if (item.scaleResolutionDownBy < 1 || item.maxFramerate < 0)
+          throw new RangeError("Invalid video encoding");
+        if (item.codec) fail("OperationError","Unsupported RTP codec");
+      }
+      if (initial) {
+        if (!list.length) list.push({active:true});
+        list.length = Math.min(list.length,kind === "audio" ? 1 : 3);
+        if (list.length === 1) delete list[0].rid;
+      }
+      if (kind === "video") {
+        const automatic = initial && list.every(e => e.scaleResolutionDownBy === undefined);
+        list.forEach((e,i) => { e.scaleResolutionDownBy ??= automatic ? 2 ** (list.length-i-1) : 1; });
+      }
+      return list;
+    }
+    // No RTP codecs or header extensions are negotiated before an offer.
+    function capabilities(kind) {
+      if (!arguments.length) error("Missing kind");
+      return ["audio","video"].includes(str(kind)) ? {codecs:[],headerExtensions:[]} : null;
+    }
+    function checkSending(state) {
+      active(connection(state.pc));
+      if (state.direction === "stopped") fail("InvalidStateError","Transceiver stopping");
+    }
+
+    // A report snapshots the selected objects. No RTP or transport stats
+    // exist for a sender/receiver before negotiation.
+    const entries = report => get(report,"RTCStatsReport").map;
+    class RTCStatsReport {
+      constructor(key=undefined,pc) {
+        if (key !== token) error("Illegal constructor");
+        const map = new Map();
+        if (pc) {
+          const id = pc.statsId;
+          map.set(id,{id,timestamp:performance.timeOrigin+performance.now(),type:"peer-connection",
+            dataChannelsOpened:0,dataChannelsClosed:0});
+        }
+        states.set(this,{kind:"RTCStatsReport",map});
+      }
+      get size() { return entries(this).size; }
+      has(key) { if (!arguments.length) error("Missing key"); return entries(this).has(str(key)); }
+      get(key) { if (!arguments.length) error("Missing key"); return entries(this).get(str(key)); }
+      entries() { return entries(this).entries(); }
+      keys() { return entries(this).keys(); }
+      values() { return entries(this).values(); }
+      forEach(callback,thisArg=undefined) {
+        const map = entries(this);
+        if (typeof callback !== "function") error("Expected a callback");
+        map.forEach((value,key) => callback.call(thisArg,value,key,this));
+      }
+    }
+    tag(RTCStatsReport,"RTCStatsReport");
+    Object.defineProperty(RTCStatsReport.prototype,Symbol.iterator,
+      {value:RTCStatsReport.prototype.entries,configurable:true,writable:true});
+
+    class RTCDTMFSender extends EventTarget {
+      constructor(key=undefined) {
+        if (key !== token) error("Illegal constructor");
+        super();
+        states.set(this,{kind:"RTCDTMFSender",meta:{canInsertDTMF:false,toneBuffer:""},handlers:new Map()});
+      }
+      insertDTMF(tones,duration=100,interToneGap=70) {
+        const {meta} = get(this,"RTCDTMFSender");
+        if (!arguments.length) error("Missing tones");
+        str(tones);
+        // Sending tones requires a negotiated telephone-event codec.
+        if (!meta.canInsertDTMF) fail("InvalidStateError","DTMF is unavailable");
+      }
+    }
+    attributes(RTCDTMFSender,["canInsertDTMF","toneBuffer"]);
+    handlers(RTCDTMFSender,["tonechange"]);
+    class RTCRtpSender {
+      constructor(key=undefined,state,track,streams,encodings) {
+        if (key !== token) error("Illegal constructor");
+        const dtmf = state.media === "audio" ? new RTCDTMFSender(token) : null;
+        states.set(this,{kind:"RTCRtpSender",state,streams,encodings,meta:{track,transport:null,dtmf}});
+      }
+      getParameters() {
+        const s = sender(this);
+        if (!s.transaction) {
+          const transaction = s.transaction = id();
+          setTimeout(() => { if (s.transaction === transaction) s.transaction = null; },0);
+        }
+        return {transactionId:s.transaction,encodings:s.encodings.map(e => ({...e})),
+          headerExtensions:[],codecs:[],rtcp:{cname:connection(s.state.pc).cname,reducedSize:false}};
+      }
+      async setParameters(parameters,options={}) {
+        const s = sender(this);
+        const {transactionId,encodings,rtcp,codecs,headerExtensions} = dict(parameters);
+        if (transactionId === undefined || rtcp === undefined) error("Incomplete sender parameters");
+        const tx = str(transactionId), next = [...encodings].map(encoding);
+        const codecList = [...codecs], extensions = [...headerExtensions];
+        const {cname,reducedSize} = dict(rtcp ?? {});
+        dict(options ?? {});
+        checkSending(s.state);
+        if (!s.transaction) fail("InvalidStateError","Call getParameters before setParameters");
+        if (tx !== s.transaction || next.length !== s.encodings.length ||
+            next.some((e,i) => e.rid !== s.encodings[i].rid) || codecList.length || extensions.length ||
+            cname !== connection(s.state.pc).cname || reducedSize !== false)
+          fail("InvalidModificationError","Read-only RTP parameter changed");
+        validateEncodings(next,s.state.media,false);
+        // A concurrent close must not reject an already accepted update.
+        await Promise.resolve();
+        s.transaction = null;
+        s.encodings = next;
+      }
+      async getStats() { sender(this); return new RTCStatsReport(token); }
+      async replaceTrack(track) {
+        const s = sender(this);
+        if (!arguments.length) error("Missing track");
+        track ??= null;
+        if (track !== null && trackState(track).meta.kind !== s.state.media) error("Incompatible track kind");
+        checkSending(s.state);
+        // A close aborts queued operations without introducing a new
+        // rejection for an operation that was already accepted.
+        await Promise.resolve();
+        if (connection(s.state.pc).meta.signalingState === "closed")
+          return new Promise(() => {});
+        s.meta.track = track;
+      }
+      setStreams(...streams) {
+        const s = sender(this), next = streamList(streams);
+        checkSending(s.state);
+        s.streams = next;
+        negotiation(s.state.pc,connection(s.state.pc));
+      }
+    }
+    attributes(RTCRtpSender,["track","transport","dtmf"]);
+    class RTCRtpReceiver {
+      constructor(key=undefined,state) {
+        if (key !== token) error("Illegal constructor");
+        const track = new MediaStreamTrack(token,{kind:state.media,label:""},true);
+        states.set(this,{kind:"RTCRtpReceiver",state,meta:{track,transport:null},jitter:null});
+      }
+      get jitterBufferTarget() { return receiver(this).jitter; }
+      set jitterBufferTarget(value) {
+        const r = receiver(this), target = opt(value,finite);
+        if (target < 0 || target > 4000) throw new RangeError("Invalid jitter buffer target");
+        r.jitter = target;
+      }
+      getParameters() {
+        receiver(this);
+        return {headerExtensions:[],codecs:[],rtcp:{reducedSize:false}};
+      }
+      async getStats() { receiver(this); return new RTCStatsReport(token); }
+      getContributingSources() { receiver(this); return []; }
+      getSynchronizationSources() { receiver(this); return []; }
+    }
+    attributes(RTCRtpReceiver,["track","transport"]);
+    for (const type of [RTCRtpSender,RTCRtpReceiver]) {
+      const method = {getCapabilities(kind) { return capabilities(...arguments); }};
+      Object.defineProperty(type,"getCapabilities",Object.getOwnPropertyDescriptor(method,"getCapabilities"));
+    }
+    function stopTransceiver(state) {
+      if (state.direction === "stopped") return;
+      state.direction = "stopped";
+      const track = receiver(state.meta.receiver).meta.track, meta = trackState(track).meta;
+      if (meta.readyState === "live") {
+        meta.readyState = "ended";
+        setTimeout(() => track.dispatchEvent(new Event("ended")),0);
+      }
+    }
+    class RTCRtpTransceiver {
+      constructor(key=undefined,pc,media,track,direction,streams,encodings) {
+        if (key !== token) error("Illegal constructor");
+        const meta = {mid:null,currentDirection:null};
+        const state = {kind:"RTCRtpTransceiver",pc,media,direction,meta};
+        states.set(this,state);
+        meta.sender = new RTCRtpSender(token,state,track,streams,encodings);
+        meta.receiver = new RTCRtpReceiver(token,state);
+      }
+      get direction() { return transceiver(this).direction; }
+      set direction(value) {
+        const state = transceiver(this), next = choice(value,directions);
+        checkSending(state);
+        if (next === "stopped") error("Use stop() to stop a transceiver");
+        if (state.direction === next) return;
+        state.direction = next;
+        negotiation(state.pc,connection(state.pc));
+      }
+      stop() {
+        const state = transceiver(this), pc = connection(state.pc);
+        active(pc);
+        stopTransceiver(state);
+        negotiation(state.pc,pc);
+      }
+      setCodecPreferences(codecs) {
+        transceiver(this);
+        const list = [...codecs].map(codecInfo);
+        if (list.length) fail("InvalidModificationError","Unsupported RTP codec");
+      }
+    }
+    attributes(RTCRtpTransceiver,["mid","currentDirection","sender","receiver"]);
+    class RTCTrackEvent extends Event {
+      constructor(type,init) {
+        const {receiver:r,track,streams=[],transceiver:t} = dict(init);
+        receiver(r);
+        trackState(track);
+        const list = Object.freeze(streamList(streams));
+        transceiver(t);
+        super(type,init);
+        states.set(this,{kind:"RTCTrackEvent",meta:{receiver:r,track,streams:list,transceiver:t}});
+      }
+    }
+    attributes(RTCTrackEvent,["receiver","track","streams","transceiver"]);
+
     // Pre-negotiation state only. Never advertise an established transport
     // or accept data unless a negotiated SCTP association is available.
     class RTCPeerConnection extends EventTarget {
@@ -881,7 +1226,73 @@
           remoteDescription:null,currentRemoteDescription:null,pendingRemoteDescription:null,
           signalingState:"stable",iceGatheringState:"new",iceConnectionState:"new",
           connectionState:"new",canTrickleIceCandidates:null,sctp:null};
-        states.set(this,{kind:"RTCPeerConnection",meta,config,channels:new Set(),handlers:new Map()});
+        states.set(this,{kind:"RTCPeerConnection",meta,config,cname:id(),statsId:id(),channels:new Set(),transceivers:[],handlers:new Map()});
+      }
+      async getStats(selector=null) {
+        const state = connection(this);
+        if (selector === null) return new RTCStatsReport(token,state);
+        trackState(selector);
+        let matches = 0;
+        for (const t of state.transceivers) {
+          const {meta} = transceiver(t);
+          if (sender(meta.sender).meta.track === selector) ++matches;
+          if (receiver(meta.receiver).meta.track === selector) ++matches;
+        }
+        if (matches !== 1) fail("InvalidAccessError","Expected a unique track");
+        return new RTCStatsReport(token);
+      }
+      getTransceivers() { return [...connection(this).transceivers]; }
+      getSenders() { return connection(this).transceivers.map(t => transceiver(t).meta.sender); }
+      getReceivers() { return connection(this).transceivers.map(t => transceiver(t).meta.receiver); }
+      addTransceiver(trackOrKind,init={}) {
+        const state = connection(this);
+        const track = states.get(trackOrKind)?.kind === "MediaStreamTrack" ? trackOrKind : null;
+        const media = track ? trackState(track).meta.kind : choice(trackOrKind,["audio","video"]);
+        const {direction="sendrecv",sendEncodings=[],streams=[]} = dict(init ?? {});
+        const dir = choice(direction,directions);
+        if (dir === "stopped") error("Cannot create a stopped transceiver");
+        const encodings = [...sendEncodings].map(encoding), list = streamList(streams);
+        validateEncodings(encodings,media,true);
+        active(state);
+        const t = new RTCRtpTransceiver(token,this,media,track,dir,list,encodings);
+        state.transceivers.push(t);
+        negotiation(this,state);
+        return t;
+      }
+      addTrack(track,...streams) {
+        const state = connection(this), media = trackState(track).meta.kind;
+        const list = streamList(streams);
+        active(state);
+        let reusable;
+        for (const t of state.transceivers) {
+          const tr = transceiver(t), current = sender(tr.meta.sender).meta.track;
+          if (current === track) fail("InvalidAccessError","Track already added");
+          if (!current && tr.media === media && tr.direction !== "stopped") reusable ??= tr;
+        }
+        if (!reusable) {
+          const encodings = validateEncodings([],media,true);
+          const t = new RTCRtpTransceiver(token,this,media,track,"sendrecv",list,encodings);
+          state.transceivers.push(t);
+          reusable = transceiver(t);
+        } else {
+          const s = sender(reusable.meta.sender);
+          s.meta.track = track;
+          s.streams = list;
+          if (reusable.direction === "recvonly") reusable.direction = "sendrecv";
+          if (reusable.direction === "inactive") reusable.direction = "sendonly";
+        }
+        negotiation(this,state);
+        return reusable.meta.sender;
+      }
+      removeTrack(value) {
+        const state = connection(this), s = sender(value);
+        active(state);
+        if (s.state.pc !== this) fail("InvalidAccessError","Sender belongs to another connection");
+        if (!s.meta.track) return;
+        s.meta.track = null;
+        if (s.state.direction === "sendrecv") s.state.direction = "recvonly";
+        if (s.state.direction === "sendonly") s.state.direction = "inactive";
+        negotiation(this,state);
       }
       getConfiguration() {
         const {config} = connection(this);
@@ -928,9 +1339,14 @@
         negotiation(this,state);
       }
       close() {
-        const {meta,channels} = connection(this);
+        const {meta,channels,transceivers} = connection(this);
         if (meta.signalingState === "closed") return;
         meta.signalingState = meta.iceConnectionState = meta.connectionState = "closed";
+        for (const t of transceivers) {
+          const state = transceiver(t);
+          stopTransceiver(state);
+          state.meta.currentDirection = "stopped";
+        }
         for (const dc of channels) closeChannel(dc);
       }
     }
@@ -939,7 +1355,9 @@
       "iceGatheringState","iceConnectionState","connectionState","canTrickleIceCandidates","sctp"]);
     handlers(RTCPeerConnection,["negotiationneeded","icecandidate","icecandidateerror","signalingstatechange",
       "iceconnectionstatechange","icegatheringstatechange","connectionstatechange","track","datachannel"]);
-    return {RTCPeerConnection,RTCDataChannel,RTCDataChannelEvent,RTCIceCandidate,
+    return {streamBridge,MediaStream,MediaStreamTrack,MediaStreamTrackEvent,
+      RTCRtpSender,RTCRtpReceiver,RTCRtpTransceiver,RTCTrackEvent,RTCDTMFSender,RTCStatsReport,
+      RTCPeerConnection,RTCDataChannel,RTCDataChannelEvent,RTCIceCandidate,
 RTCSessionDescription,RTCError,RTCErrorEvent,
       RTCPeerConnectionIceEvent,RTCPeerConnectionIceErrorEvent,RTCDTMFToneChangeEvent};
   }
@@ -956,7 +1374,9 @@ RTCSessionDescription,RTCError,RTCErrorEvent,
   }
   family(["AudioDecoder","AudioEncoder","VideoDecoder","VideoEncoder"],codecs);
   family(["ImageDecoder","ImageTrack","ImageTrackList"],images);
-  family(["RTCPeerConnection","RTCDataChannel","RTCDataChannelEvent",
+  family(["streamBridge","MediaStream","MediaStreamTrack","MediaStreamTrackEvent",
+    "RTCRtpSender","RTCRtpReceiver","RTCRtpTransceiver","RTCTrackEvent","RTCDTMFSender","RTCStatsReport",
+    "RTCPeerConnection","RTCDataChannel","RTCDataChannelEvent",
     "RTCIceCandidate","RTCSessionDescription","RTCError","RTCErrorEvent",
     "RTCPeerConnectionIceEvent","RTCPeerConnectionIceErrorEvent","RTCDTMFToneChangeEvent"],signaling,true);
   return api;

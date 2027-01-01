@@ -15,6 +15,15 @@ pub(super) const NAMES: &[&str] = &[
     "ImageDecoder",
     "ImageTrack",
     "ImageTrackList",
+    "MediaStream",
+    "MediaStreamTrack",
+    "MediaStreamTrackEvent",
+    "RTCRtpSender",
+    "RTCRtpReceiver",
+    "RTCRtpTransceiver",
+    "RTCTrackEvent",
+    "RTCDTMFSender",
+    "RTCStatsReport",
     "RTCPeerConnection",
     "RTCDataChannel",
     "RTCDataChannelEvent",
@@ -235,4 +244,37 @@ fn copy_samples(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsVa
         convert_sample(&data[pos..pos + src_size], from & 3, sample, to & 3);
     }
     Ok(JsValue::undefined())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_tracks_clone_and_reuse_unnegotiated_senders() {
+        let url = url::Url::parse("https://example.org/").unwrap();
+        let mut page =
+            crate::BoaPage::new(Rc::new(PageState::new(url, Default::default()))).unwrap();
+        let result = page
+            .eval(
+                r#"
+            const ctx = new AudioContext();
+            const stream = ctx.createMediaStreamDestination().stream;
+            const [track] = stream.getAudioTracks();
+            const clone = stream.clone();
+            const pc = new RTCPeerConnection();
+            const transceiver = pc.addTransceiver("audio", {direction:"recvonly"});
+            const sender = pc.addTrack(track, stream);
+            const sending = transceiver.direction === "sendrecv";
+            pc.removeTrack(sender);
+            track.stop();
+            sending && sender === transceiver.sender && sender.track === null &&
+                transceiver.direction === "recvonly" && !stream.active && clone.active &&
+                clone.getAudioTracks()[0].id !== track.id &&
+                ctx.createMediaStreamSource(clone).mediaStream === clone
+        "#,
+            )
+            .unwrap();
+        assert!(matches!(result, Value::Bool(true)));
+    }
 }

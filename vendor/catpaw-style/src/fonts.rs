@@ -140,30 +140,75 @@ pub fn first_metrics(
     fonts.metrics(std::iter::once(key), attributes, size)
 }
 
+// Read the unscaled advance, then scale once like the text shaper.
+// The font reader's 16.16 scale can lose precision even for a one-em
+// advance. Snapping each advance to 1/64px compounds that error in runs.
+fn zero_advance(fonts: &mut Fonts, font: &Font, size: f32) -> Option<f32> {
+    use catpaw_text::fontique::QueryStatus;
+    use catpaw_text::skrifa::{
+        FontRef, MetadataProvider,
+        instance::{LocationRef, Size},
+    };
+
+    let mut query = fonts
+        .font_cx
+        .collection
+        .query(&mut fonts.font_cx.source_cache);
+    let mut families = query_families(font);
+    families.push(QueryFamily::Generic(GenericFamily::Serif));
+    query.set_families(families);
+    query.set_attributes(query_attributes(font));
+    let mut result = None;
+    query.matches_with(|face| {
+        if !fonts.layout_cx.covers(face.blob.id(), '0') {
+            return QueryStatus::Continue;
+        }
+        let Ok(data) = FontRef::from_index(face.blob.as_ref(), face.index) else {
+            return QueryStatus::Continue;
+        };
+        let Some(glyph) = data.charmap().map('0') else {
+            return QueryStatus::Continue;
+        };
+        let location = LocationRef::default();
+        let units = data.metrics(Size::unscaled(), location).units_per_em;
+        if units != 0 {
+            result = data
+                .glyph_metrics(Size::unscaled(), location)
+                .advance_width(glyph)
+                .map(|width| width * size / f32::from(units));
+        }
+        QueryStatus::Stop
+    });
+    result
+}
+
 impl FontMetricsProvider for CatFontMetricsProvider {
     fn query_font_metrics(
         &self,
         _vertical: bool,
         font: &Font,
         base_size: CSSPixelLength,
-        _flags: QueryFontMetricsFlags,
+        flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
         let size = base_size.px();
         let metrics = {
             let collection = self.fonts.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut fonts = collection.lock().unwrap_or_else(|e| e.into_inner());
-            first_metrics(&mut fonts, font, size)
+            let mut metrics = first_metrics(&mut fonts, font, size);
+            if flags.contains(QueryFontMetricsFlags::NEEDS_CH)
+                && let Some(m) = &mut metrics
+            {
+                m.zero_advance = zero_advance(&mut fonts, font, size).or(m.zero_advance);
+            }
+            metrics
         };
         let Some(metrics) = metrics else {
             return FontMetrics::default();
         };
-        // Normalize the fixed-point scale from the font reader to CSS
-        // subpixels. Rounding drift accumulated across ch units can force
-        // the last glyph of an exactly fitting run onto the next line.
         let length = |px: f32| Length::new((px * 64.).round() / 64.);
         FontMetrics {
             x_height: metrics.x_height.map(length),
-            zero_advance_measure: metrics.zero_advance.map(length),
+            zero_advance_measure: metrics.zero_advance.map(Length::new),
             cap_height: metrics.cap_height.map(length),
             ic_width: metrics.ic_advance.map(length),
             ascent: length(metrics.ascent),

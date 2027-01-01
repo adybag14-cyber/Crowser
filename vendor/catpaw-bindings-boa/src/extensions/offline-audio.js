@@ -1,7 +1,7 @@
 // Offline, planar Web Audio. Buffers own samples. Node and parameter
 // connections stay in this realm. The native renderer only sees a
 // validated channel operation and disjoint buffers.
-(process => {
+((process,streamBridge) => {
   "use strict";
   const buffers = new WeakMap(), params = new WeakMap(), nodes = new WeakMap();
   const contexts = new WeakMap(), completed = new WeakMap();
@@ -924,6 +924,35 @@
   function frameAt(c,now){
     return c.epoch==null?c.frame:c.frame+c.quantum*Math.floor(max(0,now-c.epoch)*c.rate/(1000*c.quantum));
   }
+  class MediaStreamAudioDestinationNode extends AudioNode {
+    constructor(ctx,init={}){
+      const c=realtime(ctx);
+      super(internal,ctx,"streamDestination",1,0,init,2,"explicit");
+      const state=nodes.get(this);
+      state.stream=streamBridge("destination",this,{
+        sampleRate:c.rate,get channelCount(){return state.count;}
+      });
+    }
+    get stream(){return stateOf(this,"streamDestination").stream;}
+  }
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(ctx,init){
+      realtime(ctx);
+      const stream=options(init).mediaStream;
+      const track=streamBridge("stream",stream);
+      super(internal,ctx,"streamSource",0,1,{});
+      Object.assign(nodes.get(this),{stream,track});
+    }
+    get mediaStream(){return stateOf(this,"streamSource").stream;}
+  }
+  class MediaStreamTrackAudioSourceNode extends AudioNode {
+    constructor(ctx,init){
+      realtime(ctx);
+      const track=streamBridge("track",options(init).mediaStreamTrack);
+      super(internal,ctx,"trackSource",0,1,{});
+      nodes.get(this).track=track;
+    }
+  }
   const mediaSources=new WeakSet();
   class MediaElementAudioSourceNode extends AudioNode {
     constructor(ctx,init){
@@ -1170,6 +1199,9 @@
       c.sink=sink(o.sinkId);
       move(this,"running");
     }
+    createMediaStreamSource(mediaStream){return new MediaStreamAudioSourceNode(this,{mediaStream});}
+    createMediaStreamTrackSource(mediaStreamTrack){return new MediaStreamTrackAudioSourceNode(this,{mediaStreamTrack});}
+    createMediaStreamDestination(){return new MediaStreamAudioDestinationNode(this);}
     createMediaElementSource(mediaElement){return new MediaElementAudioSourceNode(this,{mediaElement});}
     get baseLatency(){const c=realtime(this);return c.quantum/c.rate;}
     get outputLatency(){realtime(this);return 0;}
@@ -1242,6 +1274,7 @@
   const api={BaseAudioContext,AudioListener,AudioContext,AudioPlaybackStats,AudioSinkInfo,OfflineAudioContext,OfflineAudioCompletionEvent,
     AudioBuffer,AudioParam,AudioNode,AudioDestinationNode,AudioScheduledSourceNode,
     ConstantSourceNode,AudioBufferSourceNode,GainNode,DelayNode,StereoPannerNode,PannerNode,BiquadFilterNode,IIRFilterNode,
+    MediaStreamAudioSourceNode,MediaStreamTrackAudioSourceNode,MediaStreamAudioDestinationNode,
     MediaElementAudioSourceNode,PeriodicWave,AudioProcessingEvent,ScriptProcessorNode,
     AnalyserNode,ConvolverNode,DynamicsCompressorNode,
     ChannelMergerNode,ChannelSplitterNode,WaveShaperNode,OscillatorNode};

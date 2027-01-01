@@ -35,6 +35,17 @@ use style_traits::{SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 
 // FIXME(emilio): The system font code is copy-pasta, and should be cleaned up.
 macro_rules! system_font_methods {
+    (@default FontFamily, $context:ident) => {{
+        // No desktop settings are available in a headless realm. CSS Fonts
+        // permits using the UA default when a system font is unavailable.
+        let mut family = computed::FontFamily::serif();
+        family.is_system_font = true;
+        family
+    }};
+    (@default $ty:ident, $context:ident) => {
+        $ty::normal().to_computed_value($context)
+    };
+
     ($ty:ident, $field:ident) => {
         system_font_methods!($ty);
 
@@ -46,7 +57,7 @@ macro_rules! system_font_methods {
             }
             #[cfg(feature = "servo")]
             {
-                unreachable!()
+                system_font_methods!(@default $ty, _context)
             }
         }
     };
@@ -71,10 +82,10 @@ macro_rules! system_font_methods {
 /// System fonts.
 #[repr(u8)]
 #[derive(
-    Clone, Copy, Debug, Eq, Hash, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
+    Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
 )]
+#[cfg_attr(feature = "gecko", derive(Parse))]
 #[allow(missing_docs)]
-#[cfg(feature = "gecko")]
 pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-caption
     Caption,
@@ -89,38 +100,40 @@ pub enum SystemFont {
     /// https://drafts.csswg.org/css-fonts/#valdef-font-status-bar
     StatusBar,
     /// Internal system font, used by the `<menupopup>`s on macOS.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozPullDownMenu,
     /// Internal system font, used for `<button>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozButton,
     /// Internal font, used by `<select>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozList,
     /// Internal font, used by `<input>` elements.
+    #[cfg(feature = "gecko")]
     #[parse(condition = "ParserContext::chrome_rules_enabled")]
     MozField,
+    #[cfg(feature = "gecko")]
     #[css(skip)]
     End, // Just for indexing purposes.
 }
 
-// We don't parse system fonts in servo, but in the interest of not
-// littering a lot of code with `if engine == "gecko"` conditionals,
-// we have a dummy system font module that does nothing
-
-#[derive(
-    Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
-)]
-#[allow(missing_docs)]
-#[cfg(feature = "servo")]
-/// void enum for system font, can never exist
-pub enum SystemFont {}
-
-#[allow(missing_docs)]
 #[cfg(feature = "servo")]
 impl SystemFont {
-    pub fn parse(_: &mut Parser) -> Result<Self, ()> {
-        Err(())
+    /// Parse the six CSS system font keywords, excluding chrome-only fonts.
+    pub fn parse(input: &mut Parser) -> Result<Self, ()> {
+        let ident = input.expect_ident().map_err(|_| ())?;
+        match_ignore_ascii_case! { &ident,
+            "caption" => Ok(Self::Caption),
+            "icon" => Ok(Self::Icon),
+            "menu" => Ok(Self::Menu),
+            "message-box" => Ok(Self::MessageBox),
+            "small-caption" => Ok(Self::SmallCaption),
+            "status-bar" => Ok(Self::StatusBar),
+            _ => Err(()),
+        }
     }
 }
 
@@ -977,7 +990,10 @@ impl FontSize {
                 FontSize::System(_) => {
                     #[cfg(feature = "servo")]
                     {
-                        unreachable!()
+                        let base = context
+                            .device()
+                            .base_size_for_generic(computed::GenericFontFamily::Serif);
+                        CSSPixelLength::new(base.px() * context.builder.effective_zoom.value())
                     }
                     #[cfg(feature = "gecko")]
                     {

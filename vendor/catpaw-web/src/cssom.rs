@@ -419,6 +419,9 @@ pub fn rule_name(page: &PageState, id: ObjectId) -> Option<&'static str> {
         if data.property.is_some() {
             return Some("CSSPropertyRule");
         }
+        if data.kind == 5 {
+            return Some("CSSFontFaceRule");
+        }
         if data.kind == 6 {
             return Some("CSSPageRule");
         }
@@ -581,6 +584,24 @@ pub fn keyframe_operation(
         _ => return Err(Exception::type_error("Invalid keyframe receiver")),
     }
     Ok(Value::Undefined)
+}
+
+pub fn font_descriptor(
+    cx: &mut Cx<'_>,
+    this: ObjectId,
+    key: &str,
+    value: Option<&str>,
+) -> Fallible<String> {
+    let (_, entry) = rule_entry(cx, this)?;
+    let (old, edited) = entry
+        .rule
+        .borrow_mut()
+        .font_descriptor(key, value, &cx.page.base_url())
+        .ok_or_else(|| Exception::type_error("Expected a font face rule"))?;
+    if edited {
+        changed(cx.page);
+    }
+    Ok(old)
 }
 
 pub fn counter_descriptor(

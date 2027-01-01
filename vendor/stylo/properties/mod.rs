@@ -752,7 +752,7 @@ impl ShorthandId {
 }
 
 /// The arbitrary substitution functions we support.
-pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr"];
+pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr", "if"];
 
 fn parse_non_custom_property_declaration_value_into(
     declarations: &mut SourcePropertyDeclaration,
@@ -926,7 +926,8 @@ impl PropertyDeclaration {
                             input,
                             Some(&context.namespaces.prefixes),
                             context.url_data,
-                        )?,
+                        )?
+                        .for_property(|| property_name.clone()),
                     )),
                 };
                 declarations.push(PropertyDeclaration::Custom(CustomDeclaration {
@@ -957,7 +958,8 @@ impl PropertyDeclaration {
                         declarations.push(PropertyDeclaration::WithVariables(VariableDeclaration {
                             id: longhand_id,
                             value: Arc::new(UnparsedValue {
-                                variable_value,
+                                variable_value: variable_value
+                                    .for_property(|| crate::Atom::from(longhand_id.name())),
                                 from_shorthand: None,
                             }),
                         }))
@@ -985,7 +987,8 @@ impl PropertyDeclaration {
                     },
                     |declarations, variable_value| {
                         let unparsed = Arc::new(UnparsedValue {
-                            variable_value,
+                            variable_value: variable_value
+                                .for_property(|| crate::Atom::from(shorthand_id.name())),
                             from_shorthand: Some(shorthand_id),
                         });
                         if shorthand_id == ShorthandId::All {

@@ -8,7 +8,7 @@ use crate::{
 use catpaw_dom::{Dom, NodeId};
 use catpaw_style::{Pseudo, StyleEngine, cssom};
 use catpaw_web::{agent, page::PageState};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn text(d: &Dom, n: NodeId, key: &str) -> Option<String> {
     d.attr(n, key).map(collapse).filter(|s| !s.is_empty())
@@ -280,6 +280,9 @@ struct Name<'a> {
     live: Option<(&'a PageState, &'a StyleEngine)>,
     path: HashSet<NodeId>,
     referenced_nodes: HashSet<NodeId>,
+    actions: HashSet<NodeId>,
+    owners: HashMap<NodeId, NodeId>,
+    owned: HashMap<NodeId, Vec<NodeId>>,
     root: NodeId,
 }
 
@@ -290,8 +293,58 @@ impl<'a> Name<'a> {
             live,
             path: HashSet::new(),
             referenced_nodes: HashSet::new(),
+            actions: d
+                .attr(n, "aria-actions")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .filter_map(|id| by_id(d, n, id))
+                .collect(),
+            owners: HashMap::new(),
+            owned: HashMap::new(),
             root: n,
         };
+        // Ownership changes the rendered child sequence, including for
+        // nodes moved out of the subtree being named. Resolve one owner
+        // per child in tree order, rejecting self-ownership and cycles.
+        for owner in d.descendants(d.root_of(n)) {
+            let Some(ids) = d.attr(owner, "aria-owns") else {
+                continue;
+            };
+            if name.hidden_tree(owner) {
+                continue;
+            }
+            for target in ids
+                .split_ascii_whitespace()
+                .filter_map(|id| by_id(d, owner, id))
+            {
+                if name.owners.contains_key(&target) || name.hidden(target) {
+                    continue;
+                }
+                // aria-hidden on the old parent stops applying after a move.
+                // The DOM ancestors still determine whether CSS renders it.
+                if d.ancestors(target).any(|p| {
+                    d.is_element(p)
+                        && (d.attr(p, "inert").is_some()
+                            || name.style(p, "display") == "none"
+                            || name.style(p, "content-visibility") == "hidden"
+                            || (d.attr(p, "hidden").is_some()
+                                && name.style(p, "display").is_empty()))
+                }) {
+                    continue;
+                }
+                let mut ancestor = Some(owner);
+                while let Some(p) = ancestor {
+                    if p == target {
+                        break;
+                    }
+                    ancestor = name.owners.get(&p).copied().or_else(|| d.parent_element(p));
+                }
+                if ancestor.is_none() {
+                    name.owners.insert(target, owner);
+                    name.owned.entry(owner).or_default().push(target);
+                }
+            }
+        }
         collapse(&name.walk(n, false, false))
     }
     fn style(&self, n: NodeId, key: &str) -> String {
@@ -486,6 +539,10 @@ impl<'a> Name<'a> {
         }
         if nested
             || el == "summary"
+            || r == "row"
+                && (el != "tr"
+                    || d.ancestors(n)
+                        .any(|p| matches!(d.attr(p, "role"), Some("grid" | "treegrid"))))
             || matches!(
                 r.as_str(),
                 "button"
@@ -500,7 +557,6 @@ impl<'a> Name<'a> {
                     | "menuitemradio"
                     | "option"
                     | "radio"
-                    | "row"
                     | "rowheader"
                     | "switch"
                     | "tab"
@@ -602,7 +658,16 @@ impl<'a> Name<'a> {
         if children.is_empty() {
             children.extend(d.children(parent));
         }
+        children.retain(|e| !self.owners.contains_key(e));
+        if let Some(owned) = self.owned.get(&n) {
+            children.extend_from_slice(owned);
+        }
         for e in children {
+            // Action targets are excluded from the root's name from
+            // content, even when reached through a native or ARIA label.
+            if self.actions.contains(&e) {
+                continue;
+            }
             if let Some(s) = d.node(e).as_text() {
                 if hidden || !matches!(self.style(n, "visibility").as_str(), "hidden" | "collapse")
                 {
@@ -669,6 +734,15 @@ mod tests {
         let d = catpaw_dom::parse_html(html, &Default::default()).dom;
         let n = by_id(&d, d.document(), "subject").unwrap();
         (role(&d, n), Name::compute(&d, n, None))
+    }
+
+    #[test]
+    fn name_from_content_applies_ownership_and_root_actions() {
+        let (_, name) = semantics(
+            r#"<button id=subject aria-owns="extra extra" aria-actions="edit">Save <span><span id=edit>Edit</span></span></button>
+               <div aria-hidden=true><span id=extra aria-owns="subject"> file</span></div>"#,
+        );
+        assert_eq!(name, "Save file");
     }
 
     #[test]

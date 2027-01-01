@@ -6,6 +6,8 @@
 //!
 //! [custom]: https://drafts.csswg.org/css-variables/
 
+mod conditional;
+
 use crate::custom_properties_map::{CustomPropertiesMap, OwnMap};
 use crate::device::Device;
 use crate::dom::AttributeTracker;
@@ -664,6 +666,8 @@ pub enum SubstitutionFunctionKind {
     Env,
     /// DOM attribute
     Attr,
+    /// Inline conditional.
+    If,
 }
 
 /// A wrapper map that encapsulates both the custom properties and attributes
@@ -825,6 +829,7 @@ pub struct SubstitutionFunctionReference {
     pub fallback: Option<VariableFallback>,
     /// attr() specific data, only relevant if substitution_kind is `Attr`..
     pub attribute_data: AttributeData,
+    pub(crate) branches: Option<Box<[conditional::Branch]>>,
     prev_token_type: TokenSerializationType,
     next_token_type: TokenSerializationType,
     /// The kind of substitution function we are.
@@ -951,9 +956,11 @@ impl VariableValue {
     ) -> Result<Self, ParseError> {
         let mut references = References::default();
         let mut missing_closing_characters = String::new();
+        input.skip_whitespace();
         let start_position = input.position();
         let (first_token_type, last_token_type) = parse_declaration_value(
             input,
+            url_data,
             start_position,
             namespaces,
             &mut references,
@@ -1080,6 +1087,12 @@ impl VariableValue {
     /// Returns the attribute references in this variable value, if any.
     pub fn collect_attribute_references(&self, references: &mut AttrReferenceSet) {
         self.references.refs.iter().for_each(|r| {
+            if let Some(branches) = &r.branches {
+                for branch in branches {
+                    branch.condition.collect_attribute_references(references);
+                    branch.value.collect_attribute_references(references);
+                }
+            }
             if r.substitution_kind == SubstitutionFunctionKind::Attr {
                 // For a non-ascii-lowercase attribute, whether we match
                 // case-sensitively depends on whether the element we're
@@ -1099,6 +1112,7 @@ impl VariableValue {
 /// <https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value>
 fn parse_declaration_value(
     input: &mut Parser,
+    url_data: &UrlExtraData,
     input_start: SourcePosition,
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     references: &mut References,
@@ -1107,6 +1121,7 @@ fn parse_declaration_value(
     input.parse_until_before(Delimiter::Bang | Delimiter::Semicolon, |input| {
         parse_declaration_value_block(
             input,
+            url_data,
             input_start,
             namespaces,
             references,
@@ -1118,6 +1133,7 @@ fn parse_declaration_value(
 /// Like parse_declaration_value, but accept `!` and `;` since they are only invalid at the top level.
 fn parse_declaration_value_block(
     input: &mut Parser,
+    url_data: &UrlExtraData,
     input_start: SourcePosition,
     namespaces: Option<&FxHashMap<Prefix, Namespace>>,
     references: &mut References,
@@ -1147,6 +1163,7 @@ fn parse_declaration_value_block(
                 let result = input.parse_nested_block(|input| {
                     let result = parse_declaration_value_block(
                         input,
+                        url_data,
                         input_start,
                         namespaces,
                         references,
@@ -1198,6 +1215,39 @@ fn parse_declaration_value_block(
             Token::Function(ref name) => {
                 let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
                 if let Some(substitution_kind) = substitution_kind {
+                    if substitution_kind == SubstitutionFunctionKind::If {
+                        let mut inner_end = None;
+                        let branches = input.parse_nested_block(|p| {
+                            let result = conditional::parse(p, namespaces, url_data)?;
+                            inner_end = Some(p.position());
+                            Ok(result)
+                        })?;
+                        if inner_end == Some(input.position()) {
+                            missing_closing_characters.push(')');
+                        }
+                        references.flags |= ReferenceFlags::VAR;
+                        for branch in &branches {
+                            references.flags |=
+                                branch.condition.references.flags | branch.value.references.flags;
+                        }
+                        prev_reference_index = Some(references.refs.len());
+                        references.refs.push(SubstitutionFunctionReference {
+                            name: Atom::default(),
+                            start: token_start.byte_index() - input_start.byte_index(),
+                            end: input.position().byte_index() - input_start.byte_index()
+                                + missing_closing_characters.len(),
+                            fallback: None,
+                            branches: Some(branches),
+                            attribute_data: AttributeData {
+                                kind: AttributeType::None,
+                                namespace: ParsedNamespace::Known(Namespace::default()),
+                            },
+                            prev_token_type,
+                            next_token_type: TokenSerializationType::Nothing,
+                            substitution_kind,
+                        });
+                        continue;
+                    }
                     let our_ref_index = references.refs.len();
                     let mut input_end_position = None;
                     let fallback = input.parse_nested_block(|input| {
@@ -1256,6 +1306,7 @@ fn parse_declaration_value_block(
                             next_token_type: TokenSerializationType::Nothing,
                             // To be fixed up after parsing fallback.
                             fallback: None,
+                            branches: None,
                             attribute_data: AttributeData {
                                 kind: attribute_kind,
                                 namespace,
@@ -1275,6 +1326,7 @@ fn parse_declaration_value_block(
                             // parse_declaration_value_block, since that's what parse_fallback used to do.
                             let (first, last) = parse_declaration_value(
                                 input,
+                                url_data,
                                 input_start,
                                 namespaces,
                                 &mut references,
@@ -1294,6 +1346,7 @@ fn parse_declaration_value_block(
                             // invalid, by calling reset().
                             parse_declaration_value_block(
                                 input,
+                                url_data,
                                 input_start,
                                 namespaces,
                                 references,
@@ -1313,7 +1366,9 @@ fn parse_declaration_value_block(
                         + missing_closing_characters.len();
                     reference.fallback = fallback;
                     references.flags |= match substitution_kind {
-                        SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
+                        SubstitutionFunctionKind::If | SubstitutionFunctionKind::Var => {
+                            ReferenceFlags::VAR
+                        }
                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
                     };
@@ -1582,7 +1637,7 @@ pub fn substitute_references_if_needed_and_apply(
                 .substitution_functions
                 .insert_attr(name, value);
         },
-        SubstitutionFunctionKind::Env => unreachable!("Kind cannot be env."),
+        SubstitutionFunctionKind::Env | SubstitutionFunctionKind::If => unreachable!("Not a property"),
     }
 }
 
@@ -1805,6 +1860,33 @@ fn substitute_one_reference<'a>(
         ))
     };
     let substitution: Option<_> = match reference.substitution_kind {
+        SubstitutionFunctionKind::If => {
+            let branches = reference.branches.as_ref().ok_or(())?;
+            let mut tainted = false;
+            for branch in branches {
+                if branch.matches(
+                    substitution_functions,
+                    stylist,
+                    computed_context,
+                    attribute_tracker,
+                    seen,
+                    &mut tainted,
+                ) {
+                    let mut result = substitute_internal(
+                        &branch.value,
+                        substitution_functions,
+                        stylist,
+                        computed_context,
+                        attribute_tracker,
+                        seen,
+                        None,
+                    )?;
+                    result.attr_tainted |= tainted;
+                    return Ok(result);
+                }
+            }
+            return Err(());
+        }
         SubstitutionFunctionKind::Var => {
             let registration = stylist.get_custom_property_registration(&reference.name);
             match substitution_functions.get_var(registration, &reference.name) {

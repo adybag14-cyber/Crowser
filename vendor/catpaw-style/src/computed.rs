@@ -159,6 +159,19 @@ mod tests {
     }
 
     #[test]
+    fn inline_conditions_visit_only_the_selected_arm() {
+        let style = computed(
+            "--size: 2em; --branch: if(style(--size > 1em): 9px; else: var(--branch)); \
+             margin-left: var(--branch); padding-top: if(style(--missing): 1px; \
+             media(min-color: 1) and supports(display: grid): 5px; else: 2px)",
+        );
+        assert_eq!(style.get("margin-left"), "9px");
+        assert_eq!(style.get("padding-top"), "5px");
+        let cycle = computed("--a: if(else: var(--a)); width: var(--a, 3px)");
+        assert_eq!(cycle.get("width"), "3px");
+    }
+
+    #[test]
     fn trigger_defaults_and_parallel_lists() {
         let mut block = InlineStyle::parse("");
         let value = "--a view() contain 20% / cover, --b scroll()";

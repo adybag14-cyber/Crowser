@@ -2292,6 +2292,47 @@ fn substitute_all(
         while let Some(refs) = refs_stack.pop() {
             *non_custom_references |= refs.flags;
             for next in &refs.refs {
+                // Only reached conditions and the selected value participate
+                // in cycle detection. Resolve the operands before testing a branch.
+                if let Some(branches) = &next.branches {
+                    for branch in branches {
+                        for name in &branch.names {
+                            visit_link(
+                                VarType::Custom(name.clone()),
+                                index,
+                                references_from_non_custom_properties,
+                                context,
+                                lowlink,
+                                self_ref,
+                                attribute_tracker,
+                            );
+                        }
+                        visit_value_references(
+                            var,
+                            &branch.condition.references,
+                            url_data,
+                            index,
+                            references_from_non_custom_properties,
+                            context,
+                            lowlink,
+                            self_ref,
+                            attribute_tracker,
+                            non_custom_references,
+                        );
+                        if branch.matches(
+                            context.map(),
+                            context.stylist,
+                            context.computed_context,
+                            attribute_tracker,
+                            &mut SmallVec::new(),
+                            &mut false,
+                        ) {
+                            refs_stack.push(&branch.value.references);
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 if next.substitution_kind == SubstitutionFunctionKind::Env {
                     // env() doesn't reference custom properties, so it never participates in
                     // cycles; its fallback is used only when the environment doesn't provide
@@ -2351,7 +2392,9 @@ fn substitute_all(
                         context.map().get_var(registration, &next.name)
                     },
                     SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
+                    SubstitutionFunctionKind::Env | SubstitutionFunctionKind::If => {
+                        unreachable!("Handled above")
+                    }
                 };
                 // The primary is guaranteed-invalid if it's absent from the map, or still
                 // present but unresolved (i.e. part of a cycle currently being resolved).
