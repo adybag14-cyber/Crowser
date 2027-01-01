@@ -140,6 +140,10 @@ impl LayoutTree {
                 }
                 Change::Freed(_) => continue,
             };
+            // A newly inserted subtree has no prior inline context to patch.
+            if !self.node_box.contains_key(parent) {
+                return false;
+            }
             affected.insert(parent);
         }
         if affected.is_empty()

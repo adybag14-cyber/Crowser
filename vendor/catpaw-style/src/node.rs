@@ -127,6 +127,50 @@ impl CatNode {
             .expect("style slot missing: StyleEngine::ensure_slots was not run")
     }
 
+    /// Only initial styles on ordinary light-tree leaves qualify. The
+    /// caller has ruled out author selectors or values that read data-*.
+    pub(crate) fn shareable_leaf(&self) -> bool {
+        let dom = self.dom();
+        let el = self.element_data();
+        let slot = self.slot();
+        el.is_html()
+            && el.name.prefix.is_none()
+            && matches!(
+                &*el.name.local,
+                "div" | "span" | "p" | "section" | "article"
+            )
+            && el.is_value.is_none()
+            && slot.hint.is_none()
+            && slot.style_attribute.is_none()
+            && !slot.has_snapshot.load(Ordering::Relaxed)
+            && el.attrs.iter().all(|a| {
+                a.name.ns.is_empty()
+                    && a.name.prefix.is_none()
+                    && (&*a.name.local == "class" || a.name.local.starts_with("data-"))
+            })
+            && dom.first_child(self.id).is_none_or(|child| {
+                dom.last_child(self.id) == Some(child) && dom.node(child).is_text()
+            })
+    }
+
+    pub(crate) fn shared_style(&self, other: Self) -> Option<style::data::ElementStyles> {
+        let dom = self.dom();
+        if self.id == other.id || dom.parent(self.id) != dom.parent(other.id) {
+            return None;
+        }
+        let a = self.element_data();
+        let b = other.element_data();
+        if a.name != b.name || a.attr("class") != b.attr("class") {
+            return None;
+        }
+        let slot = self.slot();
+        let source = other.slot();
+        if slot.state != source.state || !source.selector_flags.get().is_empty() {
+            return None;
+        }
+        Some(source.data.borrow().styles.clone())
+    }
+
     /// The token Stylo knows this element by.
     pub(crate) fn opaque_id(&self) -> selectors::OpaqueElement {
         selectors::Element::opaque(self)

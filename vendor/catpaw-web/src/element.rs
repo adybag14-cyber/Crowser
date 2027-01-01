@@ -1693,10 +1693,12 @@ impl web::ElementImpl for Web {
         let (fragment, simple) = if direct {
             let plan = catpaw_dom::html::plain_fragment(&cx.dom(), &value, this);
             if let Some(plan) = plan {
-                let mut child = cx.dom().first_child(this);
-                while let Some(old) = child {
-                    child = cx.dom().next_sibling(old);
-                    node::remove(cx, old, true);
+                if !cx.page.clear_light_children(this) {
+                    let mut child = cx.dom().first_child(this);
+                    while let Some(old) = child {
+                        child = cx.dom().next_sibling(old);
+                        node::remove(cx, old, true);
+                    }
                 }
                 plan.append_to(&mut cx.dom_mut(), this);
                 return Ok(());

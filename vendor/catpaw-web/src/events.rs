@@ -1110,13 +1110,109 @@ pub fn dispatch_database_event(
     (proceed, threw)
 }
 
+/// A light tree needs no retargeting. For an event without an inline or
+/// legacy handler, find the first listening ancestor directly. No script
+/// can change the listener map until then. Snapshot the route only once,
+/// for composedPath() and for listeners installed during the callback.
+fn light_dispatch(
+    cx: &mut Cx<'_>,
+    node: NodeId,
+    event: ObjectId,
+    name: &str,
+    bubbles: bool,
+) -> bool {
+    let target = EventTargetRef::Node(node);
+    let mut path = cx.page.event_targets.take();
+    let first = {
+        let dom = cx.dom();
+        let listeners = cx.page.listeners.borrow();
+        let mut first = None;
+        if !listeners.is_empty() && dom.contains(node) {
+            // One delegated listener is common. Avoid probing the hash
+            // table at every stop in that case.
+            let sole = (listeners.len() == 1 && listeners.capacity() <= 32)
+                .then(|| *listeners.keys().next().unwrap());
+            let window = (dom.root_of(node) == dom.document() && name != "load")
+                .then_some(EventTargetRef::Window);
+            for current in std::iter::once(target)
+                .chain(dom.ancestors(node).map(EventTargetRef::Node))
+                .chain(window)
+            {
+                if first.is_none()
+                    && (bubbles || current == target)
+                    && sole.map_or_else(|| listeners.contains_key(&current), |id| id == current)
+                {
+                    first = Some((path.len(), current));
+                }
+                path.push(current);
+            }
+        }
+        first
+    };
+    if let Some((index, current)) = first {
+        let count = path.len();
+        let _ = cx
+            .page
+            .with::<Event, _>(event, |e| std::mem::swap(&mut e.path, &mut path));
+        cx.pin(event);
+        let endpoint = DispatchEndpoint {
+            attribute: ContentAttribute::None,
+            target,
+            related: None,
+            in_shadow: false,
+        };
+        let phase = if index == 0 {
+            PHASE_AT_TARGET
+        } else {
+            PHASE_BUBBLING
+        };
+        invoke(cx, current, event, name, phase, false, endpoint);
+        // The first listener may have moved the target, removed itself,
+        // or added a listener farther up the original path.
+        let more = {
+            let listeners = cx.page.listeners.borrow();
+            listeners.len() > usize::from(listeners.contains_key(&current))
+        };
+        if bubbles && more {
+            for i in index + 1..count {
+                let Ok(next) = cx.page.with::<Event, _>(event, |e| e.path[i]) else {
+                    break;
+                };
+                invoke(cx, next, event, name, PHASE_BUBBLING, false, endpoint);
+            }
+        }
+    }
+    let canceled = cx
+        .page
+        .with::<Event, _>(event, |e| {
+            if first.is_some() {
+                std::mem::swap(&mut e.path, &mut path);
+            }
+            e.phase = PHASE_NONE;
+            e.current_target = None;
+            e.dispatching = false;
+            e.stop_propagation = false;
+            e.stop_immediate = false;
+            e.canceled
+        })
+        .unwrap_or(false);
+    if first.is_some() {
+        cx.unpin(event);
+    }
+    if path.capacity() <= 256 {
+        path.clear();
+        cx.page.event_targets.set(path);
+    }
+    !canceled
+}
+
 fn dispatch_path(
     cx: &mut Cx<'_>,
     target: EventTargetRef,
     event: ObjectId,
     parents: &[EventTargetRef],
 ) -> bool {
-    let Ok((type_, bubbles, composed, related)) = cx.page.with::<Event, _>(event, |e| {
+    let Ok((type_, bubbles, composed, related, plain)) = cx.page.with::<Event, _>(event, |e| {
         e.dispatching = true;
         e.listener_failed = false;
         e.target = Some(target);
@@ -1124,10 +1220,27 @@ fn dispatch_path(
             EventData::Ui(state) => state.related_target,
             _ => None,
         };
-        (e.type_.clone(), e.bubbles, e.composed, related)
+        (
+            e.type_.clone(),
+            e.bubbles,
+            e.composed,
+            related,
+            matches!(e.data, EventData::None),
+        )
     }) else {
         return true;
     };
+    if let EventTargetRef::Node(node) = target
+        && plain
+        && parents.is_empty()
+        && !cx.page.capture_registered.get()
+        && !cx.dom().has_shadow_roots()
+        && content_attribute(&type_) == ContentAttribute::None
+        && prefixed(&type_).is_none()
+        && cx.dom().contains(node)
+    {
+        return light_dispatch(cx, node, event, &type_, bubbles);
+    }
     // A trusted window load or unload has the document as its legacy
     // target override. The listener and propagation path stay on Window.
     let legacy_target = if target == EventTargetRef::Window

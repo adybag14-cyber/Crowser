@@ -143,6 +143,9 @@ fn adopt_parser_child(dom: &mut Dom, parent: NodeId, node: NodeId) {
 
 fn note_parser_registry(dom: &mut Dom, parent: NodeId, node: NodeId) {
     adopt_parser_child(dom, parent, node);
+    if !dom.has_defer_registry() {
+        return;
+    }
     let deferred = dom.element(parent).is_some_and(|e| e.defer_registry)
         || matches!(
             dom.kind(parent),
@@ -234,6 +237,7 @@ impl Sink {
 
 fn append_text(dom: &mut Dom, parent: NodeId, text: &str) {
     if let Some(last) = dom.last_child(parent)
+        && dom.node(last).is_text()
         && !dom.node(last).cdata
         && let NodeKind::Text(s) = &mut dom.node_mut(last).kind
     {
@@ -915,6 +919,19 @@ impl HtmlStream {
     /// Appends source text (from the network).
     pub fn push(&self, text: &str) {
         if !text.is_empty() {
+            // Count a bounded prefix for a conservative node estimate.
+            // Text-heavy responses should not reserve an arena by byte size.
+            if text.len() >= 2048 {
+                let tags = text.as_bytes()[..text.len().min(65536)]
+                    .split(|&b| b == b'<')
+                    .take(4096)
+                    .count();
+                if tags >= 64
+                    && let Ok(mut dom) = self.tokenizer.sink.sink.dom.try_borrow_mut()
+                {
+                    dom.reserve_nodes(tags);
+                }
+            }
             self.input.push_back(StrTendril::from(text));
         }
     }

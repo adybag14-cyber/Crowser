@@ -209,7 +209,9 @@ pub(crate) fn append_block(
         styles: input.styles,
         shaped,
     };
-    let id = builder.make_box(node, style, Some(parent));
+    // The block-edit validator has already checked display and excluded
+    // replaced elements. Avoid repeating the element and intrinsic checks.
+    let id = builder.make_box_of_kind(node, style, Some(parent), BoxKind::Block);
     // block_edit already validated the primary style, absence of
     // pseudos, shadow roots and replacement content. Rebind a single
     // reusable text run without rebuilding an inline formatting context.
@@ -282,6 +284,17 @@ impl Builder<'_> {
     fn make_box(&mut self, el: NodeId, style: Arc<ComputedValues>, parent: Option<BoxId>) -> BoxId {
         let display = style.get_box().display;
         let kind = self.kind_for(Some(el), display);
+        self.make_box_of_kind(el, style, parent, kind)
+    }
+
+    fn make_box_of_kind(
+        &mut self,
+        el: NodeId,
+        style: Arc<ComputedValues>,
+        parent: Option<BoxId>,
+        kind: BoxKind,
+    ) -> BoxId {
+        let display = style.get_box().display;
         let positioning = Self::positioning(&style);
         let intrinsic = if kind == BoxKind::Replaced {
             intrinsic_size(self.dom, el, &style)

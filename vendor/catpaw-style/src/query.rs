@@ -103,10 +103,36 @@ fn simple_matches<'a>(
     let (head, attr) = match css.split_once('[') {
         Some((head, key)) => {
             let key = key.strip_suffix(']')?;
+            let (key, value) = if let Some((name, raw)) = key.split_once('=') {
+                // Restrict equality to case-sensitive data attributes and
+                // literal values. Leave escapes and modifiers to Stylo.
+                if !name.starts_with("data-") {
+                    return None;
+                }
+                let value = if ident(raw) {
+                    raw
+                } else {
+                    let quote = raw.chars().next()?;
+                    if !matches!(quote, '\'' | '"') {
+                        return None;
+                    }
+                    let v = raw.strip_prefix(quote)?.strip_suffix(quote)?;
+                    if !v
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_ ".contains(&b))
+                    {
+                        return None;
+                    }
+                    v
+                };
+                (name, Some(value))
+            } else {
+                (key, None)
+            };
             if !ident(key) {
                 return None;
             }
-            (head, Some(key))
+            (head, Some((key, value)))
         }
         None => (css, None),
     };
@@ -129,7 +155,12 @@ fn simple_matches<'a>(
         let Some(el) = dom.element(node) else {
             return false;
         };
-        if (!tag.is_empty() && &*el.name.local != tag) || attr.is_some_and(|a| !el.has_attr(a)) {
+        if (!tag.is_empty() && &*el.name.local != tag)
+            || attr.is_some_and(|(a, value)| {
+                el.attr(a)
+                    .is_none_or(|actual| value.is_some_and(|v| v != actual))
+            })
+        {
             return false;
         }
         if let Some(first) = first {
@@ -213,6 +244,9 @@ mod tests {
             "p:last-child",
             ".row.even:last-child",
             "g[data-i]:last-child",
+            "g[data-i='3']",
+            ".row[data-i=\"\"]",
+            "[data-i=word]",
         ] {
             let parsed = Selectors::parse(css).unwrap();
             assert_eq!(

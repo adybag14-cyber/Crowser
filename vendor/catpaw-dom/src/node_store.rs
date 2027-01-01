@@ -386,7 +386,11 @@ impl NodeStore {
             self.pages.len() - 1
         });
         let mut records = Vec::with_capacity(items.len());
-        let mut elements = Vec::new();
+        let mut elements: Vec<Arc<ElementData>> = Vec::new();
+        // Records can address the same immutable element within this page.
+        // A direct-mapped hint avoids hashing and upgrading a Weak for every
+        // repeated tag. Verify the entire element on hits, even for collisions.
+        let mut recent = [ROOT; 32];
         let mut strings = String::new();
         let mut long = Vec::new();
         for (i, (id, parent)) in items.drain(..).enumerate() {
@@ -420,9 +424,17 @@ impl NodeStore {
                     }
                 }
                 NodeKind::Element(el) => {
-                    let index = elements.len();
-                    elements.push(self.share(el));
-                    (Content::Element, index)
+                    let hint = el.name.local.as_bytes().first().copied().unwrap_or(0) & 31;
+                    let pos = &mut recent[hint as usize];
+                    let index = *pos as usize;
+                    if elements.get(index).is_some_and(|old| **old == el) {
+                        (Content::Element, index)
+                    } else {
+                        let index = elements.len();
+                        *pos = index as u8;
+                        elements.push(self.share(el));
+                        (Content::Element, index)
+                    }
                 }
                 _ => unreachable!("only simple light trees were selected"),
             };
@@ -444,6 +456,10 @@ impl NodeStore {
         });
     }
 
+    pub(super) fn compaction_pending(&self) -> bool {
+        self.pending.len() >= PENDING
+    }
+
     pub(super) fn compact(&mut self, owner: NodeId) -> usize {
         // A read can materialize a whole page. Only a mutable borrow can
         // discard its decoded copy. A write always restores the full page
@@ -455,7 +471,7 @@ impl NodeStore {
             }
             *self.decoded_pages.get_mut() = 0;
         }
-        if self.pending.len() < PENDING {
+        if !self.compaction_pending() {
             return 0;
         }
         let mut pending = std::mem::take(&mut self.pending);
@@ -504,6 +520,25 @@ impl IndexMut<NodeId> for NodeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_elements_reuse_equal_records_and_restore_independent_nodes() {
+        use crate::{Attr, Dom};
+        let mut dom = Dom::new();
+        let mut ids = Vec::new();
+        for value in ["a", "a", "b", "b"] {
+            let id = dom.create_html_element("div", vec![Attr::html("class", value)]);
+            ids.push(id);
+        }
+        let mut items = ids.iter().map(|&id| (id, ROOT)).collect();
+        dom.nodes.store(&mut items, dom.document());
+        assert_eq!(dom.nodes.pages[0].as_ref().unwrap().elements.len(), 2);
+        dom.element_mut(ids[0]).unwrap().remove_attr("class");
+        assert_eq!(dom.attr(ids[0], "class"), None);
+        assert_eq!(dom.attr(ids[1], "class"), Some("a"));
+        assert_eq!(dom.attr(ids[2], "class"), Some("b"));
+        assert_eq!(dom.attr(ids[3], "class"), Some("b"));
+    }
 
     #[test]
     fn packed_offsets_and_full_width_addresses_survive_slot_reuse() {

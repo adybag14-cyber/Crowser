@@ -590,6 +590,64 @@ impl crate::PageState {
         crate::custom_elements::subtree_adopted(self, child, old, document);
     }
 
+    // A negative document-wide test also covers otherwise invisible hooks
+    // such as non-modal dialogs, stylesheets and CSS animation sets.
+    #[inline]
+    fn simple_removal(&self, dom: &Dom, parent: NodeId) -> bool {
+        !dom.has_control_state()
+            && !dom.has_frames()
+            && !dom.has_media()
+            && !dom.may_have_named_elements()
+            && !dom.has_shadow_roots()
+            && !dom.has_dialog()
+            && dom.top_layer().is_empty()
+            && !self.has_mutation_observers()
+            && !self.has_live_ranges()
+            && !crate::custom_elements::has_definitions(self)
+            && self.document_state.borrow().focused.is_none()
+            && !dom.is_html_element(parent, "style")
+            && !crate::stylesheets::needs_removal_steps(self)
+    }
+
+    /// Remove a verified child without entering a script context. Iterators
+    /// observe every unlink, even in documents without ranges or observers.
+    pub fn remove_light_child(&self, parent: NodeId, child: NodeId) -> bool {
+        {
+            let dom = self.dom.borrow();
+            if dom.get(child).and_then(|n| n.parent()) != Some(parent)
+                || !self.simple_removal(&dom, parent)
+            {
+                return false;
+            }
+        }
+        self.detach_light_child(child);
+        true
+    }
+
+    #[inline]
+    fn detach_light_child(&self, child: NodeId) {
+        crate::frames::embedding_removed(self, child);
+        crate::traversal::before_removal(self, child);
+        self.dom.borrow_mut().detach(child);
+    }
+
+    /// In a hook-free tree no removal can run script, so the decision stays
+    /// valid throughout replacement and we need no old child snapshot.
+    pub fn clear_light_children(&self, parent: NodeId) -> bool {
+        let mut next = {
+            let dom = self.dom.borrow();
+            if !self.simple_removal(&dom, parent) {
+                return false;
+            }
+            dom.first_child(parent)
+        };
+        while let Some(child) = next {
+            next = self.dom.borrow().next_sibling(child);
+            self.detach_light_child(child);
+        }
+        true
+    }
+
     /// A caller that has ruled out hooks on the subtree can move it
     /// within a single light parent without resetting descendant roots.
     /// NodeIterator pre-removal is observable even without live ranges.
@@ -814,6 +872,12 @@ pub(crate) fn replace_with_plain_fragment(cx: &mut Cx<'_>, fragment: NodeId, par
 
 /// <https://dom.spec.whatwg.org/#concept-node-replace-all>
 pub(crate) fn replace_all(cx: &mut Cx<'_>, node: Option<NodeId>, parent: NodeId) {
+    if cx.page.clear_light_children(parent) {
+        if let Some(node) = node {
+            insert(cx, node, parent, None, true);
+        }
+        return;
+    }
     let (removed, added) = {
         let dom = cx.dom();
         let removed: Vec<NodeId> = dom.children(parent).collect();

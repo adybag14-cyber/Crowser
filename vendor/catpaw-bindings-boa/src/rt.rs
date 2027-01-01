@@ -219,6 +219,36 @@ struct NodeSlot {
     cache: SameObjectCache,
 }
 
+/// Bounded, realm-local pool of prototype-bound wrappers. Only the task
+/// boundary, after Boa proves there are no other handles or weak observers,
+/// can put a wrapper here. Never use a script-visible object as a template.
+#[derive(Default)]
+struct NodeTemplates {
+    by_interface: Vec<Vec<JsObject>>,
+    count: usize,
+}
+
+impl NodeTemplates {
+    fn save(&mut self, iface: I, wrapper: &JsObject) {
+        if self.count == 2048 {
+            return;
+        }
+        if self.by_interface.is_empty() {
+            self.by_interface.resize_with(I::COUNT, Vec::new);
+        }
+        self.by_interface[iface as usize].push(wrapper.clone());
+        self.count += 1;
+    }
+
+    #[inline]
+    fn take(&mut self, iface: I, id: NodeId) -> Option<JsObject> {
+        let object = self.by_interface.get_mut(iface as usize)?.pop()?;
+        self.count -= 1;
+        object.downcast_mut::<NodeWrapper>()?.id = id;
+        Some(object)
+    }
+}
+
 struct ObjectSlot {
     /// A GC weak reference, private to this page.
     weak: WeakJsObject,
@@ -246,20 +276,70 @@ pub(crate) struct Prelude {
 /// Install the numeric constants in the binding layer, avoiding 50 calls
 /// through script property descriptors at every document creation.
 pub(crate) fn exception_constants(ctx: &mut Context, rt: &Runtime) -> JsResult<()> {
-    let ctor = rt
-        .prelude
-        .borrow()
+    let prelude = rt.prelude.borrow();
+    let prelude = prelude
         .as_ref()
-        .map(|p| p.dom_exception.clone())
         .ok_or_else(|| type_error("Missing DOMException"))?;
-    install_exception_constants(ctx, &ctor)
+    install_exceptions(ctx, &prelude.dom_exception, &prelude.quota_error)
 }
 
-fn install_exception_constants(ctx: &mut Context, ctor: &JsObject) -> JsResult<()> {
+fn install_exceptions(ctx: &mut Context, ctor: &JsObject, quota: &JsObject) -> JsResult<()> {
     let proto = ctor
         .get(js_string!("prototype"), ctx)?
         .as_object()
         .ok_or_else(|| type_error("Missing DOMException prototype"))?;
+    // These are pristine class prototypes, before any author code can run.
+    // Retain the actual JS getters (and their brands), changing only the
+    // enumerability mandated by Web IDL.
+    let quota_proto = quota
+        .get(js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(|| type_error("Missing QuotaExceededError prototype"))?;
+    for (name, constructor, prototype, keys) in [
+        (
+            "DOMException",
+            ctor,
+            &proto,
+            &["name", "message", "code"][..],
+        ),
+        (
+            "QuotaExceededError",
+            quota,
+            &quota_proto,
+            &["quota", "requested"][..],
+        ),
+    ] {
+        for &key in keys {
+            let key = intern_str(key);
+            let desc = prototype
+                .borrow()
+                .properties()
+                .get(&key.clone().into())
+                .ok_or_else(|| type_error("Missing exception accessor"))?;
+            let getter = desc
+                .get()
+                .ok_or_else(|| type_error("Invalid exception accessor"))?;
+            prototype.insert_property(
+                key,
+                PropertyDescriptor::builder()
+                    .get(getter.clone())
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+        prototype.insert_property(
+            JsSymbol::to_string_tag(),
+            PropertyDescriptor::builder()
+                .value(intern_str(name))
+                .writable(false)
+                .enumerable(false)
+                .configurable(true)
+                .build(),
+        );
+        ctx.global_object()
+            .insert_property(intern_str(name), hidden_descriptor(constructor.clone()));
+    }
     for (i, key) in [
         "INDEX_SIZE_ERR",
         "DOMSTRING_SIZE_ERR",
@@ -296,8 +376,9 @@ fn install_exception_constants(ctx: &mut Context, ctor: &JsObject) -> JsResult<(
             .writable(false)
             .configurable(false)
             .build();
-        ctor.insert_property(JsString::from(*key), desc.clone());
-        proto.insert_property(JsString::from(*key), desc);
+        let key = intern_str(key);
+        ctor.insert_property(key.clone(), desc.clone());
+        proto.insert_property(key, desc);
     }
     Ok(())
 }
@@ -454,6 +535,7 @@ pub struct Runtime {
     // Engine-assigned numeric IDs. Keep the randomized maps for
     // arbitrary names and other strings supplied by page scripts.
     nodes: RefCell<catpaw_dom::NodeTable<NodeSlot>>,
+    node_templates: RefCell<NodeTemplates>,
     objects: RefCell<rustc_hash::FxHashMap<ObjectId, ObjectSlot>>,
     window_cache: RefCell<SameObjectCache>,
     /// `WeakRef` and `WeakRef.prototype.deref`, captured at startup.
@@ -694,6 +776,7 @@ impl Runtime {
             deleted_globals: RefCell::default(),
             resolving_globals: RefCell::default(),
             nodes: RefCell::default(),
+            node_templates: Default::default(),
             objects: RefCell::default(),
             window_cache: RefCell::new(Vec::new()),
             weak_ref: RefCell::new(None),
@@ -847,7 +930,39 @@ impl Runtime {
             }
             catpaw_web::interface_for_node(&dom, id)
         };
-        self.wrap_fresh_node(id, iface, ctx)
+        self.ordinary_node(id, iface, ctx)
+            .unwrap_or_else(|| self.wrap_fresh_node(id, iface, ctx))
+    }
+
+    #[inline]
+    fn cache_node(&self, id: NodeId, wrapper: JsObject) -> JsValue {
+        self.nodes.borrow_mut().insert(
+            id,
+            NodeSlot {
+                wrapper: wrapper.clone(),
+                cache: Vec::new(),
+            },
+        );
+        wrapper.into()
+    }
+
+    /// A hit already has the canonical prototype and empty shared shape.
+    /// On a miss use Boa's context root transition, which also shares shapes.
+    #[inline]
+    fn ordinary_node(&self, id: NodeId, iface: I, ctx: &Context) -> Option<JsValue> {
+        if iface == I::Element || self.exotic_flags[iface as usize] {
+            return None;
+        }
+        let wrapper = if let Some(obj) = self.node_templates.borrow_mut().take(iface, id) {
+            obj
+        } else {
+            JsObject::from_proto_and_data_in_context(
+                ctx,
+                self.proto(iface)?,
+                NodeWrapper { id, iface },
+            )
+        };
+        Some(self.cache_node(id, wrapper))
     }
 
     /// Caller has already classified an unwrapped node. Keep the same
@@ -875,14 +990,7 @@ impl Runtime {
         } else {
             target
         };
-        self.nodes.borrow_mut().insert(
-            id,
-            NodeSlot {
-                wrapper: wrapper.clone(),
-                cache: Vec::new(),
-            },
-        );
-        wrapper.into()
+        self.cache_node(id, wrapper)
     }
 
     /// Keep only weak handles. A retained Error can be rethrown by an
@@ -1229,6 +1337,11 @@ impl Runtime {
         };
         let protos = self.protos.borrow();
         let before = nodes.len();
+        let mut templates = self.node_templates.borrow_mut();
+        // Keep a bounded working set for live collections. Otherwise a
+        // sweep between building a list and reading it recreates every
+        // connected wrapper, including its GC registration.
+        let mut live_budget = 1024;
         nodes.retain(|id, slot| {
             // A later wrapper sweep can reach an entire batch of packed
             // subtrees. Inspect their element data in place. Recreating every
@@ -1268,9 +1381,17 @@ impl Runtime {
             {
                 return true;
             }
-            if !packed && !dom.is_connected(id) {
-                dom.share_detached_attributes(id);
+            if !packed {
+                if dom.is_connected(id) {
+                    if live_budget > 0 {
+                        live_budget -= 1;
+                        return true;
+                    }
+                } else {
+                    dom.share_detached_attributes(id);
+                }
             }
+            templates.save(iface, &slot.wrapper);
             false
         });
         if std::env::var_os("CATPAW_RENDER_STATS").is_some_and(|v| v != "0") {
@@ -2084,6 +2205,68 @@ fn convert_record<T>(
     Ok(out)
 }
 
+/// Construct the two base event classes using the generated dictionary
+/// conversions. These allocations do not invoke Web callbacks or need a Cx.
+fn event_ctor(
+    iface: I,
+    target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    use catpaw_web::{
+        events::Event,
+        generated::{CustomEventInit, EventInit},
+    };
+    require_new(target, iface.name())?;
+    require_args(
+        args,
+        1,
+        if iface == I::CustomEvent {
+            "CustomEvent constructor"
+        } else {
+            "Event constructor"
+        },
+    )?;
+    let name = string_from_js(&args[0], ctx)?;
+    let init = arg(args, 1);
+    let (bubbles, cancelable, composed, detail) = if iface == I::CustomEvent {
+        let init = CustomEventInit::from_js(init, ctx)?;
+        (init.bubbles, init.cancelable, init.composed, init.detail)
+    } else {
+        let init = EventInit::from_js(init, ctx)?;
+        (init.bubbles, init.cancelable, init.composed, Value::Null)
+    };
+    let rt = runtime(ctx);
+    let stamp = if iface == I::Event {
+        rt.page.clock.now()
+    } else {
+        rt.page.clock.peek()
+    };
+    let mut event = Event::new(name, bubbles, cancelable, stamp);
+    event.iface = iface;
+    event.composed = composed;
+    event.detail = detail;
+    let id = rt.page.alloc(event);
+    // These IDL constructors own non-writable, non-configurable prototype
+    // properties. Subclasses and reflective newTargets still perform Get.
+    let canonical = target.with_object(|obj| {
+        rt.constructors.borrow()[iface as usize]
+            .as_ref()
+            .is_some_and(|c| JsObject::equals(obj, c))
+    }) == Some(true);
+    let proto = if canonical {
+        rt.proto(iface)
+    } else {
+        prototype_from_new_target(target, ctx)?.or_else(|| rt.proto(iface))
+    };
+    let wrapper = JsObject::from_proto_and_data_in_context(ctx, proto, ObjectWrapper { id, iface });
+    if let Some(desc) = rt.trusted_descriptor.borrow().as_ref() {
+        wrapper.insert_property(rt.is_trusted_key.clone(), desc.clone());
+    }
+    rt.register_object(id, &wrapper, ctx);
+    Ok(wrapper.into())
+}
+
 /// Read inherited EventInit members before the derived member, including
 /// observable dictionary getters. The event retains the original object.
 fn form_event_ctor(
@@ -2500,6 +2683,21 @@ pub(crate) fn fast_node_link(id: NodeId, name: &str, ctx: &mut Context) -> JsRes
     Ok(runtime(ctx).wrap_node(next, ctx))
 }
 
+// The unforgeable Window.document getter returns this realm's canonical
+// document, even after installing script-provided global constructors.
+fn window_document(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_window(this, ctx)?;
+    let rt = &ctx
+        .get_data::<RuntimeHandle>()
+        .ok_or_else(illegal_invocation)?
+        .0;
+    let document = rt.page.document();
+    if let Some(slot) = rt.nodes.borrow().get(document) {
+        return Ok(slot.wrapper.clone().into());
+    }
+    Ok(rt.clone().wrap_node(document, ctx))
+}
+
 fn fast_node_link_getter(
     iface: I,
     name: &'static str,
@@ -2652,20 +2850,28 @@ fn fast_char_data_getter(node_value: bool, original: NativeFunctionPointer) -> N
     })
 }
 
+/// Write common DOMStrings without discarding the existing allocation.
+/// Non-ASCII Latin-1 needs transcoding just like UTF-16.
+#[inline]
+fn assign_string(dst: &mut String, value: &JsString) {
+    if let Some(bytes) = value.as_str().as_latin1()
+        && bytes.is_ascii()
+        && dst.capacity() <= bytes.len().saturating_mul(4).max(256)
+    {
+        dst.clear();
+        dst.push_str(std::str::from_utf8(bytes).expect("ASCII"));
+    } else {
+        *dst = value.to_std_string_lossy();
+    }
+}
+
 fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
             && (node_value || actual.is_a(I::CharacterData))
         {
             let val = arg(args, 0);
-            let str_opt = if let Some(s) = val.as_string() {
-                Some(s.to_std_string_lossy())
-            } else if node_value && val.is_null_or_undefined() {
-                Some(String::new())
-            } else {
-                None
-            };
-            if let Some(text) = str_opt
+            if (val.is_string() || (node_value && val.is_null_or_undefined()))
                 && let Some(handle) = ctx.get_data::<RuntimeHandle>()
             {
                 let page = &handle.0.page;
@@ -2691,11 +2897,15 @@ fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> N
                                         Some(
                                             catpaw_dom::NodeKind::Text(s)
                                             | catpaw_dom::NodeKind::Comment(s),
-                                        ) => *s = text,
-                                        Some(catpaw_dom::NodeKind::ProcessingInstruction {
-                                            data,
+                                        )
+                                        | Some(catpaw_dom::NodeKind::ProcessingInstruction {
+                                            data: s,
                                             ..
-                                        }) => *data = text,
+                                        }) => {
+                                            if val.with_string(|v| assign_string(s, v)).is_none() {
+                                                s.clear();
+                                            }
+                                        }
                                         _ => {}
                                     }
                                     return Ok(JsValue::undefined());
@@ -2781,6 +2991,26 @@ fn create_node(
                 let node = tag.with_string(|s| {
                     let tag = s.as_str();
                     let bytes = tag.as_latin1()?;
+                    // Interned HTML atoms and their generated interfaces. Controls
+                    // still go through Dom::create to set document feature flags.
+                    use catpaw_dom::local_name;
+                    let common = match bytes {
+                        b"div" => Some((local_name!("div"), I::HTMLDivElement)),
+                        b"span" => Some((local_name!("span"), I::HTMLSpanElement)),
+                        b"b" => Some((local_name!("b"), I::HTMLElement)),
+                        b"i" => Some((local_name!("i"), I::HTMLElement)),
+                        b"li" => Some((local_name!("li"), I::HTMLLIElement)),
+                        b"p" => Some((local_name!("p"), I::HTMLParagraphElement)),
+                        b"tr" => Some((local_name!("tr"), I::HTMLTableRowElement)),
+                        b"td" => Some((local_name!("td"), I::HTMLTableCellElement)),
+                        b"a" => Some((local_name!("a"), I::HTMLAnchorElement)),
+                        b"button" => Some((local_name!("button"), I::HTMLButtonElement)),
+                        b"input" => Some((local_name!("input"), I::HTMLInputElement)),
+                        _ => None,
+                    };
+                    if let Some((local, iface)) = common {
+                        return Some((dom.create_html_element_named(local), iface));
+                    }
                     if !bytes.first()?.is_ascii_lowercase()
                         || !bytes
                             .iter()
@@ -2814,19 +3044,8 @@ fn create_node(
     };
     // Installation can lazily create interface prototypes. The DOM loan
     // must be over before entering the binding layer again.
-    if !rt.exotic_flags[iface as usize]
-        && let Some(proto) = rt.proto(iface)
-    {
-        let wrapper =
-            JsObject::from_proto_and_data_in_context(ctx, proto, NodeWrapper { id, iface });
-        rt.nodes.borrow_mut().insert(
-            id,
-            NodeSlot {
-                wrapper: wrapper.clone(),
-                cache: Vec::new(),
-            },
-        );
-        return Some(wrapper.into());
+    if let Some(wrapper) = rt.ordinary_node(id, iface, ctx) {
+        return Some(wrapper);
     }
     Some(rt.clone().wrap_fresh_node(id, iface, ctx))
 }
@@ -3067,10 +3286,12 @@ fn tree_operation(
             {
                 return None;
             }
-            if !dom
-                .traverse(child)
-                .enumerate()
-                .all(|(i, id)| i < 16 && plain_child(&dom, id, owner))
+            if !plain_child(&dom, child, owner)
+                || (dom.has_children(child)
+                    && !dom
+                        .descendants(child)
+                        .enumerate()
+                        .all(|(i, id)| i < 15 && plain_child(&dom, id, owner)))
             {
                 return None;
             }
@@ -3088,13 +3309,15 @@ fn tree_operation(
             }
             return Some(Ok(args[0].clone()));
         }
-        if !dom.contains(child) || dom.parent(child) != Some(parent) {
-            return None;
-        }
         (parent, child)
     };
-    // The removal algorithm has private NodeIterator, focus and overlay
-    // hooks even without observers or live ranges. Keep them in Web.
+    if rt.page.remove_light_child(parent, child) {
+        return Some(Ok(if matches!(op, TreeOp::RemoveChild) {
+            args[0].clone()
+        } else {
+            JsValue::undefined()
+        }));
+    }
     let result = if matches!(op, TreeOp::RemoveChild) {
         with_cx(ctx, |cx| <Web as NodeImpl>::remove_child(cx, parent, child))
             .map(|_| args[0].clone())
@@ -3141,8 +3364,16 @@ fn set_simple_text(
         }
         text
     };
-    // String replace-all must detach the old child. Its identity, data
-    // and iterator position are observable even with no live Range.
+    // Even an unwrapped Text can be retained by a static list, an isolated
+    // realm or a pending record. Preserve its identity on string replace-all.
+    if rt.page.clear_light_children(id) {
+        if !text.is_empty() {
+            let mut dom = rt.page.dom.borrow_mut();
+            let new = dom.create_text(text);
+            dom.append_child(id, new);
+        }
+        return Some(Ok(JsValue::undefined()));
+    }
     let result = with_cx(ctx, |cx| {
         <Web as NodeImpl>::set_text_content(cx, id, Some(text))
     });
@@ -3207,6 +3438,13 @@ fn fast_dom_operation(iface: I, op: &OpDef) -> Option<NativeFunction> {
                     && let Some(id) = local_node(&handle.0, this, I::Element)
                     && let Some(copy) = handle.0.page.clone_element_subtree(id)
                 {
+                    // Cloning preserves the element interface. Both receivers
+                    // are ordinary HTML nodes in this realm.
+                    if let Some(Native::Node(_, iface)) = this.with_object(direct_native).flatten()
+                        && let Some(wrapper) = handle.0.ordinary_node(copy, iface, ctx)
+                    {
+                        return Ok(wrapper);
+                    }
                     return Ok(handle.0.clone().wrap_node(copy, ctx));
                 }
                 // Attr inherits Node but its live value is outside the
@@ -3240,7 +3478,6 @@ fn fast_class_name_setter(original: NativeFunctionPointer) -> NativeFunction {
         {
             let page = &handle.0.page;
             if simple_dom(page) {
-                let value = s.to_std_string_lossy();
                 let mut dom = page.dom.borrow_mut();
                 if let Some(data) = dom.element_mut(id) {
                     match data
@@ -3248,8 +3485,10 @@ fn fast_class_name_setter(original: NativeFunctionPointer) -> NativeFunction {
                         .iter_mut()
                         .find(|a| a.name.ns.is_empty() && &*a.name.local == "class")
                     {
-                        Some(existing) => existing.value = value,
-                        None => data.push_attr(catpaw_dom::Attr::html("class", value)),
+                        Some(existing) => assign_string(&mut existing.value, &s),
+                        None => {
+                            data.push_attr(catpaw_dom::Attr::html("class", s.to_std_string_lossy()))
+                        }
                     }
                     return Ok(JsValue::undefined());
                 }
@@ -3415,7 +3654,7 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
     }
     let length: PropertyKey = js_string!("length").into();
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
-    if rt.exotic(iface)?.override_builtins {
+    if rt.defs[iface as usize]?.exotic.as_ref()?.override_builtins {
         return None;
     }
     {
@@ -3464,9 +3703,12 @@ fn legacy_lookup(
     // A document lets its supported names shadow even the prototype.
     // Resolve the active name first and keep the same receiver as trap_get.
     // Ordinary expandos and author accessors are read on every miss.
-    let node_wrapper = target
-        .downcast_ref::<NodeWrapper>()
-        .map(|w| (w.id, w.iface));
+    let node_wrapper = match key {
+        PropertyKey::String(_) => target
+            .downcast_ref::<NodeWrapper>()
+            .map(|w| (w.id, w.iface)),
+        _ => None,
+    };
     if let PropertyKey::String(name) = key
         && let Some((node, iface)) = node_wrapper
         && iface.is_a(I::Document)
@@ -3509,7 +3751,11 @@ fn legacy_lookup(
         (Handle::Object(wrapper.id), wrapper.iface)
     };
     let rt = &ctx.get_data::<RuntimeHandle>()?.0;
-    let def = rt.exotic(iface)?;
+    let def = if matches!(iface, I::HTMLCollection | I::NodeList) {
+        rt.defs[iface as usize]?.exotic.as_ref()?
+    } else {
+        rt.exotic(iface)?
+    };
     if iface == I::DOMStringMap
         && def.override_builtins
         && let PropertyKey::String(key) = key
@@ -5069,6 +5315,16 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             );
             continue;
         }
+        if def.id == I::Window && attr.name == "document" {
+            define_attr_getter(
+                ctx,
+                member_holder,
+                attr,
+                false,
+                NativeFunction::from_fn_ptr(window_document),
+            );
+            continue;
+        }
         let unforgeable =
             def.id == I::Window && matches!(attr.name, "window" | "top" | "location" | "document");
         define_attr_flags(ctx, member_holder, attr, !unforgeable);
@@ -6427,6 +6683,10 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 });
                 wrap_constructed_object(id, target, I::DOMRectReadOnly, ctx)
             }
+        } else if def.id == I::Event {
+            |target, args, ctx| event_ctor(I::Event, target, args, ctx)
+        } else if def.id == I::CustomEvent {
+            |target, args, ctx| event_ctor(I::CustomEvent, target, args, ctx)
         } else if def.id == I::SubmitEvent {
             |target, args, ctx| form_event_ctor(I::SubmitEvent, target, args, ctx)
         } else if def.id == I::FormDataEvent {
@@ -7572,7 +7832,7 @@ fn frame_bindings(
             .get(js_string!("QuotaExceededError"), ctx)?
             .as_object()
             .ok_or_else(|| type_error("Missing frame QuotaExceededError"))?;
-        install_exception_constants(ctx, &dom_exception)?;
+        install_exceptions(ctx, &dom_exception, &quota_error)?;
         Ok(FrameBindings {
             global,
             dom_exception,

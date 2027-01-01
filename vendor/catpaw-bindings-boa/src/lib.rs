@@ -712,7 +712,8 @@ impl BoaPage {
                 if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
                     let _ = write!(out, "{}", n as i64);
                 } else {
-                    let _ = write!(out, "{n}");
+                    // Keep ECMAScript's shortest representation for floats.
+                    return false;
                 }
                 return true;
             }
@@ -726,13 +727,20 @@ impl BoaPage {
             let Some(obj) = val.as_object() else {
                 return false;
             };
-            if !obj.is_ordinary() {
+            // Boa uses distinct native data for arrays. Checking OrdinaryObject
+            // first would make the dense array branch below unreachable.
+            let is_arr = obj.is_array();
+            if !is_arr && !obj.is_ordinary() {
                 return false;
             }
-            let is_arr = obj.is_array();
             let proto = obj.prototype();
             let proto_ok = if is_arr {
-                proto.as_ref().is_some_and(|p| JsObject::equals(p, arr_proto))
+                proto
+                    .as_ref()
+                    .is_some_and(|p| JsObject::equals(p, arr_proto))
+                    && arr_proto
+                        .prototype()
+                        .is_some_and(|p| JsObject::equals(&p, obj_proto))
             } else {
                 proto.is_none() || proto.as_ref().is_some_and(|p| JsObject::equals(p, obj_proto))
             };
@@ -764,8 +772,8 @@ impl BoaPage {
                     }
                     let Some(desc) = props.get(&boa_engine::property::PropertyKey::from(i as u32))
                     else {
-                        out.push_str("null");
-                        continue;
+                        // Holes use Get, which may find an inherited accessor.
+                        return false;
                     };
                     let Some(elem) = desc.value() else {
                         return false;

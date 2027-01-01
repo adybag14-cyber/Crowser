@@ -53,22 +53,6 @@
     }
   }
 
-  for (const key of ["name", "message", "code"]) {
-    const descriptor = Object.getOwnPropertyDescriptor(DOMException.prototype, key);
-    descriptor.enumerable = true;
-    Object.defineProperty(DOMException.prototype, key, descriptor);
-  }
-  Object.defineProperty(DOMException.prototype, Symbol.toStringTag, {
-    value: "DOMException",
-    configurable: true,
-  });
-  Object.defineProperty(global, "DOMException", {
-    value: DOMException,
-    writable: true,
-    configurable: true,
-    enumerable: false,
-  });
-
   const editingSet = WeakSet, editingMap = WeakMap, intrinsicString = String;
   // Capture the evaluator and serializer once per realm. Page replacements
   // must remain visible to evaluated code without replacing the host bridge.
@@ -95,15 +79,6 @@
     get quota() { return amounts.get(this).quota; }
     get requested() { return amounts.get(this).requested; }
   }
-  for (const name of ["quota", "requested"])
-    Object.defineProperty(QuotaExceededError.prototype, name, {enumerable: true});
-  Object.defineProperty(QuotaExceededError.prototype, Symbol.toStringTag, {
-    value: "QuotaExceededError", configurable:true
-  });
-  Object.defineProperty(global, "QuotaExceededError", {
-    value: QuotaExceededError, writable: true, configurable:true
-  });
-
   const errorConstructors = {
     EvalError,
     RangeError,

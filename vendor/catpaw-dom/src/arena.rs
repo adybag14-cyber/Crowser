@@ -556,6 +556,8 @@ pub struct Dom {
     has_form_controls: bool,
     has_control_state: bool,
     has_select: bool,
+    has_dialog: bool,
+    has_meta: bool,
     has_nameable: bool,
     has_shadow_roots: bool,
     has_frames: bool,
@@ -614,6 +616,8 @@ impl Dom {
             has_form_controls: false,
             has_control_state: false,
             has_select: false,
+            has_dialog: false,
+            has_meta: false,
             has_nameable: false,
             has_shadow_roots: false,
             has_frames: false,
@@ -994,6 +998,8 @@ impl Dom {
                     matches!(local, "form" | "input" | "textarea" | "option" | "select")
                         || el.form_owner.is_some();
                 self.has_select |= local == "select";
+                self.has_dialog |= local == "dialog";
+                self.has_meta |= local == "meta";
                 self.has_nameable |=
                     matches!(local, "embed" | "form" | "iframe" | "img" | "object");
                 match local {
@@ -1063,6 +1069,15 @@ impl Dom {
     /// cloneNode. A standalone button, for instance, needs none of these.
     pub fn has_control_state(&self) -> bool {
         self.has_control_state
+    }
+
+    /// A negative answer also rules out meta elements in detached subtrees.
+    pub fn has_meta(&self) -> bool {
+        self.has_meta
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.has_dialog
     }
 
     pub fn has_select(&self) -> bool {
@@ -1246,29 +1261,40 @@ impl Dom {
 
     /// Creates an element in the HTML namespace.
     pub fn create_html_element(&mut self, local: &str, attrs: Vec<Attr>) -> NodeId {
-        let name = QualName::new(None, ns!(html), LocalName::from(local));
-        if attrs.is_empty()
-            && matches!(
-                local,
-                "div"
-                    | "span"
-                    | "p"
-                    | "a"
-                    | "li"
-                    | "ul"
-                    | "ol"
-                    | "b"
-                    | "i"
-                    | "em"
-                    | "strong"
-                    | "section"
-                    | "article"
-                    | "main"
-                    | "tr"
-                    | "td"
-                    | "th"
-            )
-        {
+        if attrs.is_empty() {
+            return self.create_html_element_named(LocalName::from(local));
+        }
+        self.create_element(
+            QualName::new(None, ns!(html), LocalName::from(local)),
+            attrs,
+        )
+    }
+
+    /// Creates an attribute-free HTML element from an already interned tag.
+    #[inline]
+    pub fn create_html_element_named(&mut self, local: LocalName) -> NodeId {
+        let name = QualName::new(None, ns!(html), local);
+        let attrs = Vec::new();
+        if matches!(
+            &*name.local,
+            "div"
+                | "span"
+                | "p"
+                | "a"
+                | "li"
+                | "ul"
+                | "ol"
+                | "b"
+                | "i"
+                | "em"
+                | "strong"
+                | "section"
+                | "article"
+                | "main"
+                | "tr"
+                | "td"
+                | "th"
+        ) {
             return self.create_plain(NodeKind::Element(ElementData::new(name, attrs)));
         }
         self.create_element(name, attrs)
@@ -1728,10 +1754,14 @@ impl Dom {
             "reference node is not a child of parent"
         );
         let current = &self.nodes[child];
-        if reference.is_none() && current.parent.is_none() && current.first_child.is_none() {
-            // The usual parser / appendChild case. No old links or
-            // descendants to visit, but both mutation logs still apply.
-            let prev = self.attach_new_child(parent, child, self.root_of(parent));
+        if reference.is_none() && current.parent.is_none() {
+            // No old links. Set descendant roots just once, then publish
+            // the child with the same journals as a leaf insertion.
+            let root = self.root_of(parent);
+            if current.first_child.is_some() {
+                self.set_tree_root(child, root);
+            }
+            let prev = self.attach_new_child(parent, child, root);
             self.log(Change::Inserted {
                 parent,
                 node: child,
@@ -1898,6 +1928,11 @@ impl Dom {
     /// write clones shared values first. This leaves the slot, handles and
     /// content intact, so there is no attribute mutation to journal.
     pub fn share_detached_attributes(&mut self, id: NodeId) {
+        // Packing already interns complete elements. Avoid hashing the
+        // same attribute list twice during a large removal batch.
+        if self.nodes.compaction_pending() {
+            return;
+        }
         if let Some(el) = self.nodes.get_mut(id).and_then(Node::as_element_mut) {
             self.detached_attrs.share(&mut el.attrs);
         }
@@ -2006,7 +2041,7 @@ impl Dom {
     }
 
     fn clone_tree(&mut self, id: NodeId, selectedcontent: bool) -> NodeId {
-        let result = self.clone_single(id);
+        let (result, _, _) = self.clone_single(id);
         // The common shallow tree has no pending subtrees.
         let mut work = Vec::new();
         let mut current = Some((id, result, result));
@@ -2021,17 +2056,14 @@ impl Dom {
             }
             let mut next = self.first_child(source);
             while let Some(child) = next {
-                next = self.next_sibling(child);
                 if selectedcontent && self.excluded_from_selectedcontent(child) {
+                    next = self.next_sibling(child);
                     continue;
                 }
-                let new = self.clone_single(child);
+                let (new, sibling, descend) = self.clone_single(child);
+                next = sibling;
                 self.attach_new_child(copy, new, root);
-                if self.first_child(child).is_some()
-                    || self
-                        .element(child)
-                        .is_some_and(|e| e.template_contents.is_some() || e.shadow_root.is_some())
-                {
+                if descend {
                     work.push((child, new, root));
                 }
             }
@@ -2043,8 +2075,10 @@ impl Dom {
         result
     }
 
-    fn clone_single(&mut self, id: NodeId) -> NodeId {
-        let (kind, template_contents) = match &self.nodes[id].kind {
+    // Return traversal information while the source is still borrowed.
+    fn clone_single(&mut self, id: NodeId) -> (NodeId, Option<NodeId>, bool) {
+        let source = &self.nodes[id];
+        let (kind, template_contents) = match &source.kind {
             NodeKind::Element(el) => {
                 let mut cloned = ElementData::with_attributes(el.name.clone(), el.attrs.clone());
                 cloned.script_already_started = el.script_already_started;
@@ -2066,7 +2100,8 @@ impl Dom {
         let is_document = matches!(kind, NodeKind::Document(_));
         // Every tag and attribute in a clone already occurs in this
         // arena. The monotonic feature flags need no second scan.
-        let source = &self.nodes[id];
+        let sibling = source.next_sibling;
+        let children = source.first_child.is_some();
         let mut node = Node::new(kind);
         node.owner = source.owner;
         node.cdata = source.cdata;
@@ -2083,7 +2118,11 @@ impl Dom {
             self.nodes[fragment].owner = self.nodes[contents].owner;
             self.bookkeeping_mut(new).unwrap().template_contents = Some(fragment);
         }
-        new
+        (
+            new,
+            sibling,
+            children || shadow || template_contents.is_some(),
+        )
     }
 
     // ---- text -----------------------------------------------------------

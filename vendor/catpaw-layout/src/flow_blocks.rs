@@ -47,7 +47,7 @@ fn ordinary_element(dom: &Dom, node: NodeId) -> bool {
 fn new_block(
     input: &BuildInput<'_>,
     root: NodeId,
-    previous: Option<&Arc<ComputedValues>>,
+    previous: &[Child],
 ) -> Option<Arc<ComputedValues>> {
     let dom = input.dom;
     let mut root_style = None;
@@ -63,7 +63,19 @@ fn new_block(
         }
         // Shared computed values have identical flow constraints. The
         // per-node pseudo, element and replacement checks still apply.
-        if node == root && previous.is_some_and(|prev| Arc::ptr_eq(prev, &style)) {
+        if node == root
+            && previous
+                .iter()
+                .rev()
+                .take(2)
+                .any(|child| matches!(child, Child::New(_, prev) if Arc::ptr_eq(prev, &style)))
+        {
+            if dom
+                .first_child(root)
+                .is_none_or(|id| dom.last_child(root) == Some(id) && dom.node(id).is_text())
+            {
+                return Some(style);
+            }
             root_style = Some(style);
             continue;
         }
@@ -149,6 +161,7 @@ impl LayoutTree {
             }
             false
         };
+        let mut checked = None;
         for change in changes {
             let target = match *change {
                 Change::Inserted { parent: p, node }
@@ -170,6 +183,10 @@ impl LayoutTree {
                 Change::Data(node) => node,
                 Change::Freed(_) => continue,
             };
+            if checked == Some(target) {
+                continue;
+            }
+            checked = Some(target);
             if dom.contains(target) && dom.is_connected(target) && !in_new_child(target) {
                 return None;
             }
@@ -210,11 +227,7 @@ impl LayoutTree {
                 }
                 children.push(Child::Kept(child));
             } else {
-                let previous = match children.last() {
-                    Some(Child::New(_, style)) => Some(style),
-                    _ => None,
-                };
-                children.push(Child::New(node, new_block(input, node, previous)?));
+                children.push(Child::New(node, new_block(input, node, &children)?));
             }
         }
         // A whitespace-only container becomes an inline formatting context
