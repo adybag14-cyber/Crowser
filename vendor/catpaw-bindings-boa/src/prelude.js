@@ -1,8 +1,10 @@
-// Evaluated once per realm before any page script. Defines the pieces of the
-// platform that are simplest to express in JavaScript and hands the host the
-// functions it needs to keep (so that page scripts replacing globals such as
-// JSON cannot interfere).
-(function (global) {
+// Factory invoked on first use. Its only inputs are private references
+// captured before page scripts can replace globals or prototype methods.
+(function (global, Error, TypeError, WeakMap, editingSet, intrinsicString,
+           EvalError, RangeError, ReferenceError, SyntaxError, URIError,
+           encode, parse, apply, own,
+           objectToString, defineProperty, getOwnPropertyDescriptor, finite,
+           weakGet, weakSet, weakHas) {
   "use strict";
 
   const legacyCodes = {
@@ -32,7 +34,7 @@
 
   const exceptionState = new WeakMap();
   const stateOf = (object) => {
-    const state = exceptionState.get(object);
+    const state = apply(weakGet, exceptionState, [object]);
     if (!state) throw new TypeError("Illegal invocation");
     return state;
   };
@@ -40,7 +42,7 @@
   class DOMException extends Error {
     constructor(message = "", name = "Error") {
       super();
-      exceptionState.set(this, { message: String(message), name: String(name) });
+      apply(weakSet, exceptionState, [this, { message: intrinsicString(message), name: intrinsicString(name) }]);
     }
     get name() {
       return stateOf(this).name;
@@ -49,21 +51,11 @@
       return stateOf(this).message;
     }
     get code() {
-      return legacyCodes[stateOf(this).name] || 0;
+      const name = stateOf(this).name;
+      return own(legacyCodes, name) ? legacyCodes[name] : 0;
     }
   }
 
-  const editingSet = WeakSet, editingMap = WeakMap, intrinsicString = String;
-  // Capture the evaluator and serializer once per realm. Page replacements
-  // must remain visible to evaluated code without replacing the host bridge.
-  const indirect = eval, encode = JSON.stringify, resolve = Promise.resolve.bind(Promise);
-  const apply = Reflect.apply, then = Promise.prototype.then;
-  const promise=Promise, array=Array.isArray, create=Object.create, setProto=Object.setPrototypeOf;
-  const proto=Object.prototype.isPrototypeOf, own=Object.hasOwn, keys=Object.keys;
-  const set=Set, has=Set.prototype.has, add=Set.prototype.add, remove=Set.prototype.delete;
-  let driver;
-  const encodeResult = value => encode(value, (_,v) => typeof v === "bigint" ? intrinsicString(v) : v) ?? "null";
-  const objectToString = Object.prototype.toString;
   const amounts = new WeakMap();
   class QuotaExceededError extends DOMException {
     constructor(message="", options={}) {
@@ -71,13 +63,13 @@
       const read = v => {
         if (v === undefined) return null;
         const n = +v;
-        if (!Number.isFinite(n)) throw new TypeError("Expected finite amount");
+        if (!finite(n)) throw new TypeError("Expected finite amount");
         return n;
       };
-      amounts.set(this, {quota: read(options?.quota), requested: read(options?.requested)});
+      apply(weakSet, amounts, [this, {quota: read(options?.quota), requested: read(options?.requested)}]);
     }
-    get quota() { return amounts.get(this).quota; }
-    get requested() { return amounts.get(this).requested; }
+    get quota() { return apply(weakGet, amounts, [this]).quota; }
+    get requested() { return apply(weakGet, amounts, [this]).requested; }
   }
   const errorConstructors = {
     EvalError,
@@ -90,20 +82,12 @@
 
   return {
     DOMException,
-    isDOMException: exceptionState.has.bind(exceptionState),
+    isDOMException: object => apply(weakHas, exceptionState, [object]),
     QuotaExceededError,
-    makeEditor: factory => factory(editingSet, intrinsicString, editingMap),
-    evaluateJson: (source,args,asynchronous,codec)=>{
-      if(args===undefined)return apply(then,resolve(indirect(source)),[encodeResult]);
-      // This codec lives in the host closure. It is never a property of Window.
-      if(!driver)driver=indirect(codec)({global,indirect,resolve,apply,then,encode,promise,
-        array,create,proto,setProto,own,keys,tag:objectToString,text:intrinsicString,
-        set,has,add,remove});
-      return driver(source,args,asynchronous);
-    },
+    makeEditor: factory => factory(editingSet, intrinsicString, WeakMap),
     makeCloner: (factory, port, pipes, wasm, canvas, files, geometry, transferable, media) => factory(DOMException, objectToString, errorConstructors, port, pipes, wasm, canvas, files, geometry, transferable, media),
-    descriptors: {defineProperty: Object.defineProperty, getOwnPropertyDescriptor: Object.getOwnPropertyDescriptor},
-    jsonParse: JSON.parse,
-    jsonStringify: JSON.stringify,
+    descriptors: {defineProperty, getOwnPropertyDescriptor},
+    jsonParse: parse,
+    jsonStringify: encode,
   };
-})(globalThis);
+})

@@ -358,7 +358,11 @@ impl TreeSink for Sink {
                         return;
                     }
                     note_parser_registry(dom, parent, n);
-                    dom.insert_before(parent, n, before);
+                    if before.is_none() {
+                        dom.append_child(parent, n);
+                    } else {
+                        dom.insert_before(parent, n, before);
+                    }
                 }
                 NodeOrText::AppendText(t) if self.xml_cdata.get() => {
                     let node = dom.create_cdata(&*t);

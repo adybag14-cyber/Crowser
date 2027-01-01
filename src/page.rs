@@ -785,6 +785,11 @@ impl Tab {
         Ok(())
     }
     fn load_images(&mut self, j: &Job, deadline: Instant) -> Result<()> {
+        // The DOM latches nameable tags, including every HTML img,
+        // even when detached or lacking a name attribute.
+        if !self.with_dom(|dom| dom.may_have_named_elements()) {
+            return Ok(());
+        }
         let base = self.live()?.state().base_url();
         let device = catpaw_style::StyleOptions {
             viewport_width: j.width as f32,
