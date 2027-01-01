@@ -470,8 +470,16 @@ impl Context {
         frame: &'a crate::vm::CallFrame,
         locator: &BindingLocator,
     ) -> Option<&'a DeclarativeEnvironment> {
-        let global = frame.realm.environment();
-        let current = frame.environments.current_declarative_ref(global)?;
+        Self::resolve_environment(&frame.environments, frame.realm.environment(), locator)
+    }
+
+    #[inline]
+    pub(crate) fn resolve_environment<'a>(
+        environments: &'a EnvironmentStack,
+        global: &'a Gc<DeclarativeEnvironment>,
+        locator: &BindingLocator,
+    ) -> Option<&'a DeclarativeEnvironment> {
+        let current = environments.current_declarative_ref(global)?;
         if current.with() || current.poisoned() {
             return None;
         }
@@ -480,7 +488,7 @@ impl Context {
             BindingLocatorScope::GlobalObject => None,
             BindingLocatorScope::GlobalDeclarative => Some(global),
             BindingLocatorScope::Stack(index) => {
-                let env = frame.environments.get(index as usize)?.as_declarative()?;
+                let env = environments.get(index as usize)?.as_declarative()?;
                 if env.is_deleted_binding(slot) {
                     return None;
                 }

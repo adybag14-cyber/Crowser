@@ -1,6 +1,7 @@
 //! Contiguous property slots with a stable representation for native loads.
 //! A spill moves the entire slice, including the first four entries. Spare
 //! inline slots are always undefined, so ordinary derived Drop works.
+mod pool;
 use crate::JsValue;
 use boa_gc::{Finalize, Trace, custom_trace};
 use thin_vec::ThinVec;
@@ -10,6 +11,7 @@ use thin_vec::ThinVec;
 pub(crate) enum ObjectStorage {
     Inline { len: u8, slots: [JsValue; 4] },
     Heap(ThinVec<JsValue>),
+    Pooled(pool::Buffer),
 }
 
 impl Finalize for ObjectStorage {}
@@ -38,6 +40,8 @@ impl ObjectStorage {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         if capacity <= 4 {
             Self::new()
+        } else if capacity <= 32 {
+            Self::Pooled(pool::Buffer::new(capacity))
         } else {
             Self::Heap(ThinVec::with_capacity(capacity))
         }
@@ -51,7 +55,8 @@ impl ObjectStorage {
                 *len += 1;
             }
             Self::Heap(v) => v.push(value),
-            Self::Inline { .. } => self.insert(4, value),
+            Self::Pooled(v) if v.spare() => v.push(value),
+            _ => self.grow(self.len(), value),
         }
     }
 
@@ -63,14 +68,25 @@ impl ObjectStorage {
                 slots[index] = value;
                 *len += 1;
             }
-            Self::Inline { slots, .. } => {
-                let mut v = ThinVec::with_capacity(8);
-                v.extend(slots.iter_mut().map(std::mem::take));
-                v.insert(index, value);
-                *self = Self::Heap(v);
-            }
             Self::Heap(v) => v.insert(index, value),
+            Self::Pooled(v) if v.spare() => {
+                assert!(index <= v.len());
+                v.push(value);
+                v[index..].rotate_right(1);
+            }
+            _ => self.grow(index, value),
         }
+    }
+
+    #[cold]
+    fn grow(&mut self, index: usize, value: JsValue) {
+        assert!(index <= self.len());
+        let mut out = Self::with_capacity(self.len() * 2);
+        for v in self.iter_mut() {
+            out.push(std::mem::take(v));
+        }
+        out.insert(index, value);
+        *self = out;
     }
 
     pub(crate) fn remove(&mut self, index: usize) -> JsValue {
@@ -82,6 +98,7 @@ impl ObjectStorage {
                 std::mem::take(&mut slots[usize::from(*len)])
             }
             Self::Heap(v) => v.remove(index),
+            Self::Pooled(v) => v.remove(index),
         }
     }
 }
@@ -92,6 +109,7 @@ impl std::ops::Deref for ObjectStorage {
         match self {
             Self::Inline { len, slots } => &slots[..usize::from(*len)],
             Self::Heap(v) => v,
+            Self::Pooled(v) => v,
         }
     }
 }
@@ -101,6 +119,7 @@ impl std::ops::DerefMut for ObjectStorage {
         match self {
             Self::Inline { len, slots } => &mut slots[..usize::from(*len)],
             Self::Heap(v) => v,
+            Self::Pooled(v) => v,
         }
     }
 }
@@ -113,6 +132,14 @@ impl From<[JsValue; 4]> for ObjectStorage {
     #[inline]
     fn from(slots: [JsValue; 4]) -> Self {
         Self::Inline { len: 4, slots }
+    }
+}
+impl From<[JsValue; 3]> for ObjectStorage {
+    fn from([a, b, c]: [JsValue; 3]) -> Self {
+        Self::Inline {
+            len: 3,
+            slots: [a, b, c, JsValue::undefined()],
+        }
     }
 }
 impl From<[JsValue; 2]> for ObjectStorage {

@@ -1,5 +1,5 @@
 use crate::{
-    Context, JsData, JsExpect, JsResult, JsValue,
+    JsData, JsExpect, JsResult, JsValue,
     bytecompiler::ToJsString,
     environments::DeclarativeEnvironment,
     object::{
@@ -30,37 +30,33 @@ impl UnmappedArguments {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-createunmappedargumentsobject
     #[allow(clippy::new_ret_no_self)]
-    pub(crate) fn new(arguments_list: &[JsValue], context: &mut Context) -> JsObject {
+    pub(crate) fn new(arguments_list: &[JsValue], realm: &crate::realm::Realm) -> JsObject {
         // 1. Let len be the number of elements in argumentsList.
         let len = arguments_list.len();
 
-        let values_function = context.intrinsics().objects().array_prototype_values();
-        let throw_type_error = context.intrinsics().objects().throw_type_error();
+        let values_function = realm.intrinsics().objects().array_prototype_values();
+        let throw_type_error = realm.intrinsics().objects().throw_type_error();
 
         // 2. Let obj be ! OrdinaryObjectCreate(%Object.prototype%, « [[ParameterMap]] »).
         // 3. Set obj.[[ParameterMap]] to undefined.
         // skipped because the `Arguments` enum ensures ordinary argument objects don't have a `[[ParameterMap]]`
-        let obj = context
-            .intrinsics()
-            .templates()
-            .unmapped_arguments()
-            .create(
-                Self,
-                vec![
-                    // 4. Perform DefinePropertyOrThrow(obj, "length", PropertyDescriptor { [[Value]]: 𝔽(len),
-                    // [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
-                    len.into(),
-                    // 7. Perform ! DefinePropertyOrThrow(obj, @@iterator, PropertyDescriptor {
-                    // [[Value]]: %Array.prototype.values%, [[Writable]]: true, [[Enumerable]]: false,
-                    // [[Configurable]]: true }).
-                    values_function.into(),
-                    // 8. Perform ! DefinePropertyOrThrow(obj, "callee", PropertyDescriptor {
-                    // [[Get]]: %ThrowTypeError%, [[Set]]: %ThrowTypeError%, [[Enumerable]]: false,
-                    // [[Configurable]]: false }).
-                    throw_type_error.clone().into(), // get
-                    throw_type_error.into(),         // set
-                ],
-            );
+        let obj = realm.intrinsics().templates().unmapped_arguments().create(
+            Self,
+            [
+                // 4. Perform DefinePropertyOrThrow(obj, "length", PropertyDescriptor { [[Value]]: 𝔽(len),
+                // [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
+                len.into(),
+                // 7. Perform ! DefinePropertyOrThrow(obj, @@iterator, PropertyDescriptor {
+                // [[Value]]: %Array.prototype.values%, [[Writable]]: true, [[Enumerable]]: false,
+                // [[Configurable]]: true }).
+                values_function.into(),
+                // 8. Perform ! DefinePropertyOrThrow(obj, "callee", PropertyDescriptor {
+                // [[Get]]: %ThrowTypeError%, [[Set]]: %ThrowTypeError%, [[Enumerable]]: false,
+                // [[Configurable]]: false }).
+                throw_type_error.clone().into(), // get
+                throw_type_error.into(),         // set
+            ],
+        );
 
         // 5. Let index be 0.
         // 6. Repeat, while index < len,
@@ -216,7 +212,7 @@ impl MappedArguments {
         binding_indices: &[Option<u32>],
         arguments_list: &[JsValue],
         env: &Gc<DeclarativeEnvironment>,
-        context: &Context,
+        realm: &crate::realm::Realm,
     ) -> JsObject {
         // 1. Assert: formals does not contain a rest parameter, any binding patterns, or any initializers.
         // It may contain duplicate identifiers.
@@ -238,12 +234,12 @@ impl MappedArguments {
         };
 
         // %Array.prototype.values%
-        let values_function = context.intrinsics().objects().array_prototype_values();
+        let values_function = realm.intrinsics().objects().array_prototype_values();
 
         // 11. Set obj.[[ParameterMap]] to map.
-        let obj = context.intrinsics().templates().mapped_arguments().create(
+        let obj = realm.intrinsics().templates().mapped_arguments().create(
             map,
-            vec![
+            [
                 // 16. Perform ! DefinePropertyOrThrow(obj, "length", PropertyDescriptor { [[Value]]: 𝔽(len),
                 // [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
                 len.into(),

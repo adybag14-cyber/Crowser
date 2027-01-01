@@ -342,10 +342,17 @@ fn append_dense(
     realm: &crate::realm::Realm,
 ) -> Option<crate::JsValue> {
     base.with_object(|array| {
-        let (mut data, cur_len) = dense_append_target(array, index, realm)?;
+        let (mut data, cur_len) = dense_append_target(array, None, realm)?;
+        // Array(n) can have a dense initialized prefix shorter than its
+        // logical length. Filling the very next hole is safe after the same
+        // prototype checks as append, but must preserve the length.
+        let next = index.unwrap_or(cur_len);
+        if next > cur_len {
+            return None;
+        }
         let props = data.properties_mut();
         match &mut props.indexed_properties {
-            crate::object::IndexedProperties::DenseI32(v) if v.len() as u32 == cur_len => {
+            crate::object::IndexedProperties::DenseI32(v) if v.len() as u32 == next => {
                 if let Some(n) = input.as_i32() {
                     v.push(n);
                 } else {
@@ -358,10 +365,10 @@ fn append_dense(
                         crate::object::IndexedProperties::DenseElement(elems);
                 }
             }
-            crate::object::IndexedProperties::DenseElement(v) if v.len() as u32 == cur_len => {
+            crate::object::IndexedProperties::DenseElement(v) if v.len() as u32 == next => {
                 v.push(input.clone());
             }
-            crate::object::IndexedProperties::DenseF64(v) if v.len() as u32 == cur_len => {
+            crate::object::IndexedProperties::DenseF64(v) if v.len() as u32 == next => {
                 if let Some(n) = input.as_number() {
                     v.push(n);
                 } else {
@@ -375,6 +382,9 @@ fn append_dense(
                 }
             }
             _ => return None,
+        }
+        if next < cur_len {
+            return Some((cur_len as i32).into());
         }
         let new_len: crate::JsValue = ((cur_len + 1) as i32).into();
         props.storage[0] = new_len.clone();

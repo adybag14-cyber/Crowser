@@ -745,14 +745,37 @@ pub fn allocation_budget<T: Trace + 'static>() -> usize {
     })
 }
 
+// Overflow pages are externally owned, so they count toward resident
+// tracking but never change the GC allocation budget or mark set.
+thread_local! {static BUFFER_BYTES: Cell<usize> = const {Cell::new(0)};}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct BufferCharge(usize, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl BufferCharge {
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        BUFFER_BYTES.set(BUFFER_BYTES.get() + bytes);
+        Self(bytes, std::marker::PhantomData)
+    }
+}
+
+impl Drop for BufferCharge {
+    fn drop(&mut self) {
+        BUFFER_BYTES.set(BUFFER_BYTES.get() - self.0);
+    }
+}
+
 /// Bytes held in the current thread's managed boxes and the capacity
-/// of their tracking arrays. External buffers are not part of the JS heap.
+/// of their tracking arrays and registered property buffer pages.
 #[must_use]
 pub fn managed_heap_bytes() -> (usize, usize) {
     BOA_GC.with(|state| {
         let gc = state.borrow();
         let managed = gc.runtime.bytes_allocated;
-        let tracking = gc.pages.overhead()
+        let tracking = BUFFER_BYTES.get()
+            + gc.pages.overhead()
             + gc.strongs.capacity() * size_of::<GcErasedPointer>()
             + gc.weaks.capacity() * size_of::<EphemeronPointer>()
             + gc.weak_maps.capacity() * size_of::<ErasedWeakMapBoxPointer>();

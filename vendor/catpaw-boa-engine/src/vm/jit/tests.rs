@@ -491,7 +491,7 @@ fn repeated_catches_release_unwound_arguments_and_registers() {
 fn native_calls_and_heap_appends_are_reached() {
     ENABLED.set(true);
     STATS.set(Some(Stats::default()));
-    super::COUNTS.with(|c| c[7].set(0));
+    super::COUNTS.with(|c| c.iter().for_each(|v| v.set(0)));
     let mut ctx = Context::default();
     ctx.eval(Source::from_bytes(
         r#"
@@ -508,7 +508,9 @@ fn native_calls_and_heap_appends_are_reached() {
     ))
     .unwrap();
     let stats = STATS.get().unwrap();
-    assert!(stats.direct > stats.materialized && stats.call_hits > 100);
+    let (inline, returned) = super::COUNTS.with(|c| (c[8].get(), c[9].get()));
+    assert!(inline > 100 && returned > 100);
+    assert!(stats.direct + inline > stats.materialized && stats.call_hits + inline > 100);
     assert!(super::COUNTS.with(|c| c[7].get()) > 100);
     STATS.set(None);
 }
@@ -543,4 +545,179 @@ fn constructors_and_for_in_resume_after_side_effects() {
         return out.join();
     "#,
     );
+}
+
+#[test]
+fn native_calls_survive_stack_growth_and_handler_materialization() {
+    differential(
+        r#"
+        function inner(i,d,target) {
+            if (d) return inner(i,d-1,target)+1;
+            if (!(i%53)) {collect(); throw target}
+            if (!(i%37)) {
+                const stack=new Error('probe').stack;
+                if (!stack.includes('inner') || !stack.includes('outer')) throw Error('stack');
+            }
+            return target.value;
+        }
+        function outer(i) {
+            const obj={value:i};
+            try {return inner(i,i%24,obj)}
+            catch(e) {if(e!==obj)throw e;return -1}
+            finally {obj.value++}
+        }
+        let result=0;
+        for(let i=0;i<1200;i++)result+=outer(i);
+        return result;
+    "#,
+    );
+}
+
+#[test]
+fn spill_growth_and_keyed_loads_across_collections() {
+    differential(
+        r#"
+        const sym=Symbol('x');
+        function make(i) {
+            const o={a:i,b:1,c:2,d:3,e:4,f:5};
+            o[sym]=i;
+            for(let j=0;j<30;j++) o['q'+j]=j;
+            let clone={...o};
+            delete clone.q7;
+            Object.defineProperty(clone,'f',{get(){return i+1}});
+            if(i%67===0)collect();
+            return clone;
+        }
+        function read(o,k){return k in o ? o[k] : -1}
+        let out=0;
+        for(let i=0;i<500;i++){
+            const o=make(i);
+            for(const k of ['a','q3','q7','q27','f',sym])out+=read(o,k);
+        }
+        return out;
+    "#,
+    );
+}
+
+#[test]
+fn deferred_scope_and_argument_aliases() {
+    differential(
+        r#"
+        function capture(x,y){
+            const args=arguments;
+            args[0]=y;
+            { let z=x+3;
+              if (!(x%71)) collect();
+              return function(){return args[0]+z};
+            }
+        }
+        function fill(n){
+            const a=new Array(n);
+            for(let i=0;i<n;i++)a[i]=capture(i,i+1);
+            return a;
+        }
+        let result=0;
+        for(let i=0;i<400;i++){
+            const a=fill(7);
+            for(const f of a)result+=f();
+        }
+        return result;
+    "#,
+    );
+}
+
+#[test]
+fn cold_global_misses_still_consult_the_host_after_warmup() {
+    use crate::{JsResult, JsString, context::HostHooks, property::Attribute};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Hooks(Cell<bool>);
+    impl HostHooks for Hooks {
+        fn resolve_lazy_global(&self, name: &JsString, ctx: &mut Context) -> JsResult<bool> {
+            if name != &js_string!("lateGlobal") || self.0.replace(true) {
+                return Ok(false);
+            }
+            ctx.register_global_property(name.clone(), 37, Attribute::all())?;
+            Ok(true)
+        }
+    }
+    ENABLED.set(true);
+    let mut ctx = Context::builder()
+        .host_hooks(Rc::new(Hooks(Cell::new(false))))
+        .build()
+        .unwrap();
+    let result = ctx
+        .eval(Source::from_bytes(
+            r#"
+        function lookup(i) { if (i === 257) return globalThis.lateGlobal; return 0 }
+        let count = 0;
+        for (let i = 0; i < 300; ++i) count += lookup(i);
+        count
+    "#,
+        ))
+        .unwrap();
+    assert!(MAPPED.get() > 0);
+    assert_eq!(result.as_number(), Some(37.));
+}
+
+#[test]
+fn field_copies_guard_aliasing_getters_and_read_only_slots() {
+    differential(
+        r#"
+        let effects=0;
+        function copy(a,b) {
+            b.a=a.a; b.f=a.b; b.g=a.c; b.h=a.a; b.i=a.d;
+            return b;
+        }
+        let sum=0;
+        for (let i=0;i<600;i++) {
+            let a={a:"s"+i,b:{i},c:123n,d:i,e:4};
+            let b=i%3?a:{a:"",b:2,c:3,d:4,e:5};
+            if(i%11===0)Object.defineProperty(a,'c',{get(){effects++;collect();return 7n}});
+            if(i%7===0)Object.defineProperty(b,'g',{set(v){effects+=Number(v)}});
+            if(i%13===0)Object.freeze(b);
+            let result=copy(a,b);
+            sum+=result.a.length+(result.f?.i||0)+(result.i||0);
+        }
+        return [sum,effects].join();
+    "#,
+    );
+}
+
+#[test]
+fn cyclic_spilled_records_keep_only_live_weak_targets() {
+    ENABLED.set(true);
+    let mut ctx = Context::default();
+    ctx.eval(Source::from_bytes(
+        r#"
+        let seen=new Set(), duplicates=0, weak=[], kept=[];
+        const reg=new FinalizationRegistry(i=>{if(seen.has(i))duplicates++;seen.add(i)});
+        function enroll(i) {
+            let target={i,a:{},b:2,c:3,d:4,e:5,f:6,g:7,h:8};
+            target.a.back=target;
+            reg.register(target,i);
+            weak.push(new WeakRef(target));
+            if(i%4===0)kept.push(target);
+        }
+        for(let i=0;i<512;i++)enroll(i);
+    "#,
+    ))
+    .unwrap();
+    for expected in ["384,0,128,true", "512,0,0,true"] {
+        ctx.clear_kept_objects();
+        boa_gc::force_collect();
+        ctx.run_jobs().unwrap();
+        let result=ctx.eval(Source::from_bytes(r#"
+            [seen.size,duplicates,weak.filter(w=>w.deref()).length,kept.every(o=>o.a.back===o)].join()
+        "#)).unwrap();
+        assert_eq!(
+            result.as_string().unwrap().to_std_string_escaped(),
+            expected
+        );
+        ctx.eval(Source::from_bytes("kept.length=0")).unwrap();
+    }
+    drop(ctx);
+    boa_gc::force_collect();
+    assert_eq!(boa_gc::managed_heap_bytes(), (0, 0));
+    assert_eq!(MAPPED.get(), 0);
 }

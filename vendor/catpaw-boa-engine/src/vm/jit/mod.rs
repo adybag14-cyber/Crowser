@@ -28,11 +28,22 @@ impl Clone for Tier {
     }
 }
 
+// Only canonical non-index strings and symbols can be installed.
+// Owning the key prevents address recycling. No GC reference is hidden
+// in this cache, which lives exactly as long as the executable mapping.
+#[repr(C)]
+#[derive(Default, Debug)]
+struct KeySlot {
+    key: JsValue,
+    layout: u32,
+    index: u32,
+}
+
 #[derive(Debug)]
 struct Program {
     code: memory::Mapping,
-    generation: u64,
     calls: Box<[direct::CallSite]>,
+    keys: Box<[std::cell::RefCell<KeySlot>]>,
     entries: Box<[u32]>,
     _types: Option<Box<[JsValue; 8]>>,
 }
@@ -56,10 +67,12 @@ struct Stats {
 }
 
 thread_local! {
+    static REBUILT: [Cell<u64>; 258] = const { [const { Cell::new(0) };258] };
+    static STEPS: [Cell<u64>; 256] = const { [const { Cell::new(0) };256] };
     // Learn this from a checked allocation. A promoted Rust constant
     // may have a different address in a second thin-LTO codegen unit.
     static SCALAR_VTABLE: Cell<usize> = const { Cell::new(0) };
-    static COUNTS: [Cell<u64>; 8] = const { [const { Cell::new(0) };8] };
+    static COUNTS: [Cell<u64>; 11] = const { [const { Cell::new(0) };11] };
     static ENABLED: Cell<bool> = Cell::new(std::env::var_os("BOA_NO_JIT").is_none());
     static STATS: Cell<Option<Stats>> = Cell::new(std::env::var_os("BOA_JIT_STATS").map(|_|Stats::default()));
 }
@@ -77,24 +90,47 @@ pub(crate) fn report() {
             binding_hits,
             scalar,
             transitions,
+            inline,
+            returned,
+            clean,
         ] = COUNTS.with(|v| std::array::from_fn(|i| v[i].replace(0)));
         eprintln!(
-            "JIT compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions} calls={} invokes={} constructed={} direct={} pic={} materialized={} records={} builtins={} leaves={}",
+            "JIT inline={inline} returned={returned} clean={clean} compiled={} hits={} frames={} steps={} transfers={} names={name_hits}/{names} indexed={index_hits}/{index} bindings={binding_hits}/{bindings} scalar={scalar} transitions={transitions} calls={} invokes={} constructed={} direct={} pic={} materialized={} records={} builtins={} leaves={}",
             s.compiled,
             s.hits,
             s.frames,
             s.steps,
             s.transfers,
-            s.calls,
+            s.calls + inline,
             s.invokes,
             s.constructed,
-            s.direct,
-            s.call_hits,
+            s.direct + inline,
+            s.call_hits + inline,
             s.materialized,
             s.records,
             s.builtins,
             s.leaves
         );
+        REBUILT.with(|v| {
+            for (i, c) in v.iter().enumerate() {
+                let count = c.replace(0);
+                if count != 0 {
+                    match i {
+                        256 => eprintln!("REBUILD Poll={count}"),
+                        257 => eprintln!("REBUILD Stacked={count}"),
+                        _ => eprintln!("REBUILD {:?}={count}", Opcode::decode(i as u8)),
+                    }
+                }
+            }
+        });
+        STEPS.with(|v| {
+            for (i, c) in v.iter().enumerate() {
+                let count = c.replace(0);
+                if count != 0 {
+                    eprintln!("JIT helper_{:?}={count}", Opcode::decode(i as u8));
+                }
+            }
+        });
         STATS.set(Some(Stats::default()));
     }
 }
@@ -149,14 +185,43 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         .as_mut_ptr();
     boa_gc::native_mutation();
     let mut run = direct::Run {
+        base: std::ptr::null_mut(),
+        len: 0,
+        cap: 0,
+        limit: vm.runtime_limits.stack_size_limit().min(u32::MAX as usize),
+        depth_limit: 0,
+        acc: std::ptr::null_mut(),
+        realm: std::ptr::null(),
+        global: 0,
+        nesting: 0,
+        empty: thin_vec::ThinVec::new(),
+        spare: thin_vec::ThinVec::new(),
         vm,
         stack: arrayvec::ArrayVec::new(),
     };
+    run.refresh();
     // SAFETY: only verified bytecode boundaries have nonzero entries.
     // Every transfer validates its next code block and reloads the
     // stack base. No reference to the initial frame is used after entry.
     let result = unsafe { entry(&mut run, regs, limit, target, env, can_call) };
+    run.publish();
+    debug_assert_eq!(run.nesting, 0);
     if !run.stack.is_empty() {
+        if STATS.get().is_some() {
+            let key = if (result >> 32) == 0 {
+                256
+            } else {
+                run.stack
+                    .last()
+                    .unwrap()
+                    .code
+                    .bytecode
+                    .bytes
+                    .get(result as u32 as usize)
+                    .map_or(256, |&op| op as usize)
+            };
+            REBUILT.with(|v| v[key].set(v[key].get() + run.stack.len() as u64));
+        }
         run.materialize();
     }
     drop(run);

@@ -40,8 +40,8 @@ const COUNT: usize = GcBox::<ErasedVTableObject>::COUNT_OFFSET;
 const BASE: usize = GcBox::<ErasedVTableObject>::VALUE_OFFSET;
 const VTABLE: usize = BASE + offset_of!(ErasedVTableObject, vtable);
 const CELL: usize = BASE + offset_of!(ErasedVTableObject, object);
-const BORROW: usize = CELL + GcRefCell::<ErasedObject>::BORROW_OFFSET;
-const OBJ: usize = CELL + GcRefCell::<ErasedObject>::VALUE_OFFSET;
+pub(super) const BORROW: usize = CELL + GcRefCell::<ErasedObject>::BORROW_OFFSET;
+pub(super) const OBJ: usize = CELL + GcRefCell::<ErasedObject>::VALUE_OFFSET;
 const PROP: usize = OBJ + offset_of!(ErasedObject, properties);
 const SHAPE: usize = PROP + offset_of!(PropertyMap, shape);
 const SLOTS: usize = PROP + offset_of!(PropertyMap, storage);
@@ -208,6 +208,37 @@ impl Asm {
         define: bool,
     ) {
         self.count(0);
+        self.named_address(site, base, write, length, define);
+        self.reg_addr(reg, !write);
+        self.copy();
+        self.count(1);
+        self.bytes(DEC);
+    }
+
+    // Read guards leave the live source in rsi. Write guards preserve
+    // rsi, including across an in-place append. Neither probe calls out.
+    // If the two objects alias, a transition cannot relocate the slots.
+    pub(super) fn copy_named(&mut self, src: u8, dst: u8, read: &InlineCache, write: &InlineCache) {
+        self.named_address(
+            read,
+            src,
+            false,
+            read.name == boa_string::StaticJsStrings::LENGTH,
+            false,
+        );
+        self.named_address(write, dst, true, false, false);
+        self.copy();
+        self.bytes(DEC);
+    }
+
+    fn named_address(
+        &mut self,
+        site: &InlineCache,
+        base: u8,
+        write: bool,
+        length: bool,
+        define: bool,
+    ) {
         self.receiver(base, length);
         let mut appended = None;
         if length {
@@ -233,10 +264,6 @@ impl Asm {
                 if define {
                     self.exit(NE);
                     self.transition(true);
-                    self.reg_addr(reg, false);
-                    self.copy();
-                    self.count(1);
-                    self.bytes(DEC);
                     return;
                 }
                 let other = self.rel(NE);
@@ -273,10 +300,6 @@ impl Asm {
         if let Some(label) = appended {
             self.bind(label);
         }
-        self.reg_addr(reg, !write);
-        self.copy();
-        self.count(1);
-        self.bytes(DEC);
     }
 
     // r8 = receiver, rax = current shape, r9 = live transition feedback.
@@ -366,6 +389,46 @@ impl Asm {
             (SHAPE + PTR) as u8,
         ]);
         self.count(7);
+    }
+
+    pub(super) fn keyed_read(&mut self, dst: u8, key: u8, base: u8, site: usize) {
+        use super::super::KeySlot;
+        self.tag(key);
+        self.bytes(&[0x81, 0xfa, 0xf9, 0x7f, 0, 0]);
+        let integer = self.rel(EQ);
+        self.receiver(base, false);
+        self.bytes(&[0x41, 0x80, 0x78, SHAPE as u8, 1]);
+        self.exit(NE);
+        let slot = self.keys[site].as_ptr();
+        self.bytes(&[0x49, 0xb9]);
+        self.wide(slot.addr() as u64);
+        self.bytes(&[0x49, 0x8b, 0x85]);
+        self.imm(u32::from(key) * 8);
+        self.bytes(&[0x49, 0x39, 0x41, offset_of!(KeySlot, key) as u8]);
+        self.exit(NE);
+        self.bytes(&[
+            0x49,
+            0x8b,
+            0x40,
+            (SHAPE + PTR) as u8,
+            0x8b,
+            0x48,
+            SharedShape::ID_OFFSET as u8,
+            0x85,
+            0xc9,
+        ]);
+        self.exit(EQ);
+        self.bytes(&[0x41, 0x39, 0x49, offset_of!(KeySlot, layout) as u8]);
+        self.exit(NE);
+        self.bytes(&[0x41, 0x8b, 0x51, offset_of!(KeySlot, index) as u8]);
+        self.slot(false);
+        self.reg_addr(dst, true);
+        self.copy();
+        self.bytes(DEC);
+        let done = self.rel(0);
+        self.bind(integer);
+        self.indexed(dst, key, base, false);
+        self.bind(done);
     }
 
     pub(super) fn indexed(&mut self, reg: u8, key: u8, base: u8, write: bool) {

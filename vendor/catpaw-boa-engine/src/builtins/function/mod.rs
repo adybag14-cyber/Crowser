@@ -165,6 +165,11 @@ unsafe impl Trace for ClassFieldDefinition {
 /// <https://tc39.es/ecma262/#sec-ecmascript-function-objects>
 #[derive(Debug, Trace, Finalize)]
 pub struct OrdinaryFunction {
+    // A function can be replaced at the same GC address, even with a
+    // different closure of the same code. Never reuse a native identity.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[unsafe_ignore_trace]
+    pub(crate) native_id: u64,
     /// The code block containing the compiled function.
     pub(crate) code: Gc<CodeBlock>,
 
@@ -216,6 +221,13 @@ impl OrdinaryFunction {
         realm: Realm,
     ) -> Self {
         Self {
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            native_id: {
+                thread_local! {static LAST: std::cell::Cell<u64> = const {std::cell::Cell::new(0)};}
+                let next = LAST.get().saturating_add(1);
+                LAST.set(next);
+                next
+            },
             code,
             environments,
             home_object: None,
@@ -1101,15 +1113,31 @@ pub(crate) fn install_call_environments(
     function_object: &JsObject,
     this: ThisBindingStatus,
 ) {
+    install_scopes(
+        &frame.code_block,
+        &mut frame.environments,
+        &frame.realm,
+        function_object,
+        this,
+    );
+}
+
+pub(crate) fn install_scopes(
+    code: &CodeBlock,
+    environments: &mut EnvironmentStack,
+    realm: &Realm,
+    function_object: &JsObject,
+    this: ThisBindingStatus,
+) {
     let mut last_env = 0;
 
-    let has_binding_identifier = frame.code_block().has_binding_identifier();
-    let has_function_scope = frame.code_block().has_function_scope();
+    let has_binding_identifier = code.has_binding_identifier();
+    let has_function_scope = code.has_function_scope();
 
     if has_binding_identifier {
-        let global = frame.realm.environment();
-        let index = frame.environments.push_lexical(1, global);
-        frame.environments.put_lexical_value(
+        let global = realm.environment();
+        let index = environments.push_lexical(1, global);
+        environments.put_lexical_value(
             BindingLocatorScope::Stack(index),
             0,
             function_object.clone().into(),
@@ -1119,9 +1147,9 @@ pub(crate) fn install_call_environments(
     }
 
     if has_function_scope {
-        let scope = frame.code_block().constant_scope(last_env);
-        let global = frame.realm.environment();
-        frame.environments.push_function(
+        let scope = code.constant_scope(last_env);
+        let global = realm.environment();
+        environments.push_function(
             scope,
             FunctionSlots::new(this, function_object.clone(), None),
             global,

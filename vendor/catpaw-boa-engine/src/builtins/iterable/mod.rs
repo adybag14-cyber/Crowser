@@ -401,7 +401,7 @@ pub struct IteratorRecord {
     last_result: Option<IteratorResult>,
     // Private enumeration state stays with the VM record, including when
     // a generator suspends. It has no JS next or return property.
-    enumeration: Option<Box<super::object::for_in_iterator::ForInIterator>>,
+    enumeration: Option<super::object::for_in_iterator::ForInIterator>,
     /// An unobserved result of the current realm's builtin array next.
     /// Exposing a result (e.g. through yield*) materializes it exactly once.
     direct_value: Option<JsValue>,
@@ -424,11 +424,28 @@ impl IteratorRecord {
 
     pub(crate) fn for_in(iterator: JsObject) -> Self {
         let mut record = Self::new(iterator, JsValue::undefined());
-        record.enumeration = Some(Box::default());
+        record.enumeration = Some(Default::default());
         record
     }
 
-    /// Only private for-in records can advance without calling user code.
+    /// Private enumeration and exact builtin dense-array next cannot call user code.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn step_local(&mut self, realm: &Realm) -> Option<()> {
+        if self.is_for_in() {
+            return self.step_for_in();
+        }
+        if self.next_method.with_object(|next| {
+            JsObject::equals(next, realm.intrinsics().objects().array_iterator_next())
+        }) != Some(true)
+        {
+            return None;
+        }
+        let value = super::array::ArrayIterator::advance_dense(&self.iterator)?;
+        self.done = value.is_none();
+        self.direct_value = Some(value.unwrap_or_default());
+        Some(())
+    }
+
     #[cfg(not(any(feature = "trace", feature = "fuzz")))]
     pub(crate) fn step_for_in(&mut self) -> Option<()> {
         let value = self

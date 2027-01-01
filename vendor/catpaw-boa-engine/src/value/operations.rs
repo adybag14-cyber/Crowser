@@ -875,11 +875,17 @@ impl JsValue {
         Some(Self::new(x & y))
     }
 
-    /// Fast path for the binary `|` operator (i32 only).
+    /// Fast path for the binary `|` operator (numbers only).
     #[inline]
     pub(crate) fn bitor_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self
+            .0
+            .as_integer32()
+            .or_else(|| self.0.as_float64().map(f64_to_int32))?;
+        let y = other
+            .0
+            .as_integer32()
+            .or_else(|| other.0.as_float64().map(f64_to_int32))?;
         Some(Self::new(x | y))
     }
 

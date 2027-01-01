@@ -24,6 +24,15 @@ use rustc_hash::FxHashSet;
 /// [spec]: https://tc39.es/ecma262/#sec-for-in-iterator-objects
 #[derive(Debug, Default, Clone, Finalize, Trace)]
 pub(crate) struct ForInIterator {
+    slow: Option<Box<Snapshot>>,
+    // The initial shared shape is also an immutable snapshot of the
+    // original named properties. A cursor avoids building both a key
+    // vector and a visited set on the common, single-object path.
+    first: Option<(crate::object::shape::SharedShape, usize)>,
+}
+
+#[derive(Debug, Default, Clone, Finalize, Trace)]
+struct Snapshot {
     // PropertyKey holds only a ref-counted string, symbol or integer.
     // The receiver and its prototypes below are GC-managed and traced.
     #[unsafe_ignore_trace]
@@ -31,17 +40,13 @@ pub(crate) struct ForInIterator {
     #[unsafe_ignore_trace]
     remaining_keys: Vec<PropertyKey>,
     snapshot: bool,
-    // The initial shared shape is also an immutable snapshot of the
-    // original named properties. A cursor avoids building both a key
-    // vector and a visited set on the common, single-object path.
-    first: Option<(crate::object::shape::SharedShape, usize)>,
     prototypes: FxHashSet<JsObject>,
 }
 
 impl ForInIterator {
     /// No JS callbacks. A miss leaves the exact next key for advance().
     pub(crate) fn advance_ordinary(&mut self, object: &JsObject) -> Result<Option<JsValue>, ()> {
-        if self.snapshot || !self.prototypes.is_empty() || !object.is_ordinary() {
+        if self.slow.is_some() || !object.is_ordinary() {
             return Err(());
         }
         let data = object.try_borrow().map_err(|_| ())?;
@@ -86,15 +91,18 @@ impl ForInIterator {
         object: &mut JsObject,
         context: &mut Context,
     ) -> JsResult<Option<JsValue>> {
+        // The ordinary path needs only a shape and cursor. Allocate the
+        // descriptor snapshot and visited sets only after a guard fails.
+        let slow = self.slow.get_or_insert_default();
         if let Some((original, cursor)) = self.first.take() {
-            self.remaining_keys = original.keys();
-            self.visited_keys
-                .extend(self.remaining_keys.drain(..cursor));
-            self.remaining_keys.reverse();
-            self.snapshot = true;
+            slow.remaining_keys = original.keys();
+            slow.visited_keys
+                .extend(slow.remaining_keys.drain(..cursor));
+            slow.remaining_keys.reverse();
+            slow.snapshot = true;
         }
         loop {
-            if !self.snapshot {
+            if !slow.snapshot {
                 let keys = if object.is_ordinary()
                     && object
                         .borrow()
@@ -108,12 +116,12 @@ impl ForInIterator {
                     object
                         .__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?
                 };
-                self.remaining_keys = keys;
-                self.remaining_keys.reverse();
-                self.snapshot = true;
+                slow.remaining_keys = keys;
+                slow.remaining_keys.reverse();
+                slow.snapshot = true;
             }
-            while let Some(key) = self.remaining_keys.pop() {
-                if matches!(key, PropertyKey::Symbol(_)) || self.visited_keys.contains(&key) {
+            while let Some(key) = slow.remaining_keys.pop() {
+                if matches!(key, PropertyKey::Symbol(_)) || slow.visited_keys.contains(&key) {
                     continue;
                 }
                 let enumerable = if object.is_ordinary() && matches!(key, PropertyKey::String(_)) {
@@ -131,7 +139,7 @@ impl ForInIterator {
                         .map(|d| d.expect_enumerable())
                 };
                 if let Some(enumerable) = enumerable {
-                    self.visited_keys.insert(key.clone());
+                    slow.visited_keys.insert(key.clone());
                     if enumerable {
                         return Ok(Some(key.into()));
                     }
@@ -150,17 +158,17 @@ impl ForInIterator {
                     return Ok(None);
                 }
             }
-            if JsObject::equals(&proto, object) || self.prototypes.contains(&proto) {
+            if JsObject::equals(&proto, object) || slow.prototypes.contains(&proto) {
                 return Ok(None);
             }
             // A proxy may keep supplying a different prototype even when
             // none of them has a single enumerable key.
-            if self.prototypes.len() as u64 >= context.runtime_limits().loop_iteration_limit() {
+            if slow.prototypes.len() as u64 >= context.runtime_limits().loop_iteration_limit() {
                 return Err(crate::error::RuntimeLimitError::LoopIteration.into());
             }
             let previous = std::mem::replace(object, proto);
-            self.prototypes.insert(previous);
-            self.snapshot = false;
+            slow.prototypes.insert(previous);
+            slow.snapshot = false;
         }
     }
 }
