@@ -5,8 +5,71 @@ use boa_gc::{Finalize, Trace, custom_trace};
 use indexmap::{Equivalent, IndexMap};
 use std::{
     fmt::Debug,
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
 };
+
+/// Fast non-cryptographic hasher with full bit avalanche in `finish()`.
+/// Plain multiplicative hashing (e.g. FxHash) leaves low bits zero when
+/// hashing `f64::to_bits()` of small integers, causing severe bucket
+/// collisions in hashbrown.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct MixingBuildHasher;
+
+pub(crate) struct MixingHasher(u64);
+
+impl BuildHasher for MixingBuildHasher {
+    type Hasher = MixingHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        MixingHasher(0)
+    }
+}
+
+impl Hasher for MixingHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let word = u64::from_ne_bytes(chunk.try_into().expect("8-byte chunk"));
+            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut word = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                word |= u64::from(b) << (i * 8);
+            }
+            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub(crate) enum MapKey {
@@ -36,7 +99,7 @@ impl Equivalent<MapKey> for JsValue {
 /// A structure wrapping `indexmap::IndexMap`.
 #[derive(Clone, Finalize, JsData)]
 pub struct OrderedMap<V> {
-    map: IndexMap<MapKey, Option<V>>,
+    map: IndexMap<MapKey, Option<V>, MixingBuildHasher>,
     lock: u32,
     empty_count: usize,
 }
@@ -69,7 +132,7 @@ impl<V> OrderedMap<V> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            map: IndexMap::new(),
+            map: IndexMap::with_hasher(MixingBuildHasher),
             lock: 0,
             empty_count: 0,
         }
@@ -79,7 +142,7 @@ impl<V> OrderedMap<V> {
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            map: IndexMap::with_capacity(capacity),
+            map: IndexMap::with_capacity_and_hasher(capacity, MixingBuildHasher),
             lock: 0,
             empty_count: 0,
         }

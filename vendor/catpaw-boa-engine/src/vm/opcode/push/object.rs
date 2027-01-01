@@ -1,7 +1,7 @@
 use crate::{
     Context, JsString,
     builtins::OrdinaryObject,
-    object::shape::shared_shape::template::ObjectTemplate,
+    object::{ObjectStorage, shape::shared_shape::template::ObjectTemplate},
     property::{Attribute, PropertyKey},
     vm::{
         Constant,
@@ -23,7 +23,7 @@ impl StoreEmptyObject {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, Vec::default());
+            .create(OrdinaryObject, ObjectStorage::new());
         context.vm.set_register(dst.into(), o.into());
     }
 }
@@ -63,19 +63,49 @@ impl RecordLayout {
             template: boa_gc::GcRefCell::new(None),
         }
     }
-    fn template(&self, ctx: &Context) -> ObjectTemplate {
-        let prototype = ctx.intrinsics().constructors().object().prototype();
-        if let Some(template) = self.template.borrow().as_ref()
-            && template.has_prototype(&prototype)
-        {
-            return template.clone();
+
+    /// Creates a record object directly using an already-populated cached template
+    /// matching `prototype`. Returns `None` on first use or realm mismatch.
+    #[inline]
+    pub(crate) fn create_cached(
+        &self,
+        prototype: &crate::JsObject,
+        stack: &mut [crate::JsValue],
+        rp: usize,
+        constants: &[Constant],
+    ) -> Option<crate::JsObject> {
+        let borrowed = self.template.borrow();
+        let template = borrowed.as_ref()?;
+        if !template.has_prototype(prototype) {
+            return None;
         }
+        let mut values = ObjectStorage::with_capacity(self.fields.len());
+        for (_, source) in &self.fields {
+            let v = match *source {
+                RecordValue::Temporary(reg) => std::mem::take(&mut stack[rp + reg as usize]),
+                RecordValue::Local(reg) => stack[rp + reg as usize].clone(),
+                RecordValue::Null => crate::JsValue::null(),
+                RecordValue::Undefined => crate::JsValue::undefined(),
+                RecordValue::Integer(n) => n.into(),
+                RecordValue::Bool(b) => b.into(),
+                RecordValue::String(index) => {
+                    let Constant::String(ref s) = constants[index as usize] else {
+                        unreachable!("record literal constant")
+                    };
+                    s.clone().into()
+                }
+            };
+            values.push(v);
+        }
+        Some(template.create(OrdinaryObject, values))
+    }
+
+    fn populate_template(&self, ctx: &Context) {
         let mut template = ctx.intrinsics().templates().ordinary_object().clone();
         for (name, _) in &self.fields {
             template.property(PropertyKey::String(name.clone()), Attribute::all());
         }
-        *self.template.borrow_mut() = Some(template.clone());
-        template
+        *self.template.borrow_mut() = Some(template);
     }
 }
 
@@ -84,30 +114,29 @@ pub(crate) struct StoreRecord;
 
 impl StoreRecord {
     pub(crate) fn operation((dst, index): (RegisterOperand, IndexOperand), context: &mut Context) {
-        let code = context.vm.frame().code_block.clone();
-        let Constant::Record(layout) = &code.constants[usize::from(index)] else {
-            unreachable!("record layout must be present")
+        let prototype = context.intrinsics().constructors().object().prototype();
+        let rp = context.vm.frame().rp as usize;
+        let object = {
+            let frame = context.vm.frames.last().expect("running frame");
+            let code = &frame.code_block;
+            let Constant::Record(layout) = &code.constants[usize::from(index)] else {
+                unreachable!("record layout must be present")
+            };
+            layout.create_cached(&prototype, &mut context.vm.stack.stack, rp, &code.constants)
         };
-        let template = layout.template(context);
-        let values = layout
-            .fields
-            .iter()
-            .map(|(_, source)| match *source {
-                RecordValue::Temporary(reg) => context.vm.take_register(reg as usize),
-                RecordValue::Local(reg) => context.vm.get_register(reg as usize).clone(),
-                RecordValue::Null => crate::JsValue::null(),
-                RecordValue::Undefined => crate::JsValue::undefined(),
-                RecordValue::Integer(n) => n.into(),
-                RecordValue::Bool(b) => b.into(),
-                RecordValue::String(index) => {
-                    let Constant::String(ref s) = code.constants[index as usize] else {
-                        unreachable!("record literal constant")
-                    };
-                    s.clone().into()
-                }
-            })
-            .collect();
-        let object = template.create(OrdinaryObject, values);
+        let object = match object {
+            Some(obj) => obj,
+            None => {
+                let code = context.vm.frame().code_block.clone();
+                let Constant::Record(layout) = &code.constants[usize::from(index)] else {
+                    unreachable!("record layout must be present")
+                };
+                layout.populate_template(context);
+                layout
+                    .create_cached(&prototype, &mut context.vm.stack.stack, rp, &code.constants)
+                    .expect("freshly populated record template must match")
+            }
+        };
         context.vm.set_register(dst.into(), object.into());
     }
 }

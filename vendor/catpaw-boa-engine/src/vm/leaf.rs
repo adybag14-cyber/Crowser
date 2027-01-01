@@ -16,6 +16,7 @@ use arrayvec::ArrayVec;
 
 const MAX_REGS: usize = 12;
 const MAX_STEPS: usize = 32;
+pub(crate) const MAX_LEAF_STEPS: u32 = MAX_STEPS as u32;
 
 /// Contains only operands and numeric literals, never JavaScript heap data.
 #[derive(Debug, Clone)]
@@ -27,8 +28,10 @@ pub(crate) struct Program(Box<[Step]>, Option<Direct>);
 enum Direct {
     Argument(usize),
     Field(usize, usize),
+    Index(usize, usize),
     Binary(Opcode, usize, usize),
     Constant(f64),
+    ConstantInt(i32),
 }
 
 impl Direct {
@@ -61,24 +64,31 @@ impl Direct {
             Some(Step::Read(dst, src, key)) if usize::from(dst) == result => {
                 Some(Self::Field(arguments[usize::from(src)]?, key))
             }
+            Some(Step::ReadIndex(dst, src, key)) if usize::from(dst) == result => Some(
+                Self::Index(arguments[usize::from(src)]?, arguments[usize::from(key)]?),
+            ),
             Some(Step::Binary(op, dst, a, b)) if usize::from(dst) == result => Some(Self::Binary(
                 op,
                 arguments[usize::from(a)]?,
                 arguments[usize::from(b)]?,
             )),
             Some(Step::Number(dst, n)) if usize::from(dst) == result => Some(Self::Constant(n)),
+            Some(Step::Int(dst, n)) if usize::from(dst) == result => Some(Self::ConstantInt(n)),
             _ => None,
         }
     }
 
+    #[inline(always)]
     fn evaluate(self, code: &CodeBlock, args: &[JsValue]) -> Option<JsValue> {
         let undefined = JsValue::undefined();
         let get = |n| args.get(n).unwrap_or(&undefined);
         match self {
             Self::Argument(n) => Some(get(n).clone()),
             Self::Field(n, key) => Program::read(code, get(n), key),
+            Self::Index(n, key) => Program::read_index(get(n), get(key)),
             Self::Binary(op, a, b) => Program::binary(op, get(a), get(b)),
             Self::Constant(n) => Some(n.into()),
+            Self::ConstantInt(n) => Some(n.into()),
         }
     }
 }
@@ -87,10 +97,15 @@ impl Direct {
 enum Step {
     Arg(Reg, usize),
     Copy(Reg, Reg),
+    Int(Reg, i32),
     Number(Reg, f64),
     Boolean(Reg, bool),
     Read(Reg, Reg, usize),
+    ReadIndex(Reg, Reg, Reg),
+    StoreRecord(Reg, usize),
     Binary(Opcode, Reg, Reg, Reg),
+    Inc(Reg, Reg),
+    Dec(Reg, Reg),
     Not(Reg),
     TypeTest(Reg, Reg, u8),
     TypeBranch(Reg, u8, usize),
@@ -106,7 +121,7 @@ enum Step {
 impl Program {
     /// Only lower fully decoded small bodies with forward control flow.
     /// Every possible instruction, including an untaken branch, is checked.
-    fn decode(code: &CodeBlock) -> Option<Self> {
+    pub(crate) fn decode(code: &CodeBlock) -> Option<Self> {
         if code.register_count as usize > MAX_REGS
             || code.bytecode.bytes.len() > MAX_STEPS * 6
             || !code.handlers.is_empty()
@@ -162,15 +177,18 @@ impl Program {
             steps.push(match inst {
                 I::GetArgument { index, dst } => Step::Arg(dst, index.into()),
                 I::Move { src, dst } => Step::Copy(dst, src),
-                I::StoreZero { dst } => Step::Number(dst, 0.0),
-                I::StoreOne { dst } => Step::Number(dst, 1.0),
-                I::StoreInt8 { dst, value } => Step::Number(dst, f64::from(value)),
-                I::StoreInt16 { dst, value } => Step::Number(dst, f64::from(value)),
-                I::StoreInt32 { dst, value } => Step::Number(dst, f64::from(value)),
+                I::StoreZero { dst } => Step::Int(dst, 0),
+                I::StoreOne { dst } => Step::Int(dst, 1),
+                I::StoreInt8 { dst, value } => Step::Int(dst, i32::from(value)),
+                I::StoreInt16 { dst, value } => Step::Int(dst, i32::from(value)),
+                I::StoreInt32 { dst, value } => Step::Int(dst, value),
                 I::StoreFloat { dst, value } => Step::Number(dst, f64::from(value)),
                 I::StoreDouble { dst, value } => Step::Number(dst, value),
                 I::StoreTrue { dst } => Step::Boolean(dst, true),
                 I::StoreFalse { dst } => Step::Boolean(dst, false),
+                I::StoreRecord { dst, index } => Step::StoreRecord(dst, index.into()),
+                I::Inc { dst, src } => Step::Inc(dst, src),
+                I::Dec { dst, src } => Step::Dec(dst, src),
                 I::GetPropertyByName {
                     dst,
                     value,
@@ -181,11 +199,25 @@ impl Program {
                     value,
                     ic_index,
                 } => Step::Read(dst, value, ic_index.into()),
+                I::GetPropertyByValue {
+                    dst,
+                    key,
+                    receiver,
+                    object,
+                } if usize::from(receiver) == usize::from(object) => {
+                    Step::ReadIndex(dst, object, key)
+                }
                 I::Add { dst, lhs, rhs }
                 | I::Sub { dst, lhs, rhs }
                 | I::Mul { dst, lhs, rhs }
                 | I::Div { dst, lhs, rhs }
                 | I::Mod { dst, lhs, rhs }
+                | I::BitAnd { dst, lhs, rhs }
+                | I::BitOr { dst, lhs, rhs }
+                | I::BitXor { dst, lhs, rhs }
+                | I::ShiftLeft { dst, lhs, rhs }
+                | I::ShiftRight { dst, lhs, rhs }
+                | I::UnsignedShiftRight { dst, lhs, rhs }
                 | I::StrictEq { dst, lhs, rhs }
                 | I::StrictNotEq { dst, lhs, rhs }
                 | I::LessThan { dst, lhs, rhs }
@@ -275,30 +307,68 @@ impl Program {
         })?
     }
 
-    fn binary(op: Opcode, lhs: &JsValue, rhs: &JsValue) -> Option<JsValue> {
-        if op == Opcode::StrictEq {
-            return Some(lhs.strict_equals(rhs).into());
+    /// Direct indexed or own string-keyed data property read with zero
+    /// side effects. Falls back on accessors, proxies, or missing keys.
+    #[inline]
+    fn read_index(receiver: &JsValue, key: &JsValue) -> Option<JsValue> {
+        if let Some(v) = super::opcode::read_indexed(receiver, key) {
+            return Some(v);
         }
-        if op == Opcode::StrictNotEq {
-            return Some((!lhs.strict_equals(rhs)).into());
-        }
-        // Numbers only. No ToPrimitive, BigInt or string concatenation.
-        let (a, b) = (lhs.as_number()?, rhs.as_number()?);
-        Some(match op {
-            Opcode::Add => (a + b).into(),
-            Opcode::Sub => (a - b).into(),
-            Opcode::Div => (a / b).into(),
-            Opcode::Mul => (a * b).into(),
-            Opcode::Mod => (a % b).into(),
-            Opcode::LessThan => (a < b).into(),
-            Opcode::LessThanOrEq => (a <= b).into(),
-            Opcode::GreaterThan => (a > b).into(),
-            Opcode::GreaterThanOrEq => (a >= b).into(),
-            _ => return None,
-        })
+        let name = key.as_string()?;
+        receiver.with_object(|obj| {
+            if !obj.is_ordinary() {
+                return None;
+            }
+            let obj = obj.try_borrow().ok()?;
+            let prop_key = crate::property::PropertyKey::from(name.clone());
+            let slot = obj.shape().lookup(&prop_key)?;
+            if slot.attributes.is_accessor_descriptor() {
+                return None;
+            }
+            obj.properties().storage.get(slot.index as usize).cloned()
+        })?
     }
 
-    fn evaluate(&self, code: &CodeBlock, args: &[JsValue]) -> Option<(JsValue, u32)> {
+    #[inline]
+    fn binary(op: Opcode, lhs: &JsValue, rhs: &JsValue) -> Option<JsValue> {
+        match op {
+            Opcode::StrictEq => Some(lhs.strict_equals(rhs).into()),
+            Opcode::StrictNotEq => Some((!lhs.strict_equals(rhs)).into()),
+            Opcode::Add => lhs.add_fast(rhs),
+            Opcode::Sub => lhs.sub_fast(rhs),
+            Opcode::Mul => lhs.mul_fast(rhs),
+            Opcode::Div => lhs.div_fast(rhs),
+            Opcode::Mod => lhs.rem_fast(rhs),
+            Opcode::BitAnd => lhs.bitand_fast(rhs),
+            Opcode::BitOr => lhs.bitor_fast(rhs),
+            Opcode::BitXor => lhs.bitxor_fast(rhs),
+            Opcode::ShiftLeft => lhs.shl_fast(rhs),
+            Opcode::ShiftRight => lhs.shr_fast(rhs),
+            Opcode::UnsignedShiftRight => lhs.ushr_fast(rhs),
+            Opcode::LessThan => lhs.lt_fast(rhs).map(JsValue::from),
+            Opcode::LessThanOrEq => lhs.le_fast(rhs).map(JsValue::from),
+            Opcode::GreaterThan => lhs.gt_fast(rhs).map(JsValue::from),
+            Opcode::GreaterThanOrEq => lhs.ge_fast(rhs).map(JsValue::from),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn evaluate_fast(
+        &self,
+        code: &CodeBlock,
+        realm: &crate::realm::Realm,
+        args: &[JsValue],
+    ) -> Option<(JsValue, u32)> {
+        self.evaluate(code, realm, args)
+    }
+
+    fn evaluate(
+        &self,
+        code: &CodeBlock,
+        realm: &crate::realm::Realm,
+        args: &[JsValue],
+    ) -> Option<(JsValue, u32)> {
         if let Some(expr) = self.1 {
             return Some((expr.evaluate(code, args)?, self.0.len() as u32));
         }
@@ -314,10 +384,31 @@ impl Program {
                     regs[usize::from(dst)] = args.get(index).cloned().unwrap_or_default()
                 }
                 Step::Copy(dst, src) => regs[usize::from(dst)] = regs[usize::from(src)].clone(),
+                Step::Int(dst, n) => regs[usize::from(dst)] = n.into(),
                 Step::Number(dst, n) => regs[usize::from(dst)] = n.into(),
                 Step::Boolean(dst, b) => regs[usize::from(dst)] = b.into(),
                 Step::Read(dst, obj, index) => {
                     regs[usize::from(dst)] = Self::read(code, &regs[usize::from(obj)], index)?
+                }
+                Step::ReadIndex(dst, obj, key) => {
+                    regs[usize::from(dst)] =
+                        Self::read_index(&regs[usize::from(obj)], &regs[usize::from(key)])?
+                }
+                Step::StoreRecord(dst, index) => {
+                    let super::Constant::Record(layout) = code.constants.get(index)? else {
+                        return None;
+                    };
+                    let prototype = realm.intrinsics().constructors().object().prototype();
+                    let obj = layout.create_cached(&prototype, &mut regs, 0, &code.constants)?;
+                    regs[usize::from(dst)] = obj.into();
+                }
+                Step::Inc(dst, src) => {
+                    let v = regs[usize::from(src)].as_i32()?.checked_add(1)?;
+                    regs[usize::from(dst)] = v.into();
+                }
+                Step::Dec(dst, src) => {
+                    let v = regs[usize::from(src)].as_i32()?.checked_sub(1)?;
+                    regs[usize::from(dst)] = v.into();
                 }
                 Step::Binary(op, dst, a, b) => {
                     regs[usize::from(dst)] =
@@ -376,7 +467,12 @@ impl Context {
     /// caller has checked the runtime limits and supplied the full stack
     /// prologue. A miss must leave every input available for normal entry.
     #[inline]
-    pub(crate) fn try_leaf_stacked(&mut self, code: &CodeBlock, argc: usize) -> bool {
+    pub(crate) fn try_leaf_stacked(
+        &mut self,
+        code: &CodeBlock,
+        realm: &crate::realm::Realm,
+        argc: usize,
+    ) -> bool {
         if cfg!(any(
             feature = "trace",
             feature = "fuzz",
@@ -391,7 +487,7 @@ impl Context {
         };
         let stack = &self.vm.stack.stack;
         let first = stack.len() - argc;
-        let Some((result, cost)) = program.evaluate(code, &stack[first..]) else {
+        let Some((result, cost)) = program.evaluate(code, realm, &stack[first..]) else {
             return false;
         };
         if self.deadline.is_some() {
@@ -435,7 +531,7 @@ impl Context {
         {
             return None;
         }
-        let (value, used) = program.evaluate(code, args)?;
+        let (value, used) = program.evaluate(code, function.realm(), args)?;
         if self.deadline.is_some() {
             self.deadline_countdown -= used;
         }
@@ -523,6 +619,12 @@ impl NumericSort {
                         arg,
                         column,
                     });
+                }
+                Step::Int(dst, n) => {
+                    let d = usize::from(dst);
+                    base[d] = None;
+                    numeric[d] = true;
+                    ops.push(Math::Constant(d, f64::from(n)));
                 }
                 Step::Number(dst, n) => {
                     let d = usize::from(dst);

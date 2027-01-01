@@ -1051,9 +1051,9 @@ impl Context {
             // Execute at most the steps that precede the next host poll.
             // local_steps cannot throw, call into user code, or suspend.
             let limit = if self.deadline.is_some() {
-                self.deadline_countdown.min(128)
+                self.deadline_countdown.min(Self::DEADLINE_CHECK_INTERVAL)
             } else {
-                128
+                Self::DEADLINE_CHECK_INTERVAL
             };
             let (pc, next, charged) = self.vm.local_steps(limit);
             if self.deadline.is_some() {

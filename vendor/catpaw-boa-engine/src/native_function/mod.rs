@@ -163,6 +163,15 @@ impl NativeFunction {
         }
     }
 
+    /// Returns the underlying function pointer if this is a direct pointer builtin.
+    #[inline]
+    pub(crate) const fn as_fn_ptr(&self) -> Option<NativeFunctionPointer> {
+        match self.inner {
+            Inner::PointerFn(f) => Some(f),
+            _ => None,
+        }
+    }
+
     /// Creates a `NativeFunction` from a function returning a [`Future`]-like.
     ///
     /// The returned `NativeFunction` will return an ECMAScript `Promise` that will be fulfilled
@@ -356,15 +365,17 @@ pub(crate) fn native_function_call(
     context.check_runtime_limits()?;
     let this_function_object = obj.clone();
 
-    let NativeFunctionObject {
-        f: function,
-        name,
-        constructor,
-        realm,
-    } = obj
-        .downcast_ref::<NativeFunctionObject>()
-        .expect("the object should be a native function object")
-        .clone();
+    let (function, name, constructor, swap_realm) = {
+        let native = obj
+            .downcast_ref::<NativeFunctionObject>()
+            .expect("the object should be a native function object");
+        let swap = native
+            .realm
+            .as_ref()
+            .filter(|r| *r != context.realm())
+            .cloned();
+        (native.f.clone(), native.name.clone(), native.constructor, swap)
+    };
 
     let pc = context.vm.frame().pc;
     let native_source_info = context.native_source_info();
@@ -373,9 +384,10 @@ pub(crate) fn native_function_call(
         .shadow_stack
         .push_native(pc, name, native_source_info);
 
-    let mut realm = realm.unwrap_or_else(|| context.realm().clone());
-
-    context.swap_realm(&mut realm);
+    let mut swapped_realm = swap_realm;
+    if let Some(ref mut realm) = swapped_realm {
+        context.swap_realm(realm);
+    }
     let outer = context
         .vm
         .native_active_function
@@ -396,7 +408,9 @@ pub(crate) fn native_function_call(
     .map_err(|err| err.inject_realm(context.realm().clone()));
 
     context.vm.native_active_function = outer;
-    context.swap_realm(&mut realm);
+    if let Some(ref mut realm) = swapped_realm {
+        context.swap_realm(realm);
+    }
 
     context.vm.shadow_stack.pop();
 

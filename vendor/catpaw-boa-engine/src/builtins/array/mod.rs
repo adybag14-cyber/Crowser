@@ -932,6 +932,42 @@ impl Array {
     ///  - [ECMAScript reference][spec]
     ///  - [MDN documentation][mdn]
     ///
+    fn plain_dense_array_protos_clean(o: &JsObject, context: &Context) -> bool {
+        #[inline]
+        fn indexed_empty(ip: &IndexedProperties) -> bool {
+            match ip {
+                IndexedProperties::DenseI32(v) => v.is_empty(),
+                IndexedProperties::DenseF64(v) => v.is_empty(),
+                IndexedProperties::DenseElement(v) => v.is_empty(),
+                IndexedProperties::SparseElement(m) => m.is_empty(),
+                IndexedProperties::SparseProperty(m) => m.is_empty(),
+            }
+        }
+        if !o.is_array() {
+            return false;
+        }
+        let array_proto = context.intrinsics().constructors().array().prototype();
+        let object_proto = context.intrinsics().constructors().object().prototype();
+        let Some(proto) = o.prototype() else {
+            return false;
+        };
+        if !JsObject::equals(&proto, &array_proto) {
+            return false;
+        }
+        let ap = array_proto.borrow();
+        if !indexed_empty(&ap.properties().indexed_properties) {
+            return false;
+        }
+        let Some(ap_proto) = ap.shape().prototype() else {
+            return false;
+        };
+        if !JsObject::equals(&ap_proto, &object_proto) {
+            return false;
+        }
+        let op = object_proto.borrow();
+        indexed_empty(&op.properties().indexed_properties) && op.shape().prototype().is_none()
+    }
+
     /// [spec]: https://tc39.es/ecma262/#sec-array.prototype.push
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/push
     pub(crate) fn push(
@@ -939,6 +975,47 @@ impl Array {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        if let Some(fast_len) = this.with_object(|o| {
+            if !Self::plain_dense_array_protos_clean(o, context) {
+                return None;
+            }
+            let mut obj = o.try_borrow_mut().ok()?;
+            if !obj.extensible {
+                return None;
+            }
+            let len_slot = obj.shape().lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
+            if !len_slot.attributes.contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
+                || len_slot.index != 0
+            {
+                return None;
+            }
+            let props = obj.properties_mut();
+            let cur_len = props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok())?;
+            let dense_len = match &props.indexed_properties {
+                IndexedProperties::DenseI32(v) => v.len(),
+                IndexedProperties::DenseF64(v) => v.len(),
+                IndexedProperties::DenseElement(v) => v.len(),
+                _ => return None,
+            };
+            if dense_len != cur_len as usize {
+                return None;
+            }
+            let new_len = (cur_len as u64).checked_add(args.len() as u64)?;
+            if new_len > u64::from(u32::MAX) {
+                return None;
+            }
+            for element in args {
+                if !props.indexed_properties.push_dense(element) {
+                    return None;
+                }
+            }
+            let out = JsValue::from(new_len);
+            props.storage[0] = out.clone();
+            Some(out)
+        }) && let Some(fast_len) = fast_len
+        {
+            return Ok(fast_len);
+        }
         // 1. Let O be ? ToObject(this value).
         let o = this.to_object(context)?;
         // 2. Let len be ? LengthOfArrayLike(O).
@@ -978,6 +1055,38 @@ impl Array {
     /// [spec]: https://tc39.es/ecma262/#sec-array.prototype.pop
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/pop
     pub(crate) fn pop(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        if let Some(fast_val) = this.with_object(|o| {
+            if !Self::plain_dense_array_protos_clean(o, context) {
+                return None;
+            }
+            let mut obj = o.try_borrow_mut().ok()?;
+            let len_slot = obj.shape().lookup(&PropertyKey::String(StaticJsStrings::LENGTH))?;
+            if !len_slot.attributes.contains(crate::object::shape::slot::SlotAttributes::WRITABLE)
+                || len_slot.index != 0
+            {
+                return None;
+            }
+            let props = obj.properties_mut();
+            let cur_len = props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok())?;
+            if cur_len == 0 {
+                return Some(JsValue::undefined());
+            }
+            let popped = match &mut props.indexed_properties {
+                IndexedProperties::DenseI32(v) if v.len() == cur_len as usize => {
+                    v.pop().map(JsValue::from)?
+                }
+                IndexedProperties::DenseF64(v) if v.len() == cur_len as usize => {
+                    v.pop().map(JsValue::from)?
+                }
+                IndexedProperties::DenseElement(v) if v.len() == cur_len as usize => v.pop()?,
+                _ => return None,
+            };
+            props.storage[0] = JsValue::from(cur_len - 1);
+            Some(popped)
+        }) && let Some(fast_val) = fast_val
+        {
+            return Ok(fast_val);
+        }
         // 1. Let O be ? ToObject(this value).
         let o = this.to_object(context)?;
         // 2. Let len be ? LengthOfArrayLike(O).
@@ -1491,12 +1600,22 @@ impl Array {
 
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
+        let dense_source = o.is_array();
         for k in 0..len {
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let k_present be ? HasProperty(O, Pk).
             // c. If k_present is true, then
             // c.i. Let kValue be ? Get(O, Pk).
-            if let Some(k_value) = o.try_get(k, context)? {
+            let dense = if dense_source && k < u64::from(u32::MAX) {
+                o.borrow().properties().get_dense_property(k as u32)
+            } else {
+                None
+            };
+            let element = match dense {
+                Some(v) => Some(v),
+                None => o.try_get(k, context)?,
+            };
+            if let Some(k_value) = element {
                 // ii. Let mappedValue be ? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »).
                 let mapped_value = callback.call_owned(
                     this_arg,
@@ -2633,13 +2752,23 @@ impl Array {
         // 5. Let k be 0.
         // 6. Let to be 0.
         let mut to = 0u32;
+        let dense_source = o.is_array();
         // 7. Repeat, while k < len,
         for idx in 0..length {
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
             // c.i. Let kValue be ? Get(O, Pk).
-            if let Some(element) = o.try_get(idx, context)? {
+            let dense = if dense_source && idx < u64::from(u32::MAX) {
+                o.borrow().properties().get_dense_property(idx as u32)
+            } else {
+                None
+            };
+            let element = match dense {
+                Some(v) => Some(v),
+                None => o.try_get(idx, context)?,
+            };
+            if let Some(element) = element {
                 let args = [element.clone(), JsValue::new(idx), JsValue::new(o.clone())];
 
                 // ii. Let selected be ! ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
@@ -3027,21 +3156,25 @@ impl Array {
         }
 
         // 9. Repeat, while k < len,
+        let is_plain_array = o.is_array();
+        let o_val: JsValue = o.clone().into();
         while k < len {
-            // a. Let Pk be ! ToString(𝔽(k)).
-            let pk = k;
-            // b. Let kPresent be ? HasProperty(O, Pk).
-            // c. If kPresent is true, then
-            // c.i. Let kValue be ? Get(O, Pk).
-            if let Some(k_value) = o.try_get(pk, context)? {
-                // ii. Set accumulator to ? Call(callbackfn, undefined, « accumulator, kValue, 𝔽(k), O »).
-                accumulator = callback.call_owned(
-                    &JsValue::undefined(),
-                    [accumulator, k_value, k.into(), o.clone().into()],
-                    context,
-                )?;
+            let k_value = if is_plain_array && k <= u32::MAX as u64 {
+                let dense = o.borrow().properties().get_dense_property(k as u32);
+                match dense {
+                    Some(v) => Some(v),
+                    None => o.try_get(k, context)?,
+                }
+            } else {
+                o.try_get(k, context)?
+            };
+            if let Some(k_value) = k_value {
+                let call_args = [accumulator, k_value, k.into(), o_val.clone()];
+                accumulator = match context.try_leaf_callback(&callback, &call_args) {
+                    Some(v) => v,
+                    None => callback.call_owned(&JsValue::undefined(), call_args, context)?,
+                };
             }
-            // d. Set k to k + 1.
             k += 1;
         }
 

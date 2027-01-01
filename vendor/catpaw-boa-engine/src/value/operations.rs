@@ -8,6 +8,26 @@ use crate::{
     value::{JsSymbol, Numeric, PreferredType},
 };
 
+#[inline]
+fn fmt_i32_ascii(n: i32, buf: &mut [u8; 12]) -> &[u8] {
+    let neg = n < 0;
+    let mut v = n.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    &buf[pos..]
+}
+
 impl JsValue {
     /// Perform the binary `+` operator on the value and return the result.
     pub fn add(&self, other: &Self, context: &mut Context) -> JsResult<Self> {
@@ -686,7 +706,7 @@ impl JsValue {
         }
     }
 
-    /// Fast path for the binary `+` operator (numeric only).
+    /// Fast path for the binary `+` operator (numbers and string/int32 concatenation).
     #[inline]
     #[allow(clippy::float_cmp)]
     pub(crate) fn add_fast(&self, other: &Self) -> Option<Self> {
@@ -696,9 +716,46 @@ impl JsValue {
                     .map_or_else(|| Self::new(f64::from(x) + f64::from(y)), Self::new),
             );
         }
-        let x = self.as_number_cheap()?;
-        let y = other.as_number_cheap()?;
-        Some(Self::new(x + y))
+        if let (Some(x), Some(y)) = (self.as_number_cheap(), other.as_number_cheap()) {
+            return Some(Self::new(x + y));
+        }
+        if let Some(a) = self.as_string() {
+            if let Some(b) = other.as_string() {
+                if a.len().saturating_add(b.len()) < (1 << 28) {
+                    return Some(Self::from(a.append_piece(&b)));
+                }
+                return None;
+            }
+            if let Some(n) = other.0.as_integer32() {
+                let mut buf = [0u8; 12];
+                let digits = fmt_i32_ascii(n, &mut buf);
+                if a.len().saturating_add(digits.len()) < (1 << 28) {
+                    let s = if a.len() <= 32 {
+                        boa_string::JsString::concat(a.as_str(), boa_string::JsStr::latin1(digits))
+                    } else {
+                        a.append_piece(&boa_string::JsString::from(boa_string::JsStr::latin1(
+                            digits,
+                        )))
+                    };
+                    return Some(Self::from(s));
+                }
+                return None;
+            }
+            return None;
+        }
+        if let (Some(n), Some(b)) = (self.0.as_integer32(), other.as_string()) {
+            let mut buf = [0u8; 12];
+            let digits = fmt_i32_ascii(n, &mut buf);
+            if b.len().saturating_add(digits.len()) < (1 << 28) {
+                let s = if b.len() <= 32 {
+                    boa_string::JsString::concat(boa_string::JsStr::latin1(digits), b.as_str())
+                } else {
+                    boa_string::JsString::from(boa_string::JsStr::latin1(digits)).append_piece(&b)
+                };
+                return Some(Self::from(s));
+            }
+        }
+        None
     }
 
     /// Fast path for the binary `-` operator.

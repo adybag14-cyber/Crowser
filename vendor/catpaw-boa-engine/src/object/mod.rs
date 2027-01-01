@@ -57,8 +57,105 @@ pub type JsPrototype = Option<JsObject>;
 
 /// The internal storage of an object's property values.
 ///
-/// The [`shape::Shape`] contains the property names and attributes.
-pub(crate) type ObjectStorage = Vec<JsValue>;
+/// Uses inline storage for up to 4 properties (32 bytes with NaN-boxed
+/// `JsValue`), eliminating a separate heap allocation for all arrays,
+/// closures, DOM wrappers, and small object literals.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ObjectStorage(smallvec::SmallVec<[JsValue; 4]>);
+
+impl Finalize for ObjectStorage {}
+
+unsafe impl Trace for ObjectStorage {
+    #[inline]
+    unsafe fn trace(&self, tracer: &mut boa_gc::Tracer) {
+        for v in &self.0 {
+            // SAFETY: caller guarantees tracing validity.
+            unsafe {
+                v.trace(tracer);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn trace_non_roots(&self) {
+        for v in &self.0 {
+            // SAFETY: caller guarantees tracing validity.
+            unsafe {
+                v.trace_non_roots();
+            }
+        }
+    }
+
+    #[inline]
+    fn run_finalizer(&self) {
+        for v in &self.0 {
+            v.run_finalizer();
+        }
+    }
+}
+
+impl ObjectStorage {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self(smallvec::SmallVec::new())
+    }
+
+    #[inline]
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self(smallvec::SmallVec::with_capacity(capacity))
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, value: JsValue) {
+        self.0.push(value);
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, index: usize, value: JsValue) {
+        self.0.insert(index, value);
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, index: usize) -> JsValue {
+        self.0.remove(index)
+    }
+}
+
+impl std::ops::Deref for ObjectStorage {
+    type Target = [JsValue];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ObjectStorage {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<Vec<JsValue>> for ObjectStorage {
+    #[inline]
+    fn from(v: Vec<JsValue>) -> Self {
+        if v.len() <= 4 {
+            let mut s = smallvec::SmallVec::new();
+            s.extend(v);
+            Self(s)
+        } else {
+            Self(smallvec::SmallVec::from_vec(v))
+        }
+    }
+}
+
+impl FromIterator<JsValue> for ObjectStorage {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = JsValue>>(iter: I) -> Self {
+        Self(smallvec::SmallVec::from_iter(iter))
+    }
+}
 
 /// This trait allows Rust types to be passed around as objects.
 ///

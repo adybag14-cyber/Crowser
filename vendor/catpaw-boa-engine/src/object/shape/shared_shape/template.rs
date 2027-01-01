@@ -2,9 +2,8 @@ use boa_gc::{Finalize, Trace};
 use thin_vec::ThinVec;
 
 use crate::{
-    JsValue,
     object::{
-        IndexedProperties, JsObject, NativeObject, Object, ObjectData, PropertyMap,
+        IndexedProperties, JsObject, NativeObject, Object, ObjectData, ObjectStorage, PropertyMap,
         shape::slot::SlotAttributes,
     },
     property::{Attribute, PropertyKey},
@@ -107,17 +106,24 @@ impl ObjectTemplate {
     /// Create an object from the [`ObjectTemplate`]
     ///
     /// The storage must match the properties provided.
-    pub(crate) fn create<T: NativeObject>(&self, data: T, storage: Vec<JsValue>) -> JsObject {
+    #[inline]
+    pub(crate) fn create<T: NativeObject>(
+        &self,
+        data: T,
+        storage: impl Into<ObjectStorage>,
+    ) -> JsObject {
         let internal_methods = data.internal_methods();
 
-        let mut object = Object {
+        let object = Object {
             data: ObjectData::new(data),
             extensible: true,
-            properties: PropertyMap::new(self.shape.clone().into(), IndexedProperties::default()),
+            properties: PropertyMap {
+                indexed_properties: IndexedProperties::default(),
+                shape: self.shape.clone().into(),
+                storage: storage.into(),
+            },
             private_elements: ThinVec::new(),
         };
-
-        object.properties.storage = storage;
 
         JsObject::from_object_and_vtable(object, internal_methods)
     }
@@ -126,21 +132,24 @@ impl ObjectTemplate {
     ///
     /// The storage must match the properties provided. It does not apply to
     /// the indexed properties.
+    #[inline]
     pub(crate) fn create_with_indexed_properties<T: NativeObject>(
         &self,
         data: T,
-        storage: Vec<JsValue>,
+        storage: impl Into<ObjectStorage>,
         indexed_properties: IndexedProperties,
     ) -> JsObject {
         let internal_methods = data.internal_methods();
-        let mut object = Object {
+        let object = Object {
             data: ObjectData::new(data),
             extensible: true,
-            properties: PropertyMap::new(self.shape.clone().into(), indexed_properties),
+            properties: PropertyMap {
+                indexed_properties,
+                shape: self.shape.clone().into(),
+                storage: storage.into(),
+            },
             private_elements: ThinVec::new(),
         };
-
-        object.properties.storage = storage;
 
         JsObject::from_object_and_vtable(object, internal_methods)
     }

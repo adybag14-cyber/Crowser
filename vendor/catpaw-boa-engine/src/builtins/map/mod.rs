@@ -257,27 +257,22 @@ impl Map {
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/set
     pub(crate) fn set(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
         let value = args.get_or_undefined(1);
-
-        // 1. Let M be the this value.
-        // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
-        let map = this
-            .as_object()
-            .and_then(|o| o.downcast::<OrderedMap<JsValue>>().ok())
-            .ok_or_else(|| {
-                js_error!(TypeError: "method `Map.prototype.set` called on incompatible receiver")
-            })?;
-
-        // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(args.get_or_undefined(0).clone());
-
-        // 4. For each Record { [[Key]], [[Value]] } p of entries, do
-        //    a. If p.[[Key]] is not empty and SameValueZero(p.[[Key]], key) is true, then
-        //       i. Set p.[[Value]] to value.
-        // 5. Let p be the Record { [[Key]]: key, [[Value]]: value }.
-        // 6. Append p to M.[[MapData]].
-        map.borrow_mut().data_mut().insert(key, value.clone());
-
-        // 7. Return M.
+        let key_arg = args.get_or_undefined(0);
+        let ok = this.with_object(|o| {
+            let mut map = o.downcast_mut::<OrderedMap<JsValue>>()?;
+            let key = if key_arg.as_i32().is_some() {
+                key_arg.clone()
+            } else {
+                canonicalize_keyed_collection_key(key_arg.clone())
+            };
+            map.insert(key, value.clone());
+            Some(())
+        });
+        if ok.flatten().is_none() {
+            return Err(js_error!(
+                TypeError: "method `Map.prototype.set` called on incompatible receiver"
+            ));
+        }
         Ok(this.clone())
     }
 
@@ -324,25 +319,23 @@ impl Map {
     /// [spec]: https://tc39.es/ecma262/#sec-map.prototype.delete
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/delete
     pub(crate) fn delete(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        // 1. Let M be the this value.
-        // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
-        let map = this
-            .as_object()
-            .and_then(|o| o.downcast::<OrderedMap<JsValue>>().ok())
-            .ok_or_else(|| {
-                js_error!(TypeError: "method `Map.prototype.delete` called on incompatible receiver")
-            })?;
-
-        // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(args.get_or_undefined(0).clone());
-
-        // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        //    a. If p.[[Key]] is not empty and SameValue(p.[[Key]], key) is true, then
-        //       i. Set p.[[Key]] to empty.
-        //       ii. Set p.[[Value]] to empty.
-        //       iii. Return true.
-        // 5. Return false.
-        Ok(map.borrow_mut().data_mut().remove(&key).is_some().into())
+        let key_arg = args.get_or_undefined(0);
+        let zero = JsValue::new(0);
+        let key = if key_arg.as_number().is_some_and(|n| n == 0.0) {
+            &zero
+        } else {
+            key_arg
+        };
+        let res = this.with_object(|o| {
+            let mut map = o.downcast_mut::<OrderedMap<JsValue>>()?;
+            Some(map.remove(key).is_some())
+        });
+        match res.flatten() {
+            Some(removed) => Ok(removed.into()),
+            None => Err(js_error!(
+                TypeError: "method `Map.prototype.delete` called on incompatible receiver"
+            )),
+        }
     }
 
     /// `Map.prototype.get( key )`
@@ -356,22 +349,23 @@ impl Map {
     /// [spec]: https://tc39.es/ecma262/#sec-map.prototype.get
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/get
     pub(crate) fn get(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        // 1. Let M be the this value.
-        // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
-        let map = this
-            .as_object()
-            .and_then(|o| o.downcast::<OrderedMap<JsValue>>().ok())
-            .ok_or_else(|| {
-                js_error!(TypeError: "method `Map.prototype.get` called on incompatible receiver")
-            })?;
-
-        // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(args.get_or_undefined(0).clone());
-
-        // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        //    a. If p.[[Key]] is not empty and SameValue(p.[[Key]], key) is true, return p.[[Value]].
-        // 5. Return undefined.
-        Ok(map.borrow().data().get(&key).cloned().unwrap_or_default())
+        let key_arg = args.get_or_undefined(0);
+        let zero = JsValue::new(0);
+        let key = if key_arg.as_number().is_some_and(|n| n == 0.0) {
+            &zero
+        } else {
+            key_arg
+        };
+        let res = this.with_object(|o| {
+            let map = o.downcast_ref::<OrderedMap<JsValue>>()?;
+            Some(map.get(key).cloned().unwrap_or_default())
+        });
+        match res.flatten() {
+            Some(val) => Ok(val),
+            None => Err(js_error!(
+                TypeError: "method `Map.prototype.get` called on incompatible receiver"
+            )),
+        }
     }
 
     /// `Map.prototype.clear( )`
@@ -416,24 +410,23 @@ impl Map {
     /// [spec]: https://tc39.es/ecma262/#sec-map.prototype.has
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/has
     pub(crate) fn has(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        // 1. Let M be the this value.
-        // 2. Perform ? RequireInternalSlot(M, [[MapData]]).
-        let map = this
-            .as_object()
-            .and_then(|o| o.downcast::<OrderedMap<JsValue>>().ok())
-            .ok_or_else(|| {
-                js_error!(
-                    TypeError: "method `Map.prototype.has` called on incompatible receiver"
-                )
-            })?;
-
-        // 3. Set key to CanonicalizeKeyedCollectionKey(key).
-        let key = canonicalize_keyed_collection_key(args.get_or_undefined(0).clone());
-
-        // 4. For each Record { [[Key]], [[Value]] } p of M.[[MapData]], do
-        //    a. If p.[[Key]] is not empty and SameValue(p.[[Key]], key) is true, return true.
-        // 5. Return false.
-        Ok(map.borrow().data().contains_key(&key).into())
+        let key_arg = args.get_or_undefined(0);
+        let zero = JsValue::new(0);
+        let key = if key_arg.as_number().is_some_and(|n| n == 0.0) {
+            &zero
+        } else {
+            key_arg
+        };
+        let res = this.with_object(|o| {
+            let map = o.downcast_ref::<OrderedMap<JsValue>>()?;
+            Some(map.contains_key(key))
+        });
+        match res.flatten() {
+            Some(found) => Ok(found.into()),
+            None => Err(js_error!(
+                TypeError: "method `Map.prototype.has` called on incompatible receiver"
+            )),
+        }
     }
 
     /// `Map.prototype.forEach( callbackFn [ , thisArg ] )`

@@ -64,10 +64,11 @@ struct GcConfig {
 impl Default for GcConfig {
     fn default() -> Self {
         Self {
-            // Start at 8MB (matching V8's nursery size) to avoid full stop-the-world
-            // sweeps during realm initialization and medium DOM/component commits.
-            threshold: 8 * 1024 * 1024,
-            used_space_percentage: 60,
+            // Start at 32MB nursery to prevent mid-render stop-the-world GC pauses
+            // during heavy SPA/component workloads; quiescent/discarded tabs still
+            // reclaim immediately via explicit force_collect().
+            threshold: 32 * 1024 * 1024,
+            used_space_percentage: 50,
         }
     }
 }
@@ -240,9 +241,10 @@ impl Collector {
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
             unsafe { Self::finalize(unreachables) };
 
-            // Reuse the tracer's already allocated capacity.
-            let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            // Reuse the tracer's already allocated capacity to catch any node
+            // resurrected by a custom finalizer, skipping already-marked live nodes
+            // and avoiding allocating a discarded dead-node vector.
+            Self::remark_resurrected(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
@@ -415,6 +417,70 @@ impl Collector {
         Unreachables {
             strong: strong_dead,
             weak: pending_ephemerons,
+        }
+    }
+
+    /// Re-mark only nodes that were unmarked before finalization and became
+    /// rooted (resurrected) during finalization.
+    fn remark_resurrected(
+        tracer: &mut Tracer,
+        strongs: &[GcErasedPointer],
+        weaks: &[EphemeronPointer],
+        weak_maps: &[ErasedWeakMapBoxPointer],
+    ) {
+        let mut any_resurrected = false;
+        for node in strongs {
+            // SAFETY: node must be valid as this phase cannot drop any node.
+            let node_ref = unsafe { node.as_ref() };
+            if !node_ref.is_marked() && node_ref.is_rooted() {
+                any_resurrected = true;
+                tracer.enqueue(*node);
+                // SAFETY: all nodes must be valid as this phase cannot drop any node.
+                unsafe {
+                    tracer.trace_until_empty();
+                }
+            }
+        }
+        if !any_resurrected && weaks.is_empty() {
+            return;
+        }
+        if !weaks.is_empty() {
+            let mut pending = Vec::new();
+            for eph in weaks {
+                let eph_ref = unsafe { eph.as_ref() };
+                let header = eph_ref.header();
+                if !header.is_marked() && header.is_rooted() {
+                    header.mark();
+                }
+                if unsafe { !eph_ref.trace(tracer) } {
+                    pending.push(*eph);
+                }
+                unsafe {
+                    tracer.trace_until_empty();
+                }
+            }
+            for w in weak_maps {
+                let node_ref = unsafe { w.as_ref() };
+                unsafe { node_ref.trace(tracer) };
+                unsafe {
+                    tracer.trace_until_empty();
+                }
+            }
+            let mut prev = pending.len();
+            loop {
+                pending.retain_mut(|eph| {
+                    let eph_ref = unsafe { eph.as_ref() };
+                    let keep = unsafe { !eph_ref.trace(tracer) };
+                    unsafe {
+                        tracer.trace_until_empty();
+                    }
+                    keep
+                });
+                if prev == pending.len() {
+                    break;
+                }
+                prev = pending.len();
+            }
         }
     }
 

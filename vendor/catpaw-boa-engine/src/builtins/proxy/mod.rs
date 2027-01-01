@@ -880,6 +880,61 @@ pub(crate) fn proxy_exotic_try_get(
     }
 }
 
+/// Fast ordinary lookup of a handler trap (`get`, `set`, etc.) without
+/// building a `PropertyDescriptor` or allocating a property context.
+/// Returns `Some(Some(callable))` on hit, `Some(None)` if confirmed absent/null/undefined,
+/// or `None` to fall back to `handler.get_method(...)`.
+#[inline]
+fn fast_ordinary_trap(
+    handler: &JsObject,
+    name: &PropertyKey,
+    context: &Context,
+) -> Option<Option<JsObject>> {
+    if !handler.is_ordinary() {
+        return None;
+    }
+    let borrowed = handler.try_borrow().ok()?;
+    if let Some(slot) = borrowed.shape().lookup(name) {
+        if slot.attributes.is_accessor_descriptor() {
+            return None;
+        }
+        let val = borrowed.properties().storage.get(slot.index as usize)?;
+        if val.is_null_or_undefined() {
+            return Some(None);
+        }
+        if let Some(obj) = val.as_object()
+            && obj.is_callable()
+        {
+            return Some(Some(obj));
+        }
+        return None;
+    }
+    let proto = borrowed.shape().prototype()?;
+    let obj_proto = context.intrinsics().constructors().object().prototype();
+    if JsObject::equals(&proto, &obj_proto)
+        && !proto.try_borrow().ok()?.properties().contains_key(name)
+    {
+        return Some(None);
+    }
+    None
+}
+
+/// Returns `true` when `target` is an ordinary object whose own property `key`
+/// is absent or configurable, so Proxy get/set invariant checks are trivially satisfied.
+#[inline]
+fn target_is_absent_or_configurable(target: &JsObject, key: &PropertyKey) -> bool {
+    if !target.is_ordinary() || matches!(key, PropertyKey::Index(_)) {
+        return false;
+    }
+    let Ok(borrowed) = target.try_borrow() else {
+        return false;
+    };
+    match borrowed.shape().lookup(key) {
+        None => true,
+        Some(slot) => slot.attributes.contains(SlotAttributes::CONFIGURABLE),
+    }
+}
+
 /// `10.5.8 [[Get]] ( P, Receiver )`
 ///
 /// More information:
@@ -923,15 +978,24 @@ pub(crate) fn proxy_exotic_get(
     let trap_result = if let Some(result) = direct {
         result?
     } else {
-        let Some(trap) = handler.get_method(js_string!("get"), context)? else {
+        let get_key = PropertyKey::String(js_string!("get"));
+        let trap = match fast_ordinary_trap(&handler, &get_key, context) {
+            Some(opt) => opt,
+            None => handler.get_method(js_string!("get"), context)?,
+        };
+        let Some(trap) = trap else {
             return target.__get__(key, receiver, context);
         };
-        trap.call(
+        trap.call_owned(
             &handler.into(),
-            &[target.clone().into(), key.clone().into(), receiver],
+            [target.clone().into(), key.clone().into(), receiver],
             context,
         )?
     };
+
+    if target_is_absent_or_configurable(&target, key) {
+        return Ok(trap_result);
+    }
 
     // 8. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;
@@ -990,7 +1054,12 @@ pub(crate) fn proxy_exotic_set(
         .try_data()?;
 
     // 5. Let trap be ? GetMethod(handler, "set").
-    let Some(trap) = handler.get_method(js_string!("set"), context)? else {
+    let set_key = PropertyKey::String(js_string!("set"));
+    let trap = match fast_ordinary_trap(&handler, &set_key, context) {
+        Some(opt) => opt,
+        None => handler.get_method(js_string!("set"), context)?,
+    };
+    let Some(trap) = trap else {
         // 6. If trap is undefined, then
         // a. Return ? target.[[Set]](P, V, Receiver).
         return target.__set__(key, value, receiver, context);
@@ -999,9 +1068,9 @@ pub(crate) fn proxy_exotic_set(
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)).
     // 8. If booleanTrapResult is false, return false.
     if !trap
-        .call(
+        .call_owned(
             &handler.into(),
-            &[
+            [
                 target.clone().into(),
                 key.clone().into(),
                 value.clone(),
@@ -1012,6 +1081,10 @@ pub(crate) fn proxy_exotic_set(
         .to_boolean()
     {
         return Ok(false);
+    }
+
+    if target_is_absent_or_configurable(&target, &key) {
+        return Ok(true);
     }
 
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).

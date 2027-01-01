@@ -454,6 +454,21 @@ impl JsObject {
         if let Some(value) = context.try_leaf_callback(self, args) {
             return Ok(value);
         }
+        if !cfg!(feature = "native-backtrace")
+            && let Some(native) = self.downcast_ref::<NativeFunctionObject>()
+            && native.constructor.is_none()
+            && native.realm.as_ref().is_none_or(|r| r == context.realm())
+        {
+            let f = native.f.clone();
+            drop(native);
+            context.check_runtime_limits()?;
+            let outer = context.vm.native_active_function.replace(self.clone());
+            let result = f
+                .call(this, args, context)
+                .map_err(|err| err.inject_realm(context.realm().clone()));
+            context.vm.native_active_function = outer;
+            return result;
+        }
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();

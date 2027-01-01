@@ -1,16 +1,26 @@
 //! Implements a set type that preserves insertion order.
 
-use crate::{JsData, JsValue, builtins::map::ordered_map::MapKey, object::JsObject};
+use crate::{
+    JsData, JsValue,
+    builtins::map::ordered_map::{MapKey, MixingBuildHasher},
+    object::JsObject,
+};
 use boa_gc::{Finalize, Trace, custom_trace};
 use indexmap::IndexSet;
 use std::fmt::Debug;
 
 /// A type wrapping `indexmap::IndexSet`
-#[derive(Default, Clone, Finalize, JsData)]
+#[derive(Clone, Finalize, JsData)]
 pub struct OrderedSet {
-    inner: IndexSet<MapKey>,
+    inner: IndexSet<MapKey, MixingBuildHasher>,
     lock: u32,
     empty_count: usize,
+}
+
+impl Default for OrderedSet {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 unsafe impl Trace for OrderedSet {
@@ -33,14 +43,18 @@ impl OrderedSet {
     /// Creates a new empty `OrderedSet`.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: IndexSet::with_hasher(MixingBuildHasher),
+            lock: 0,
+            empty_count: 0,
+        }
     }
 
     /// Creates a new empty `OrderedSet` with the specified capacity.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            inner: IndexSet::with_capacity(capacity),
+            inner: IndexSet::with_capacity_and_hasher(capacity, MixingBuildHasher),
             lock: 0,
             empty_count: 0,
         }

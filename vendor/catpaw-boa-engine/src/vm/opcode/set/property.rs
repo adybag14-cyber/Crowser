@@ -225,7 +225,7 @@ impl Operation for SetPropertyByName {
 
 /// Call only when the receiver is the base object. A hole, a read-only
 /// element or a value requiring conversion must use ordinary assignment.
-#[inline]
+#[inline(always)]
 pub(crate) fn write_indexed(
     base: &crate::JsValue,
     key: &crate::JsValue,
@@ -245,6 +245,214 @@ pub(crate) fn write_indexed(
             crate::builtins::typed_array::TypedArray::register_write(array, index, number)
         })
     }) == Some(true)
+}
+
+#[inline]
+fn indexed_is_empty(indexed: &crate::object::IndexedProperties) -> bool {
+    match indexed {
+        crate::object::IndexedProperties::DenseI32(v) => v.is_empty(),
+        crate::object::IndexedProperties::DenseF64(v) => v.is_empty(),
+        crate::object::IndexedProperties::DenseElement(v) => v.is_empty(),
+        crate::object::IndexedProperties::SparseElement(m) => m.is_empty(),
+        crate::object::IndexedProperties::SparseProperty(m) => m.is_empty(),
+    }
+}
+
+/// Fast path for appending `arr[arr.length] = value` on an extensible dense
+/// Array whose prototype chain has no indexed properties and writable `length`.
+#[inline]
+pub(crate) fn append_indexed_dense(
+    base: &crate::JsValue,
+    key: &crate::JsValue,
+    input: &crate::JsValue,
+    realm: &crate::realm::Realm,
+) -> bool {
+    let Some(index) = key.as_i32().and_then(|n| u32::try_from(n).ok()) else {
+        return false;
+    };
+    if index >= i32::MAX as u32 {
+        return false;
+    }
+    base.with_object(|array| {
+        if !array.is_array() {
+            return false;
+        }
+        let array_proto = realm.intrinsics().constructors().array().prototype();
+        let object_proto = realm.intrinsics().constructors().object().prototype();
+        let mut data = match array.try_borrow_mut() {
+            Ok(d) => d,
+            Err(_) => return false,
+        };
+        if !data.extensible {
+            return false;
+        }
+        // Verify canonical prototype chain Array.prototype -> Object.prototype -> null
+        // with no indexed properties on either prototype.
+        let Some(p1) = data.shape().prototype() else {
+            return false;
+        };
+        if !crate::JsObject::equals(&p1, &array_proto) {
+            return false;
+        }
+        {
+            let Ok(b1) = p1.try_borrow() else {
+                return false;
+            };
+            if !indexed_is_empty(&b1.properties().indexed_properties) {
+                return false;
+            }
+            let Some(p2) = b1.shape().prototype() else {
+                return false;
+            };
+            if !crate::JsObject::equals(&p2, &object_proto) {
+                return false;
+            }
+            let Ok(b2) = p2.try_borrow() else {
+                return false;
+            };
+            if !indexed_is_empty(&b2.properties().indexed_properties)
+                || b2.shape().prototype().is_some()
+            {
+                return false;
+            }
+        }
+        let props = data.properties_mut();
+        let Some(len_slot) = props.shape.lookup(&crate::string::StaticJsStrings::LENGTH.into())
+        else {
+            return false;
+        };
+        if len_slot.index != 0 || !len_slot.attributes.contains(SlotAttributes::WRITABLE) {
+            return false;
+        }
+        let cur_len = match props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok()) {
+            Some(n) => n,
+            None => return false,
+        };
+        if cur_len != index {
+            return false;
+        }
+        match &mut props.indexed_properties {
+            crate::object::IndexedProperties::DenseI32(v) if v.len() as u32 == index => {
+                if let Some(n) = input.as_i32() {
+                    v.push(n);
+                } else {
+                    let mut elems = thin_vec::ThinVec::with_capacity(v.len() + 1);
+                    for &x in v.iter() {
+                        elems.push(crate::JsValue::from(x));
+                    }
+                    elems.push(input.clone());
+                    props.indexed_properties =
+                        crate::object::IndexedProperties::DenseElement(elems);
+                }
+            }
+            crate::object::IndexedProperties::DenseElement(v) if v.len() as u32 == index => {
+                v.push(input.clone());
+            }
+            crate::object::IndexedProperties::DenseF64(v) if v.len() as u32 == index => {
+                if let Some(n) = input.as_number() {
+                    v.push(n);
+                } else {
+                    let mut elems = thin_vec::ThinVec::with_capacity(v.len() + 1);
+                    for &x in v.iter() {
+                        elems.push(crate::JsValue::from(x));
+                    }
+                    elems.push(input.clone());
+                    props.indexed_properties =
+                        crate::object::IndexedProperties::DenseElement(elems);
+                }
+            }
+            _ => return false,
+        }
+        props.storage[0] = ((index + 1) as i32).into();
+        true
+    }) == Some(true)
+}
+
+/// Fast path for `arr.push(value)` on an extensible dense Array with clean
+/// prototypes and writable `length`. Returns the new length on success.
+#[inline]
+pub(crate) fn push_indexed_dense(
+    base: &crate::JsValue,
+    input: &crate::JsValue,
+    realm: &crate::realm::Realm,
+) -> Option<crate::JsValue> {
+    base.with_object(|array| {
+        if !array.is_array() {
+            return None;
+        }
+        let array_proto = realm.intrinsics().constructors().array().prototype();
+        let object_proto = realm.intrinsics().constructors().object().prototype();
+        let mut data = array.try_borrow_mut().ok()?;
+        if !data.extensible {
+            return None;
+        }
+        let p1 = data.shape().prototype()?;
+        if !crate::JsObject::equals(&p1, &array_proto) {
+            return None;
+        }
+        {
+            let b1 = p1.try_borrow().ok()?;
+            if !indexed_is_empty(&b1.properties().indexed_properties) {
+                return None;
+            }
+            let p2 = b1.shape().prototype()?;
+            if !crate::JsObject::equals(&p2, &object_proto) {
+                return None;
+            }
+            let b2 = p2.try_borrow().ok()?;
+            if !indexed_is_empty(&b2.properties().indexed_properties)
+                || b2.shape().prototype().is_some()
+            {
+                return None;
+            }
+        }
+        let props = data.properties_mut();
+        let len_slot = props
+            .shape
+            .lookup(&crate::string::StaticJsStrings::LENGTH.into())?;
+        if len_slot.index != 0 || !len_slot.attributes.contains(SlotAttributes::WRITABLE) {
+            return None;
+        }
+        let cur_len = props.storage[0].as_i32().and_then(|n| u32::try_from(n).ok())?;
+        if cur_len >= i32::MAX as u32 {
+            return None;
+        }
+        match &mut props.indexed_properties {
+            crate::object::IndexedProperties::DenseI32(v) if v.len() as u32 == cur_len => {
+                if let Some(n) = input.as_i32() {
+                    v.push(n);
+                } else {
+                    let mut elems = thin_vec::ThinVec::with_capacity(v.len() + 1);
+                    for &x in v.iter() {
+                        elems.push(crate::JsValue::from(x));
+                    }
+                    elems.push(input.clone());
+                    props.indexed_properties =
+                        crate::object::IndexedProperties::DenseElement(elems);
+                }
+            }
+            crate::object::IndexedProperties::DenseElement(v) if v.len() as u32 == cur_len => {
+                v.push(input.clone());
+            }
+            crate::object::IndexedProperties::DenseF64(v) if v.len() as u32 == cur_len => {
+                if let Some(n) = input.as_number() {
+                    v.push(n);
+                } else {
+                    let mut elems = thin_vec::ThinVec::with_capacity(v.len() + 1);
+                    for &x in v.iter() {
+                        elems.push(crate::JsValue::from(x));
+                    }
+                    elems.push(input.clone());
+                    props.indexed_properties =
+                        crate::object::IndexedProperties::DenseElement(elems);
+                }
+            }
+            _ => return None,
+        }
+        let new_len: crate::JsValue = ((cur_len + 1) as i32).into();
+        props.storage[0] = new_len.clone();
+        Some(new_len)
+    })?
 }
 
 /// `SetPropertyByValue` implements the Opcode Operation for `Opcode::SetPropertyByValue`

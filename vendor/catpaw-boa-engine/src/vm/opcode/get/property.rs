@@ -135,6 +135,74 @@ impl Operation for PrepareNamedCall {
     const COST: u8 = 8;
 }
 
+fn invoke_method_fast(
+    this: JsValue,
+    method: JsValue,
+    arg: Option<JsValue>,
+    context: &mut Context,
+) -> JsResult<()> {
+    if let Some(object) = method.as_object() {
+        if !cfg!(any(
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace"
+        )) && context.vm.journal.is_none()
+            && (context.deadline.is_none()
+                || context.deadline_countdown >= crate::vm::leaf::MAX_LEAF_STEPS)
+            && let Some(func) = object.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+            && let Some(program) = func
+                .codeblock()
+                .leaf
+                .get_or_init(|| crate::vm::leaf::Program::decode(func.codeblock()))
+                .as_ref()
+        {
+            context.check_runtime_limits()?;
+            let slice: &[JsValue] = match &arg {
+                Some(a) => std::slice::from_ref(a),
+                None => &[],
+            };
+            if let Some((result, used)) =
+                program.evaluate_fast(func.codeblock(), func.realm(), slice)
+            {
+                if context.deadline.is_some() {
+                    context.deadline_countdown -= used;
+                }
+                context.vm.stack.push(result);
+                context.vm.set_return_value(JsValue::undefined());
+                return Ok(());
+            }
+        }
+        if let Some(native_fn) =
+            object.downcast_ref::<crate::native_function::NativeFunctionObject>()
+            && native_fn.constructor.is_none()
+            && native_fn
+                .realm
+                .as_ref()
+                .is_none_or(|r| r == context.realm())
+        {
+            let f = native_fn.f.clone();
+            drop(native_fn);
+            context.check_runtime_limits()?;
+            let slice: &[JsValue] = match &arg {
+                Some(a) => std::slice::from_ref(a),
+                None => &[],
+            };
+            let result = f.call(&this, slice, context)?;
+            context.vm.stack.push(result);
+            return Ok(());
+        }
+    }
+    context.vm.stack.push(this);
+    context.vm.stack.push(method);
+    let argc = if let Some(a) = arg {
+        context.vm.stack.push(a);
+        1u8
+    } else {
+        0u8
+    };
+    crate::vm::opcode::Call::operation(argc.into(), context)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InvokeNamed;
 
@@ -144,8 +212,9 @@ impl InvokeNamed {
         (receiver, index): (RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        prepare_method(receiver, index, context)?;
-        crate::vm::opcode::Call::operation(0u8.into(), context)
+        let this = context.vm.get_register(receiver.into()).clone();
+        let method = read_by_name::<false>(receiver, receiver, index, context)?;
+        invoke_method_fast(this, method, None, context)
     }
 }
 impl Operation for InvokeNamed {
@@ -163,10 +232,10 @@ impl InvokeNamedArg {
         (receiver, index, arg): (RegisterOperand, IndexOperand, RegisterOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        prepare_method(receiver, index, context)?;
+        let this = context.vm.get_register(receiver.into()).clone();
+        let method = read_by_name::<false>(receiver, receiver, index, context)?;
         let value = context.vm.get_register(arg.into()).clone();
-        context.vm.stack.push(value);
-        crate::vm::opcode::Call::operation(1u8.into(), context)
+        invoke_method_fast(this, method, Some(value), context)
     }
 }
 impl Operation for InvokeNamedArg {
@@ -177,7 +246,7 @@ impl Operation for InvokeNamedArg {
 
 /// A nonnegative integer is already a property key. No accessors,
 /// conversions or prototype queries are permitted in this routine.
-#[inline]
+#[inline(always)]
 pub(crate) fn read_indexed(base: &JsValue, key: &JsValue) -> Option<JsValue> {
     let index = u32::try_from(key.as_i32()?).ok()?;
     base.with_object(|array| {
