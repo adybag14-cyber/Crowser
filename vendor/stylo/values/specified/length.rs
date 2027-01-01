@@ -1614,6 +1614,12 @@ impl EqualsPercentage for LengthPercentage {
     fn equals_percentage(&self, v: CSSFloat) -> bool {
         match *self {
             LengthPercentage::Percentage(p) => p.get() == v,
+            // Preserve the percentage hint: a length-hinted percentage
+            // cannot be resolved to a bare number without a layout basis.
+            LengthPercentage::Calc(ref calc) => matches!(
+                &calc.0.node,
+                CalcNode::Leaf(super::calc::Leaf::Percentage(p)) if p.get() == v
+            ),
             _ => false,
         }
     }

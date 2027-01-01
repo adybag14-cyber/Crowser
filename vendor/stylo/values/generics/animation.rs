@@ -64,7 +64,7 @@ impl<T: ToCss + Zero> ToCss for AnimationDuration<T> {
     {
         match *self {
             Self::Auto => {
-                if crate::pref!("layout.css.scroll-driven-animations.enabled") {
+                if crate::pref!("layout.css.scroll-driven-animations.enabled", servo = true) {
                     dest.write_str("auto")
                 } else {
                     Self::Time(T::zero()).to_css(dest)
@@ -80,7 +80,7 @@ impl<T: ToTyped + Zero> ToTyped for AnimationDuration<T> {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
         match *self {
             Self::Auto => {
-                if crate::pref!("layout.css.scroll-driven-animations.enabled") {
+                if crate::pref!("layout.css.scroll-driven-animations.enabled", servo = true) {
                     dest.push(TypedValue::Keyword(KeywordValue(CssString::from("auto"))));
                     Ok(())
                 } else {
@@ -360,4 +360,26 @@ impl<LengthPercent: ToCss + EqualsPercentage> ToCss for AnimationRangeEnd<Length
     {
         to_css_with_default(&self.0, dest, 1.0)
     }
+}
+
+/// Unlike an activation range boundary, an active range boundary may defer
+/// to the corresponding activation boundary, even when that is not normal.
+#[derive(
+    Clone,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[typed(todo_derive_fields)]
+pub enum ActiveRange<R> {
+    /// Follow the activation boundary.
+    Auto,
+    /// An explicit range boundary.
+    Range(R),
 }

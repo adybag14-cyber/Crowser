@@ -168,14 +168,15 @@ pub fn mix_many(
     items: impl IntoIterator<Item = ColorMixItem>,
     flags: ColorMixFlags,
 ) -> AbsoluteColor {
-    let items = items.into_iter().collect::<ColorMixItemList<_>>();
+    let mut items = items.into_iter().collect::<ColorMixItemList<_>>();
 
+    let all_legacy = items.iter().all(|item| item.color.is_legacy_syntax());
     // Convert a mix result into the syntax required by the flags:
     // - modern syntax when requested (converting legacy spaces like hsl/hwb to srgb), otherwise;
     // - legacy srgb when every mixed color used legacy syntax.
     let finalize = |result: AbsoluteColor| -> AbsoluteColor {
         if flags.contains(ColorMixFlags::RESULT_IN_MODERN_SYNTAX) {
-            if result.is_legacy_syntax() {
+            if result.is_legacy_syntax() && !result.has_missing_component() {
                 // If the result *MUST* be in modern syntax, then make sure it is in a color space
                 // that allows the modern syntax. So hsl and hwb will be converted to srgb.
                 let mut srgb = result.to_color_space(ColorSpace::Srgb);
@@ -184,7 +185,7 @@ pub fn mix_many(
             } else {
                 result
             }
-        } else if items.iter().all(|item| item.color.is_legacy_syntax()) {
+        } else if all_legacy {
             result.into_srgb_legacy()
         } else {
             result
@@ -203,9 +204,14 @@ pub fn mix_many(
         // https://drafts.csswg.org/css-color-5/#color-mix-percent-norm
         let sum: f32 = items.iter().map(|item| item.weight).sum();
         if sum == 0.0 {
-            return finalize(AbsoluteColor::TRANSPARENT_BLACK.to_color_space(interpolation.space));
-        }
-        if (sum - 1.0).abs() > f32::EPSILON {
+            // Zero total weight means equal contributions with zero
+            // resulting opacity. The channels remain observable in RCS.
+            let equal = 1.0 / items.len() as f32;
+            for item in &mut items {
+                item.weight = equal;
+            }
+            alpha_multiplier = 0.0;
+        } else if (sum - 1.0).abs() > f32::EPSILON {
             weight_scale = 1.0 / sum;
             if sum < 1.0 {
                 alpha_multiplier = sum;
@@ -215,7 +221,7 @@ pub fn mix_many(
 
     // We can unwrap here, because we already checked for no items.
     let (first, rest) = items.split_first().unwrap();
-    let mut accumulated_color = convert_for_mix(&first.color, interpolation.space);
+    let mut accumulated_color = first.color.to_interpolation_space(interpolation.space);
     let mut accumulated_weight = first.weight * weight_scale;
 
     for item in rest {
@@ -225,7 +231,7 @@ pub fn mix_many(
             // If both are 0, this fold doesn't contribute anything to the result.
             continue;
         }
-        let right = convert_for_mix(&item.color, interpolation.space);
+        let right = item.color.to_interpolation_space(interpolation.space);
 
         let (left_weight, right_weight) = if normalize {
             (accumulated_weight / combined, weight / combined)
@@ -298,71 +304,106 @@ impl ComponentMixOutcome {
 }
 
 impl AbsoluteColor {
-    /// Calculate the flags that should be carried forward a color before converting
-    /// it to the interpolation color space according to:
-    /// <https://drafts.csswg.org/css-color-4/#interpolation-missing>
-    fn carry_forward_analogous_missing_components(&mut self, source: &AbsoluteColor) {
+    /// CSS Color 4 §13.4 and Color 5 §4. Both interpolation and relative
+    /// colors carry analogous components through color space conversion.
+    /// A same-space operation preserves even an explicitly specified
+    /// powerless hue.
+    pub(crate) fn to_interpolation_space(&self, space: ColorSpace) -> Self {
+        if space == self.color_space {
+            return *self;
+        }
+        let missing = self.analogous_missing_components(space);
+        let mut source = *self;
+        source.remove_powerless_hue();
+        let mut result = source.to_color_space(space);
+        result.remove_powerless_hue();
+        result.flags |= missing;
+        result
+    }
+
+    fn analogous_missing_components(&self, space: ColorSpace) -> ColorFlags {
         use ColorFlags as F;
-        use ColorSpace as S;
-
-        if source.color_space == self.color_space {
-            return;
+        #[derive(PartialEq)]
+        enum Channel {
+            Red,
+            Green,
+            Blue,
+            Lightness,
+            Chroma,
+            Hue,
+            A,
+            B,
+            White,
+            Black,
         }
-
-        // Reds             r, x
-        // Greens           g, y
-        // Blues            b, z
-        if source.color_space.is_rgb_or_xyz_like() && self.color_space.is_rgb_or_xyz_like() {
-            return;
-        }
-
-        // Lightness        L
-        if matches!(source.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch) {
-            if matches!(self.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch) {
-                self.flags |= source.flags & F::C0_IS_NONE;
-            } else if matches!(self.color_space, S::Hsl) && source.flags.contains(F::C0_IS_NONE) {
-                self.flags.insert(F::C2_IS_NONE)
+        fn channels(space: ColorSpace) -> [Channel; 3] {
+            use Channel::*;
+            match space {
+                ColorSpace::Hsl => [Hue, Chroma, Lightness],
+                ColorSpace::Hwb => [Hue, White, Black],
+                ColorSpace::Lch | ColorSpace::Oklch => [Lightness, Chroma, Hue],
+                ColorSpace::Lab | ColorSpace::Oklab => [Lightness, A, B],
+                _ => [Red, Green, Blue], // including the analogous X, Y and Z
             }
-        } else if matches!(source.color_space, S::Hsl)
-            && matches!(self.color_space, S::Lab | S::Lch | S::Oklab | S::Oklch)
-            && source.flags.contains(F::C2_IS_NONE)
-        {
-            self.flags.insert(F::C0_IS_NONE)
         }
 
-        // Colorfulness     C, S
-        if matches!(source.color_space, S::Hsl | S::Lch | S::Oklch)
-            && matches!(self.color_space, S::Hsl | S::Lch | S::Oklch)
+        let flags = [F::C0_IS_NONE, F::C1_IS_NONE, F::C2_IS_NONE];
+        let mut missing = self.flags & F::ALPHA_IS_NONE;
+        if !self
+            .flags
+            .intersects(F::C0_IS_NONE | F::C1_IS_NONE | F::C2_IS_NONE)
         {
-            self.flags |= source.flags & F::C1_IS_NONE;
+            return missing;
         }
-
-        // Hue              H
-        if matches!(source.color_space, S::Hsl | S::Hwb) {
-            if matches!(self.color_space, S::Hsl | S::Hwb) {
-                self.flags |= source.flags & F::C0_IS_NONE;
-            } else if matches!(self.color_space, S::Lch | S::Oklch)
-                && source.flags.contains(F::C0_IS_NONE)
-            {
-                self.flags.insert(F::C2_IS_NONE)
+        let src = channels(self.color_space);
+        let dst = channels(space);
+        let mut unmatched_src = F::C0_IS_NONE | F::C1_IS_NONE | F::C2_IS_NONE;
+        let mut unmatched_dst = unmatched_src;
+        for (i, channel) in src.iter().enumerate() {
+            if let Some(j) = dst.iter().position(|other| other == channel) {
+                missing.set(flags[j], self.flags.contains(flags[i]));
+                unmatched_src.remove(flags[i]);
+                unmatched_dst.remove(flags[j]);
             }
-        } else if matches!(source.color_space, S::Lch | S::Oklch) {
-            if matches!(self.color_space, S::Hsl | S::Hwb) {
-                if source.flags.contains(F::C2_IS_NONE) {
-                    self.flags.insert(F::C0_IS_NONE)
+        }
+        // The remaining channels form one analogous set. For example, Lab
+        // with both a and b missing carries both C and H to LCH.
+        if self.flags.contains(unmatched_src) {
+            missing |= unmatched_dst;
+        }
+        missing
+    }
+
+    /// Apply the space-specific tolerances only during conversion. Avoid
+    /// amplifying near-neutral conversion noise in channel arithmetic.
+    fn remove_powerless_hue(&mut self) {
+        use ColorSpace::*;
+        let c = &mut self.components;
+        let epsilon = match self.color_space {
+            Hsl => 0.001,
+            Lch => 0.0015,
+            Oklch => 0.000004,
+            Hwb if c.1 + c.2 >= 99.999 => {
+                if c.1 + c.2 < 100.0 {
+                    c.2 = 100.0 - c.1;
                 }
-            } else if matches!(self.color_space, S::Lch | S::Oklch) {
-                self.flags |= source.flags & F::C2_IS_NONE;
+                c.0 = 0.0;
+                self.flags.insert(ColorFlags::C0_IS_NONE);
+                return;
+            },
+            _ => return,
+        };
+        if c.1 <= epsilon {
+            if c.1 > 0.0 {
+                c.1 = 0.0;
             }
-        }
-
-        // Opponent         a, a
-        // Opponent         b, b
-        if matches!(source.color_space, S::Lab | S::Oklab)
-            && matches!(self.color_space, S::Lab | S::Oklab)
-        {
-            self.flags |= source.flags & F::C1_IS_NONE;
-            self.flags |= source.flags & F::C2_IS_NONE;
+            if self.color_space == Hsl {
+                c.0 = 0.0;
+                self.flags.insert(ColorFlags::C0_IS_NONE);
+            } else {
+                c.2 = 0.0;
+                self.flags.insert(ColorFlags::C2_IS_NONE);
+            }
         }
     }
 }
@@ -402,12 +443,6 @@ fn mix_with_weights(
     let mut result = AbsoluteColor::new(color_space, result[0], result[1], result[2], result[3]);
     result.flags = result_flags;
     result
-}
-
-fn convert_for_mix(color: &AbsoluteColor, color_space: ColorSpace) -> AbsoluteColor {
-    let mut converted = color.to_color_space(color_space);
-    converted.carry_forward_analogous_missing_components(color);
-    converted
 }
 
 fn interpolate_premultiplied_component(

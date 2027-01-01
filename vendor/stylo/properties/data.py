@@ -645,6 +645,7 @@ class Longhand(Property):
                 "RuleBreak",
                 "RuleVisibilityItems",
                 "RuleOverlap",
+                "ScrollMarkerGroup",
                 "BreakWithin",
                 "BackgroundRepeat",
                 "BorderImageRepeat",

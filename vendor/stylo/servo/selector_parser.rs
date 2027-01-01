@@ -43,17 +43,29 @@ pub enum PseudoElement {
     After = 0,
     Before,
     Selection,
-    // If/when :first-letter is added, update is_first_letter accordingly.
-
-    // If/when :first-line is added, update is_first_line accordingly.
-
-    // If/when ::first-letter or ::first-line are added, adjust our
-    // property_restriction implementation to do property filtering for them.
-    // Also, make sure the UA sheet has the !important rules some of the
-    // APPLIES_TO_PLACEHOLDER properties expect!
     FirstLetter,
 
     // Non-eager pseudos.
+    FirstLine,
+    ViewTransition,
+    ScrollMarker,
+    ScrollMarkerGroup,
+    Checkmark,
+    PickerIcon,
+    TargetText,
+    SpellingError,
+    GrammarError,
+    SearchText,
+    ScrollButtonUp,
+    ScrollButtonDown,
+    ScrollButtonLeft,
+    ScrollButtonRight,
+    ScrollButtonBlockStart,
+    ScrollButtonInlineStart,
+    ScrollButtonBlockEnd,
+    ScrollButtonInlineEnd,
+    ScrollButtonAll,
+    PickerSelect,
     Backdrop,
     DetailsContent,
     Marker,
@@ -97,6 +109,26 @@ impl ToCss for PseudoElement {
             Selection => "::selection",
             FirstLetter => "::first-letter",
             Backdrop => "::backdrop",
+            FirstLine => "::first-line",
+            ViewTransition => "::view-transition",
+            ScrollMarker => "::scroll-marker",
+            ScrollMarkerGroup => "::scroll-marker-group",
+            Checkmark => "::checkmark",
+            PickerIcon => "::picker-icon",
+            TargetText => "::target-text",
+            SpellingError => "::spelling-error",
+            GrammarError => "::grammar-error",
+            SearchText => "::search-text",
+            ScrollButtonUp => "::scroll-button(up)",
+            ScrollButtonDown => "::scroll-button(down)",
+            ScrollButtonLeft => "::scroll-button(left)",
+            ScrollButtonRight => "::scroll-button(right)",
+            ScrollButtonBlockStart => "::scroll-button(block-start)",
+            ScrollButtonInlineStart => "::scroll-button(inline-start)",
+            ScrollButtonBlockEnd => "::scroll-button(block-end)",
+            ScrollButtonInlineEnd => "::scroll-button(inline-end)",
+            ScrollButtonAll => "::scroll-button(*)",
+            PickerSelect => "::picker(select)",
             DetailsContent => "::details-content",
             Marker => "::marker",
             ColorSwatch => "::color-swatch",
@@ -119,6 +151,14 @@ impl ToCss for PseudoElement {
 }
 
 impl ::selectors::parser::PseudoElement for PseudoElement {
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        self.is_scroll_button() || matches!(self, Self::ScrollMarker | Self::ScrollMarkerGroup)
+    }
+
+    fn specificity_count(&self) -> u32 {
+        u32::from(*self != Self::ScrollButtonAll)
+    }
+
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent)
     }
@@ -143,7 +183,7 @@ impl PseudoElement {
 
     /// An array of `None`, one per pseudo-element.
     pub fn pseudo_none_array<T>() -> [Option<T>; PSEUDO_COUNT] {
-        Default::default()
+        [const { None }; PSEUDO_COUNT]
     }
 
     /// Creates a pseudo-element from an eager index.
@@ -201,7 +241,7 @@ impl PseudoElement {
     /// Whether the current pseudo element is :first-line
     #[inline]
     pub fn is_first_line(&self) -> bool {
-        false
+        *self == Self::FirstLine
     }
 
     /// Whether this pseudo-element is representing the color swatch
@@ -256,6 +296,26 @@ impl PseudoElement {
             | PseudoElement::FirstLetter
             | PseudoElement::Selection => PseudoElementCascadeType::Eager,
             PseudoElement::Backdrop
+            | PseudoElement::FirstLine
+            | PseudoElement::ViewTransition
+            | PseudoElement::ScrollMarker
+            | PseudoElement::ScrollMarkerGroup
+            | PseudoElement::Checkmark
+            | PseudoElement::PickerIcon
+            | PseudoElement::TargetText
+            | PseudoElement::SpellingError
+            | PseudoElement::GrammarError
+            | PseudoElement::SearchText
+            | PseudoElement::ScrollButtonUp
+            | PseudoElement::ScrollButtonDown
+            | PseudoElement::ScrollButtonLeft
+            | PseudoElement::ScrollButtonRight
+            | PseudoElement::ScrollButtonBlockStart
+            | PseudoElement::ScrollButtonInlineStart
+            | PseudoElement::ScrollButtonBlockEnd
+            | PseudoElement::ScrollButtonInlineEnd
+            | PseudoElement::ScrollButtonAll
+            | PseudoElement::PickerSelect
             | PseudoElement::ColorSwatch
             | PseudoElement::FileSelectorButton
             | PseudoElement::Marker
@@ -291,6 +351,7 @@ impl PseudoElement {
     #[inline]
     pub fn property_restriction(&self) -> Option<PropertyFlags> {
         Some(match self {
+            PseudoElement::FirstLine => PropertyFlags::APPLIES_TO_FIRST_LINE,
             PseudoElement::FirstLetter => PropertyFlags::APPLIES_TO_FIRST_LETTER,
             PseudoElement::Marker if crate::pref!("layout.css.marker.restricted") => {
                 PropertyFlags::APPLIES_TO_MARKER
@@ -319,16 +380,31 @@ impl PseudoElement {
         false
     }
 
+    fn is_scroll_button(&self) -> bool {
+        matches!(
+            self,
+            Self::ScrollButtonAll
+                | Self::ScrollButtonUp
+                | Self::ScrollButtonDown
+                | Self::ScrollButtonLeft
+                | Self::ScrollButtonRight
+                | Self::ScrollButtonBlockStart
+                | Self::ScrollButtonInlineStart
+                | Self::ScrollButtonBlockEnd
+                | Self::ScrollButtonInlineEnd
+        )
+    }
+
     /// Whether this pseudo-element takes an argument.
     #[inline]
     pub fn has_argument(&self) -> bool {
-        false
+        self.is_scroll_button() || *self == Self::PickerSelect
     }
 
     /// Whether this pseudo-element is the ::target-text pseudo.
     #[inline]
     pub fn is_target_text(&self) -> bool {
-        false
+        *self == Self::TargetText
     }
 
     /// Whether this is a highlight pseudo-element that is styled lazily during
@@ -425,7 +501,11 @@ impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
     fn is_user_action_state(&self) -> bool {
         matches!(
             *self,
-            NonTSPseudoClass::Active | NonTSPseudoClass::Hover | NonTSPseudoClass::Focus
+            NonTSPseudoClass::Active
+                | NonTSPseudoClass::Hover
+                | NonTSPseudoClass::Focus
+                | NonTSPseudoClass::Enabled
+                | NonTSPseudoClass::Disabled
         )
     }
 
@@ -743,6 +823,35 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         Ok(pseudo_class)
     }
 
+    fn parse_functional_pseudo_element(
+        &self,
+        name: CowRcStr<'i>,
+        args: &mut CssParser<'i>,
+    ) -> Result<PseudoElement, ParseError> {
+        use self::PseudoElement::*;
+        if name.eq_ignore_ascii_case("picker") {
+            args.expect_ident_matching("select")?;
+            return Ok(PickerSelect);
+        }
+        if !name.eq_ignore_ascii_case("scroll-button") {
+            return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+        }
+        if args.try_parse(|p| p.expect_delim('*')).is_ok() {
+            return Ok(ScrollButtonAll);
+        }
+        Ok(match_ignore_ascii_case! { args.expect_ident()?,
+            "up" => ScrollButtonUp,
+            "down" => ScrollButtonDown,
+            "left" => ScrollButtonLeft,
+            "right" => ScrollButtonRight,
+            "block-start" => ScrollButtonBlockStart,
+            "inline-start" => ScrollButtonInlineStart,
+            "block-end" => ScrollButtonBlockEnd,
+            "inline-end" => ScrollButtonInlineEnd,
+            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
+        })
+    }
+
     fn parse_pseudo_element(&self, name: CowRcStr<'i>) -> Result<PseudoElement, ParseError> {
         use self::PseudoElement::*;
         let pseudo_element = match_ignore_ascii_case! { &name,
@@ -752,6 +861,16 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "selection" => Selection,
             "file-selector-button" => FileSelectorButton,
             "first-letter" => FirstLetter,
+            "first-line" => FirstLine,
+            "view-transition" => ViewTransition,
+            "scroll-marker" => ScrollMarker,
+            "scroll-marker-group" => ScrollMarkerGroup,
+            "checkmark" => Checkmark,
+            "picker-icon" => PickerIcon,
+            "target-text" => TargetText,
+            "spelling-error" => SpellingError,
+            "grammar-error" => GrammarError,
+            "search-text" => SearchText,
             "marker" => Marker,
             "details-content" => DetailsContent,
             "color-swatch" => ColorSwatch,

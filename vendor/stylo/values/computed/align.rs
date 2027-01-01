@@ -59,6 +59,24 @@ impl JustifyItems {
     }
 }
 
+// Keep layout's existing FLEX_START and FLEX_END representations. Only
+// specified values distinguish the legacy flex-* aliases from flow-*.
+impl ToComputedValue for specified::align::AlignFlags {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, _: &Context) -> Self {
+        match self.value() {
+            Self::LEGACY_FLEX_START => self.with_value(Self::FLEX_START),
+            Self::LEGACY_FLEX_END => self.with_value(Self::FLEX_END),
+            _ => *self,
+        }
+    }
+
+    fn from_computed_value(computed: &Self) -> Self {
+        *computed
+    }
+}
+
 impl ToComputedValue for specified::JustifyItems {
     type ComputedValue = JustifyItems;
 
@@ -67,7 +85,7 @@ impl ToComputedValue for specified::JustifyItems {
         use crate::values::specified::align;
         let specified = *self;
         let computed = if (self.0).0 != align::AlignFlags::LEGACY {
-            *self
+            Self(self.0.to_computed_value(_context))
         } else {
             // If the inherited value of `justify-items` includes the
             // `legacy` keyword, `legacy` computes to the inherited value, but

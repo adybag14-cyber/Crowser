@@ -222,8 +222,8 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.0.get_position();
         self.1.size(taffy::Size {
-            width: convert::min_size(&position_styles.min_width),
-            height: convert::min_size(&position_styles.min_height),
+            width: convert::min_bound(&self.0, &position_styles.min_width, true),
+            height: convert::min_bound(&self.0, &position_styles.min_height, false),
         })
     }
 
@@ -231,8 +231,8 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.0.get_position();
         self.1.size(taffy::Size {
-            width: convert::max_size(&position_styles.max_width),
-            height: convert::max_size(&position_styles.max_height),
+            width: convert::max_bound(&self.0, &position_styles.max_width, true),
+            height: convert::max_bound(&self.0, &position_styles.max_height, false),
         })
     }
 

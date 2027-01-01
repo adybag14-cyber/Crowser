@@ -1387,3 +1387,27 @@ impl ComputeSquaredDistance for ArcSize {
         (*self as i32).compute_squared_distance(&(*other as i32))
     }
 }
+
+/// A rectangular view of the source of a replaced element.
+/// <https://drafts.csswg.org/css-images-4/#the-object-view-box>
+#[derive(
+    Animate, Clone, ComputeSquaredDistance, Debug, MallocSizeOf, PartialEq,
+    SpecifiedValueInfo, ToAnimatedValue, ToComputedValue, ToCss, ToResolvedValue,
+    ToShmem, ToTyped,
+)]
+#[repr(u8)]
+pub enum GenericObjectViewBox<R> {
+    /// Use the whole object.
+    #[animation(error)]
+    None,
+    /// The rectangle to map to the object's content area.
+    #[typed(skip)]
+    Rect(Box<R>),
+}
+
+impl<R> ToAnimatedZero for GenericObjectViewBox<R> {
+    fn to_animated_zero(&self) -> Result<Self, ()> {
+        // As for clip-path, a reference box has no additive identity.
+        Err(())
+    }
+}

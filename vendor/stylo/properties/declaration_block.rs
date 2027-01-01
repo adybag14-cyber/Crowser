@@ -1420,7 +1420,17 @@ where
     property_name.to_css(&mut CssWriter::new(dest))?;
     dest.write_str(": ")?;
 
-    append_declaration_value(dest, appendable_value)?;
+    match appendable_value {
+        #[cfg(feature = "servo")]
+        AppendableValue::Declaration(PropertyDeclaration::Color(color)) => {
+            color.0.serialize_declaration(&mut CssWriter::new(dest))?;
+        },
+        #[cfg(feature = "servo")]
+        AppendableValue::Declaration(PropertyDeclaration::BackgroundColor(color)) => {
+            color.serialize_declaration(&mut CssWriter::new(dest))?;
+        },
+        value => append_declaration_value(dest, value)?,
+    }
 
     if importance.important() {
         dest.write_str(" !important")?;

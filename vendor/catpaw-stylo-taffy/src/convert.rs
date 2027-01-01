@@ -153,6 +153,43 @@ pub fn max_size(val: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
     }
 }
 
+// Taffy's min/max sizes take LengthPercentageAuto, which has no
+// stretch tag. Borrow the equivalent style-owned calc for these bounds.
+#[inline]
+fn stretch_bound(style: &stylo::ComputedValues, horizontal: bool) -> taffy::LengthPercentageAuto {
+    style
+        .stretch_constraint(horizontal)
+        .map_or(taffy::LengthPercentageAuto::AUTO, |lp| {
+            length_percentage(lp).into()
+        })
+}
+
+#[inline]
+pub(crate) fn min_bound(
+    style: &stylo::ComputedValues,
+    val: &stylo::Size,
+    horizontal: bool,
+) -> taffy::LengthPercentageAuto {
+    match val {
+        stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => stretch_bound(style, horizontal),
+        _ => min_size(val),
+    }
+}
+
+#[inline]
+pub(crate) fn max_bound(
+    style: &stylo::ComputedValues,
+    val: &stylo::MaxSize,
+    horizontal: bool,
+) -> taffy::LengthPercentageAuto {
+    match val {
+        stylo::MaxSize::Stretch | stylo::MaxSize::WebkitFillAvailable => {
+            stretch_bound(style, horizontal)
+        }
+        _ => max_size(val),
+    }
+}
+
 #[inline]
 pub fn margin(val: &stylo::MarginVal) -> taffy::LengthPercentageAuto {
     match val {
@@ -767,12 +804,12 @@ pub fn to_taffy_style(style: &stylo::ComputedValues) -> taffy::Style<Atom> {
             height: self::dimension(&pos.height),
         },
         min_size: taffy::Size {
-            width: self::min_size(&pos.min_width),
-            height: self::min_size(&pos.min_height),
+            width: self::min_bound(style, &pos.min_width, true),
+            height: self::min_bound(style, &pos.min_height, false),
         },
         max_size: taffy::Size {
-            width: self::max_size(&pos.max_width),
-            height: self::max_size(&pos.max_height),
+            width: self::max_bound(style, &pos.max_width, true),
+            height: self::max_bound(style, &pos.max_height, false),
         },
         aspect_ratio: self::aspect_ratio(pos.aspect_ratio),
 

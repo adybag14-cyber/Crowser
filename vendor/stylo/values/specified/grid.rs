@@ -269,7 +269,11 @@ impl Parse for TrackList<LengthPercentage, Integer> {
 
 #[inline]
 fn allow_grid_template_subgrids() -> bool {
-    crate::pref!("layout.css.grid-template-subgrid-value.enabled", gecko = true)
+    cfg!(feature = "servo")
+        || crate::pref!(
+            "layout.css.grid-template-subgrid-value.enabled",
+            gecko = true
+        )
 }
 
 #[inline]

@@ -198,8 +198,8 @@ pub fn parse_color_with(
         Token::Function(ref name) => {
             let name = name.clone();
             return input.parse_nested_block(|arguments| {
-                let color_function = parse_color_function(context, name, arguments)?;
-                if !color_function.has_origin_color() {
+                let mut color_function = parse_color_function(context, name, arguments)?;
+                if !color_function.has_origin_color() && !color_function.canonicalize_literals() {
                     if let Ok(ComputedColor::Absolute(resolved)) =
                         color_function.to_computed_color(None)
                     {
@@ -545,8 +545,8 @@ impl ColorComponentType for NumberOrPercentageComponent {
 
     fn try_from_leaf(leaf: &Leaf) -> Result<Self, ()> {
         Ok(match *leaf {
-            Leaf::Percentage(ref p) => Self::Percentage(p.get()),
-            Leaf::Number(n) => Self::Number(n.value()),
+            Leaf::Percentage(ref p) => Self::Percentage(crate::values::normalize(p.get())),
+            Leaf::Number(n) => Self::Number(crate::values::normalize(n.value())),
             _ => return Err(()),
         })
     }
@@ -602,7 +602,7 @@ impl ColorComponentType for NumberOrAngleComponent {
     fn try_from_leaf(leaf: &Leaf) -> Result<Self, ()> {
         Ok(match *leaf {
             Leaf::Angle(angle) => Self::Angle(angle.degrees()),
-            Leaf::Number(n) => Self::Number(n.value()),
+            Leaf::Number(n) => Self::Number(crate::values::normalize(n.value())),
             _ => return Err(()),
         })
     }

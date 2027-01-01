@@ -122,3 +122,11 @@ impl AnimationRangeEnd {
         ))
     }
 }
+
+pub use crate::values::specified::animation::AnimationTrigger;
+
+/// Active boundary, defaulting to the corresponding activation boundary.
+pub type ActiveRangeStart = generics::ActiveRange<AnimationRangeStart>;
+
+/// Active boundary, defaulting to the corresponding activation boundary.
+pub type ActiveRangeEnd = generics::ActiveRange<AnimationRangeEnd>;

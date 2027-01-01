@@ -73,12 +73,6 @@ impl ColorMix {
                     percentage = try_parse_percentage(input);
                 }
 
-                // TODO(Bug 2037742) - Enable calc()-expressions that can only be resolved at
-                // computed value time (due to relative lengths, sibling-index(), etc.).
-                if matches!(percentage, Some(ref p) if p.to_percentage().is_none()) {
-                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-                }
-
                 items.push((color, percentage));
 
                 if input.try_parse(|i| i.expect_comma()).is_err() {
@@ -98,26 +92,20 @@ impl ColorMix {
                 return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
             }
 
-            // Normalize percentages per:
-            // https://drafts.csswg.org/css-values-5/#normalize-mix-percentages
-            let (mut sum_specified, mut missing) = (0.0, 0);
-            for (_, percentage) in items.iter() {
-                if let Some(p) = percentage {
-                    // Percentage was enforced to be resolvable at parse time.
-                    sum_specified += p.to_percentage().unwrap();
-                } else {
-                    missing += 1;
+            // Computed-time percentages (including sibling-index()) must
+            // survive parsing. Omit unspecified weights next to any math
+            // function until omitted_weight() has the computed percentages.
+            // https://drafts.csswg.org/css-color-5/#serial-color-mix
+            let mut sum_specified = 0.0;
+            let mut missing = 0;
+            let mut any_calc = false;
+            for (_, percentage) in &items {
+                match percentage {
+                    Some(p) if p.is_calc() => any_calc = true,
+                    Some(p) => sum_specified += p.get().unwrap(),
+                    None => missing += 1,
                 }
             }
-
-            // When any specified percentage is a calc(), omitted percentages are left
-            // unresolved so they serialize to nothing per
-            // https://drafts.csswg.org/css-color-5/#serial-color-mix, and are filled in
-            // at mix time instead.
-            let any_calc = items
-                .iter()
-                .any(|(_, p)| matches!(p, Some(p) if p.is_calc()));
-
             let default_for_missing_items = if any_calc {
                 None
             } else {
@@ -637,6 +625,28 @@ impl Color {
                 })
             },
             None => specified.to_computed_color(None),
+        }
+    }
+}
+
+impl Color {
+    // A serialized declaration is also the source for reparsing the style
+    // attribute. Converting a nested HSL/HWB operand to legacy RGB can lose
+    // both precision and an explicitly given (possibly powerless) hue.
+    #[cfg(feature = "servo")]
+    pub(crate) fn serialize_declaration<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
+        fn operand<W: Write>(color: &Color, dest: &mut CssWriter<W>) -> fmt::Result {
+            if let Color::Absolute(value) = color {
+                if matches!(value.color.color_space, ColorSpace::Hsl | ColorSpace::Hwb) {
+                    return value.color.serialize_polar(dest);
+                }
+            }
+            color.serialize_declaration(dest)
+        }
+        match self {
+            Color::ColorFunction(f) => f.serialize_with(dest, operand),
+            Color::ColorMix(mix) => mix.serialize_with(dest, operand),
+            _ => self.to_css(dest),
         }
     }
 }

@@ -265,3 +265,6 @@ impl From<&generic::ArcRadii<CSSFloat>> for generic::ArcRadii<LengthPercentage> 
         }
     }
 }
+
+/// Rectangular object views compute all three syntaxes to insets.
+pub type ObjectViewBox = generic::GenericObjectViewBox<InsetRect>;

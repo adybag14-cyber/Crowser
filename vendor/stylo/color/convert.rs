@@ -21,6 +21,9 @@ type Vector = euclid::default::Vector3D<f32>;
 /// Normalize hue into [0, 360).
 #[inline]
 pub fn normalize_hue(hue: f32) -> f32 {
+    if !hue.is_finite() {
+        return 0.0;
+    }
     hue - 360. * (hue / 360.).floor()
 }
 
@@ -105,7 +108,14 @@ pub fn rgb_to_hsl(from: &ColorComponents) -> ColorComponents {
         0.0
     };
 
-    ColorComponents(hue, saturation * 100.0, lightness * 100.0)
+    // A wide-gamut source can give a negative saturation. The
+    // equivalent positive saturation is on the opposite side of the wheel.
+    let hue = if saturation < 0.0 {
+        normalize_hue(hue + 180.0)
+    } else {
+        hue
+    };
+    ColorComponents(hue, saturation.abs() * 100.0, lightness * 100.0)
 }
 
 /// Convert from HWB notation to RGB notation.

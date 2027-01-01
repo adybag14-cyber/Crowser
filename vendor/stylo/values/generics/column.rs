@@ -284,9 +284,102 @@ impl<T: ToCss> ToCss for RuleList<T> {
     }
 }
 
+// Integer repeaters expand for interpolation. Bound both their expansion
+// and the least common multiple of the resulting lists before allocating.
+const MAX_INTERPOLATED_RULES: usize = 65_536;
+
+struct RuleSegments<'a, T> {
+    leading: Vec<&'a T>,
+    auto: Option<&'a [T]>,
+    trailing: Vec<&'a T>,
+}
+
+impl<T> RuleList<T> {
+    fn segments(&self) -> Result<RuleSegments<'_, T>, ()> {
+        let mut result = RuleSegments {
+            leading: vec![],
+            auto: None,
+            trailing: vec![],
+        };
+        let mut target = &mut result.leading;
+        for part in &self.0 {
+            match part {
+                RulePart::Value(value) => target.push(value),
+                RulePart::Repeat(Some(n), values) => {
+                    let count = values.len().checked_mul(*n as usize).ok_or(())?;
+                    if count > MAX_INTERPOLATED_RULES.saturating_sub(target.len()) {
+                        return Err(());
+                    }
+                    target.extend(values.iter().cycle().take(count));
+                },
+                RulePart::Repeat(None, values) => {
+                    result.auto = Some(values);
+                    target = &mut result.trailing;
+                },
+            }
+        }
+        Ok(result)
+    }
+
+    // https://drafts.csswg.org/css-gaps-1/#animation
+    fn interpolate<U>(
+        &self,
+        other: &Self,
+        mut pair: impl FnMut(&T, &T) -> Result<U, ()>,
+    ) -> Result<RuleList<U>, ()> {
+        fn length(a: usize, b: usize) -> Result<usize, ()> {
+            if a == 0 || b == 0 {
+                return Err(());
+            }
+            (a / num_integer::gcd(a, b))
+                .checked_mul(b)
+                .filter(|n| *n <= MAX_INTERPOLATED_RULES)
+                .ok_or(())
+        }
+        let a = self.segments()?;
+        let b = other.segments()?;
+        let mut result = Vec::new();
+        match (a.auto, b.auto) {
+            (None, None) => {
+                let count = length(a.leading.len(), b.leading.len())?;
+                for (x, y) in a
+                    .leading
+                    .iter()
+                    .cycle()
+                    .zip(b.leading.iter().cycle())
+                    .take(count)
+                {
+                    result.push(RulePart::Value(pair(x, y)?));
+                }
+            },
+            (Some(x), Some(y))
+                if a.leading.len() == b.leading.len() && a.trailing.len() == b.trailing.len() =>
+            {
+                let count = length(x.len(), y.len())?;
+                for (x, y) in a.leading.into_iter().zip(b.leading) {
+                    result.push(RulePart::Value(pair(x, y)?));
+                }
+                let values = x
+                    .iter()
+                    .cycle()
+                    .zip(y.iter().cycle())
+                    .take(count)
+                    .map(|(x, y)| pair(x, y))
+                    .collect::<Result<_, _>>()?;
+                result.push(RulePart::Repeat(None, values));
+                for (x, y) in a.trailing.into_iter().zip(b.trailing) {
+                    result.push(RulePart::Value(pair(x, y)?));
+                }
+            },
+            _ => return Err(()),
+        }
+        Ok(RuleList(result))
+    }
+}
+
 impl<T: Animate> Animate for RuleList<T> {
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
-        self.paired(other, |a, b| a.animate(b, procedure))
+        self.interpolate(other, |a, b| a.animate(b, procedure))
     }
 }
 impl<T: ToAnimatedZero> ToAnimatedZero for RuleList<T> {
@@ -297,7 +390,7 @@ impl<T: ToAnimatedZero> ToAnimatedZero for RuleList<T> {
 impl<T: ComputeSquaredDistance> ComputeSquaredDistance for RuleList<T> {
     fn compute_squared_distance(&self, other: &Self) -> Result<SquaredDistance, ()> {
         let mut total = SquaredDistance::from_sqrt(0.);
-        self.paired(other, |a, b| {
+        self.interpolate(other, |a, b| {
             total = total + a.compute_squared_distance(b)?;
             Ok(())
         })?;

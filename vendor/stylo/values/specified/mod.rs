@@ -28,13 +28,15 @@ use style_traits::{ParseError, StyleParseErrorKind};
 pub use self::align::{ContentDistribution, ItemPlacement, JustifyItems, SelfAlignment};
 pub use self::angle::{AllowUnitlessZeroAngle, Angle, NoCalcAngle};
 pub use self::animation::{
-    AnimationComposition, AnimationDirection, AnimationDuration, AnimationFillMode,
-    AnimationIterationCount, AnimationName, AnimationPlayState, AnimationRangeEnd,
-    AnimationRangeStart, AnimationTimeline, ScrollAxis, TimelineName, TransitionBehavior,
-    TransitionProperty, ViewTimelineInset, ViewTransitionClass, ViewTransitionName,
+    ActiveRangeEnd, ActiveRangeStart, AnimationComposition, AnimationDirection, AnimationDuration,
+    AnimationFillMode, AnimationIterationCount, AnimationName, AnimationPlayState,
+    AnimationRangeEnd, AnimationRangeStart, AnimationTimeline, AnimationTrigger, ScrollAxis,
+    TimelineName, TransitionBehavior, TransitionProperty, ViewTimelineInset, ViewTransitionClass,
+    ViewTransitionName,
 };
 pub use self::background::{BackgroundClip, BackgroundRepeat, BackgroundSize};
 pub use self::basic_shape::FillRule;
+pub use crate::values::specified::box_::ScrollMarkerGroup;
 pub use self::border::{
     BorderCornerRadius, BorderImageRepeat, BorderImageSideWidth, BorderImageSlice,
     BorderImageWidth, BorderRadius, BorderSideOffset, BorderSideWidth, BorderSpacing, BorderStyle,

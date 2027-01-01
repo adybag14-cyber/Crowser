@@ -788,23 +788,18 @@ pub enum AlignmentBaseline {
     /// Use the text-under baseline.
     TextBottom,
     /// Use the alphabetic baseline.
-    #[cfg(feature = "gecko")]
     Alphabetic,
     /// Use the ideographic-under baseline.
-    #[cfg(feature = "gecko")]
     Ideographic,
     /// In general, use the x-middle baselines; except under text-orientation: upright
     /// (where the alphabetic and x-height baselines are essentially meaningless) use
     /// the central baseline instead.
     Middle,
     /// Use the central baseline.
-    #[cfg(feature = "gecko")]
     Central,
     /// Use the math baseline.
-    #[cfg(feature = "gecko")]
     Mathematical,
     /// Use the hanging baseline.
-    #[cfg(feature = "gecko")]
     Hanging,
     /// Use the text-over baseline.
     TextTop,
@@ -2229,3 +2224,84 @@ impl Zoom {
 }
 
 pub use crate::values::generics::box_::PositionProperty;
+
+/// Navigation mode of a scroll-marker-group.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+)]
+#[allow(missing_docs)]
+pub enum ScrollMarkerMode {
+    Links,
+    Tabs,
+}
+
+/// The optional mode is kept implicit until computed-value time.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[typed(todo_derive_fields)]
+#[allow(missing_docs)]
+pub enum ScrollMarkerGroup {
+    None,
+    Before(Option<ScrollMarkerMode>),
+    After(Option<ScrollMarkerMode>),
+}
+
+impl Parse for ScrollMarkerGroup {
+    fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        Ok(try_match_ident_ignore_ascii_case! { input,
+            "none" => Self::None,
+            "before" => Self::Before(input.try_parse(ScrollMarkerMode::parse).ok()),
+            "after" => Self::After(input.try_parse(ScrollMarkerMode::parse).ok()),
+        })
+    }
+}
+
+impl crate::values::computed::ToComputedValue for ScrollMarkerGroup {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
+        match self {
+            Self::Before(None) => Self::Before(Some(ScrollMarkerMode::Links)),
+            Self::After(None) => Self::After(Some(ScrollMarkerMode::Links)),
+            _ => *self,
+        }
+    }
+
+    fn from_computed_value(value: &Self) -> Self {
+        *value
+    }
+}
+
+impl ToCss for ScrollMarkerGroup {
+    fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
+        let (position, mode) = match self {
+            Self::None => return dest.write_str("none"),
+            Self::Before(mode) => ("before", mode),
+            Self::After(mode) => ("after", mode),
+        };
+        dest.write_str(position)?;
+        if let Some(mode) = mode {
+            dest.write_char(' ')?;
+            mode.to_css(dest)?;
+        }
+        Ok(())
+    }
+}

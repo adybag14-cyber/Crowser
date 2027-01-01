@@ -502,6 +502,16 @@ impl AbsoluteColor {
         }
     }
 
+    /// Legacy RGB syntax cannot express a missing channel, including alpha.
+    pub(crate) fn has_missing_component(&self) -> bool {
+        self.flags.intersects(
+            ColorFlags::C0_IS_NONE
+                | ColorFlags::C1_IS_NONE
+                | ColorFlags::C2_IS_NONE
+                | ColorFlags::ALPHA_IS_NONE,
+        )
+    }
+
     /// Returns true if this color is fully transparent.
     #[inline]
     pub fn is_transparent(&self) -> bool {
@@ -646,10 +656,19 @@ impl AbsoluteColor {
             // We have simplified conversions that do not need to convert to XYZ
             // first. This improves performance, because it skips at least 2
             // matrix multiplications and reduces float rounding errors.
+            // Achromatic sRGB lies exactly on the neutral Oklab axis.
+            // Avoid matrix rounding noise in the two chromatic channels.
+            (Srgb, Oklab) if components.0 == components.1 && components.1 == components.2 => {
+                let (xyz, white) = convert::to_xyz::<convert::Srgb>(&components);
+                let lab = convert::from_xyz::<convert::Oklab>(&xyz, white);
+                ColorComponents(lab.0, 0.0, 0.0)
+            },
             (Srgb, Hsl) => convert::rgb_to_hsl(&components),
             (Srgb, Hwb) => convert::rgb_to_hwb(&components),
             (Hsl, Srgb) => convert::hsl_to_rgb(&components),
             (Hwb, Srgb) => convert::hwb_to_rgb(&components),
+            (Hwb, Hsl) => convert::rgb_to_hsl(&convert::hwb_to_rgb(&components)),
+            (Hsl, Hwb) => convert::rgb_to_hwb(&convert::hsl_to_rgb(&components)),
             (Lab, Lch) | (Oklab, Oklch) => convert::orthogonal_to_polar(
                 &components,
                 convert::epsilon_for_range(0.0, if color_space == Lch { 100.0 } else { 1.0 }),

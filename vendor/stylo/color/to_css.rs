@@ -93,6 +93,9 @@ impl ToCss for AbsoluteColor {
 
                 dest.write_char(')')
             },
+            ColorSpace::Hsl | ColorSpace::Hwb if self.has_missing_component() => {
+                self.serialize_polar(dest)
+            },
             ColorSpace::Hsl | ColorSpace::Hwb => {
                 if self.flags.contains(ColorFlags::IS_LEGACY_SRGB) {
                     self.into_srgb_legacy().to_css(dest)
@@ -293,5 +296,23 @@ impl AbsoluteColor {
                 dest.write_char(')')
             },
         }
+    }
+}
+
+impl AbsoluteColor {
+    /// Write HSL and HWB without passing through an 8-bit RGB triplet.
+    pub(crate) fn serialize_polar<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
+        self.color_space.to_css(dest)?;
+        dest.write_char('(')?;
+        ModernComponent(&self.c0()).to_css(dest)?;
+        for channel in [self.c1(), self.c2()] {
+            dest.write_char(' ')?;
+            ModernComponent(&channel).to_css(dest)?;
+            if channel.is_some() {
+                dest.write_char('%')?;
+            }
+        }
+        serialize_color_alpha(dest, self.alpha(), false)?;
+        dest.write_char(')')
     }
 }

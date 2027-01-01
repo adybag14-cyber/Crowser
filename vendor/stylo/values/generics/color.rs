@@ -92,6 +92,16 @@ impl<Color: ToCss, Percentage: ToCss + ToPercentage> ToCss for ColorMix<Color, P
     where
         W: Write,
     {
+        self.serialize_with(dest, Color::to_css)
+    }
+}
+
+impl<Color, Percentage: ToCss + ToPercentage> ColorMix<Color, Percentage> {
+    pub(crate) fn serialize_with<W: Write>(
+        &self,
+        dest: &mut CssWriter<W>,
+        operand: impl Fn(&Color, &mut CssWriter<W>) -> fmt::Result,
+    ) -> fmt::Result {
         dest.write_str("color-mix(")?;
 
         // If the color interpolation method is oklab (which is now the default),
@@ -117,7 +127,7 @@ impl<Color: ToCss, Percentage: ToCss + ToPercentage> ToCss for ColorMix<Color, P
                 dest.write_str(", ")?;
             }
 
-            item.color.to_css(dest)?;
+            operand(&item.color, dest)?;
 
             if omit_all {
                 continue;

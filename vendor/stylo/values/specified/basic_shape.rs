@@ -146,7 +146,7 @@ bitflags! {
     /// e.g.
     /// clip-path: all basic shapes.
     /// motion-path: all basic shapes (but ignore fill-rule).
-    /// shape-outside: inset(), circle(), ellipse(), polygon().
+    /// shape-outside: all basic shapes.
     ///
     /// Also there are some properties we don't support for now:
     /// shape-inside: inset(), circle(), ellipse(), polygon().
@@ -187,14 +187,8 @@ bitflags! {
             Self::PATH.bits() |
             Self::SHAPE.bits();
 
-        /// For shape-outside.
-        const SHAPE_OUTSIDE =
-            Self::INSET.bits() |
-            Self::XYWH.bits() |
-            Self::RECT.bits() |
-            Self::CIRCLE.bits() |
-            Self::ELLIPSE.bits() |
-            Self::POLYGON.bits();
+        /// CSS Shapes 1 allows the full <basic-shape> grammar for shape-outside.
+        const SHAPE_OUTSIDE = Self::ALL.bits();
     }
 }
 
@@ -982,5 +976,21 @@ impl ByTo {
     #[inline]
     pub fn is_abs(&self) -> bool {
         matches!(self, ByTo::To)
+    }
+}
+
+/// The object-view-box property accepts only the rectangular basic shapes.
+pub type ObjectViewBox = generic::GenericObjectViewBox<BasicShapeRect>;
+
+impl Parse for ObjectViewBox {
+    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if input.try_parse(|p| p.expect_ident_matching("none")).is_ok() {
+            return Ok(Self::None);
+        }
+        let rect = AllowedBasicShapes::INSET | AllowedBasicShapes::RECT | AllowedBasicShapes::XYWH;
+        match BasicShape::parse(context, input, rect, ShapeType::Filled)? {
+            BasicShape::Rect(value) => Ok(Self::Rect(Box::new(value))),
+            _ => Err(ParseError::unexpected_token()),
+        }
     }
 }

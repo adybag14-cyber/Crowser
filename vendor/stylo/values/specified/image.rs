@@ -246,7 +246,7 @@ impl Image {
             "paint" => Self::PaintWorklet(Box::new(<PaintWorklet>::parse_args(context, input)?)),
             "cross-fade" if cross_fade_enabled() => Self::CrossFade(Box::new(CrossFade::parse_args(context, input, cors_mode, flags)?)),
             "image" => Self::Image(Box::new(Color::parse(context, input)?)),
-            "light-dark" if crate::pref!("layout.css.light-dark.images.enabled", gecko = true) => {
+            "light-dark" if cfg!(feature = "servo") || crate::pref!("layout.css.light-dark.images.enabled", gecko = true) => {
                 Self::LightDark(Box::new(GenericLightDark::parse_args_with(input, |input| {
                     // `none` in `light-dark()` has a special meaning.
                     Self::parse_with_cors_mode(context, input, cors_mode, flags & !ParseImageFlags::FORBID_NONE)

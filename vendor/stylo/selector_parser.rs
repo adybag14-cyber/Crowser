@@ -38,6 +38,165 @@ pub use crate::servo::restyle_damage::ServoRestyleDamage as RestyleDamage;
 #[cfg(feature = "gecko")]
 pub use crate::gecko::restyle_damage::GeckoRestyleDamage as RestyleDamage;
 
+/// A view-transition selector suffix. A literal '*' token and an escaped
+/// identifier spelling '*' have different matching and specificity.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+#[allow(missing_docs)]
+pub enum TransitionKind {
+    Root,
+    Group,
+    Children,
+    Pair,
+    Old,
+    New,
+}
+
+impl TransitionKind {
+    fn css(self) -> &'static str {
+        match self {
+            Self::Root => "view-transition",
+            Self::Group => "view-transition-group",
+            Self::Children => "view-transition-group-children",
+            Self::Pair => "view-transition-image-pair",
+            Self::Old => "view-transition-old",
+            Self::New => "view-transition-new",
+        }
+    }
+}
+
+/// Parsed name, class list and optional structural pseudo-class.
+#[derive(Clone, Debug)]
+#[allow(missing_docs)]
+pub struct TransitionSelector {
+    pub kind: TransitionKind,
+    pub name: Option<String>,
+    pub classes: Vec<String>,
+    pub only: bool,
+    implicit: bool,
+}
+
+impl TransitionSelector {
+    /// Consume precisely the pseudo-element and its optional :only-child.
+    /// Keep whitespace tokens between the name, periods and class names.
+    pub fn parse(p: &mut cssparser::Parser<'_>) -> Option<Self> {
+        use crate::values::CustomIdent;
+        use TransitionKind::*;
+        use cssparser::Token;
+        for _ in 0..2 {
+            if !matches!(p.next_including_whitespace(), Ok(Token::Colon)) {
+                return None;
+            }
+        }
+        let kind = match p.next_including_whitespace().ok()? {
+            Token::Ident(v) if v.eq_ignore_ascii_case(Root.css()) => Root,
+            Token::Function(v) => [Group, Children, Pair, Old, New]
+                .into_iter()
+                .find(|k| v.eq_ignore_ascii_case(k.css()))?,
+            _ => return None,
+        };
+        let mut result = Self {
+            kind,
+            name: None,
+            classes: Vec::new(),
+            only: false,
+            implicit: false,
+        };
+        if kind == Root {
+            return Some(result);
+        }
+        p.parse_nested_block::<_, _, ()>(|args| {
+            args.skip_whitespace();
+            if args.try_parse(|a| a.expect_delim('*')).is_err() {
+                if let Ok(id) = args.try_parse(|a| CustomIdent::parse(a, &[])) {
+                    result.name = Some(id.0.to_string());
+                } else {
+                    result.implicit = true;
+                }
+            }
+            while !args.is_exhausted() {
+                if !matches!(args.next_including_whitespace()?, Token::Delim('.')) {
+                    return Err(cssparser::ParseError::custom(()));
+                }
+                let Token::Ident(class) = args.next_including_whitespace()? else {
+                    return Err(cssparser::ParseError::custom(()));
+                };
+                CustomIdent::from_ident(class, &[])
+                    .map_err(|_| cssparser::ParseError::custom(()))?;
+                result.classes.push(class.to_string());
+            }
+            if result.implicit && result.classes.is_empty() {
+                return Err(cssparser::ParseError::custom(()));
+            }
+            Ok(())
+        })
+        .ok()?;
+        result.only = p.try_parse(|p| {
+            if matches!(p.next_including_whitespace(), Ok(Token::Colon))
+                && matches!(p.next_including_whitespace(), Ok(Token::Ident(v)) if v.eq_ignore_ascii_case("only-child")) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }).is_ok();
+        Some(result)
+    }
+
+    /// Serialize the suffix with escaped identifiers.
+    pub fn serialize(&self) -> String {
+        let mut text = format!("::{}", self.kind.css());
+        if self.kind != TransitionKind::Root {
+            text.push('(');
+            if let Some(name) = &self.name {
+                let _ = cssparser::serialize_identifier(name, &mut text);
+            } else if !self.implicit {
+                text.push('*');
+            }
+            for class in &self.classes {
+                text.push('.');
+                let _ = cssparser::serialize_identifier(class, &mut text);
+            }
+            text.push(')');
+            if self.only {
+                text.push_str(":only-child");
+            }
+        }
+        text
+    }
+}
+
+/// DOM queries never match pseudo-elements. Validate each transition
+/// suffix with the CSSOM grammar, then keep only the pseudo tree root in
+/// the query matcher. The CSSOM retains the name, classes and specificity
+/// for the separate transition tree. Do not descend into functions (e.g.
+/// :not()), or accept anything except a comma or end after the suffix.
+#[cfg(feature = "servo")]
+fn dom_transition_selectors(input: &str) -> Option<String> {
+    let mut tokens = CssParser::new(input);
+    let mut result = String::new();
+    let mut offset = 0;
+    while !tokens.is_exhausted() {
+        let start = tokens.position().byte_index();
+        if let Ok(pseudo) = tokens.try_parse(|p| TransitionSelector::parse(p).ok_or(())) {
+            if pseudo.kind != TransitionKind::Root {
+                let end = tokens.position().byte_index();
+                if !tokens.is_exhausted() && tokens.try_parse(|p| p.expect_comma()).is_err() {
+                    return None;
+                }
+                result.push_str(&input[offset..start]);
+                result.push_str("::view-transition");
+                offset = end;
+            }
+        } else {
+            tokens.next_including_whitespace().ok()?;
+        }
+    }
+    if offset == 0 {
+        return None;
+    }
+    result.push_str(&input[offset..]);
+    Some(result)
+}
+
 /// Servo's selector parser.
 #[derive(MallocSizeOf)]
 pub struct SelectorParser<'a> {
@@ -68,6 +227,16 @@ impl<'a> SelectorParser<'a> {
             url_data,
             for_supports_rule: false,
         };
+        #[cfg(feature = "servo")]
+        if input.contains("::") && input.contains('(') {
+            if let Some(query) = dom_transition_selectors(input) {
+                return SelectorList::parse(
+                    &parser,
+                    &mut CssParser::new(&query),
+                    ParseRelative::No,
+                );
+            }
+        }
         SelectorList::parse(&parser, &mut CssParser::new(input), ParseRelative::No)
     }
 

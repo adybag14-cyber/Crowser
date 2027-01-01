@@ -22,7 +22,6 @@ use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo,
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToResolvedValue,
     ToShmem,
 )]
@@ -67,6 +66,10 @@ bitflags! {
         const SPACE_EVENLY = 16;
         /// `anchor-center`
         const ANCHOR_CENTER = 17;
+        /// Legacy spellings retained only in specified values.
+        const LEGACY_FLEX_START = 18;
+        /// Legacy spelling of flow-end.
+        const LEGACY_FLEX_END = 19;
 
         // Additional flags stored in the upper bits:
         /// 'legacy' (mutually exclusive w. SAFE & UNSAFE)
@@ -129,8 +132,10 @@ impl ToCss for AlignFlags {
             AlignFlags::NORMAL => "normal",
             AlignFlags::START => "start",
             AlignFlags::END => "end",
-            AlignFlags::FLEX_START => "flex-start",
-            AlignFlags::FLEX_END => "flex-end",
+            AlignFlags::FLEX_START => "flow-start",
+            AlignFlags::LEGACY_FLEX_START => "flex-start",
+            AlignFlags::FLEX_END => "flow-end",
+            AlignFlags::LEGACY_FLEX_END => "flex-end",
             AlignFlags::CENTER => "center",
             AlignFlags::LEFT => "left",
             AlignFlags::RIGHT => "right",
@@ -171,7 +176,6 @@ pub enum AxisDirection {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -260,8 +264,10 @@ impl ContentDistribution {
         let content_position = try_match_ident_ignore_ascii_case! { input,
             "start" => AlignFlags::START,
             "end" => AlignFlags::END,
-            "flex-start" => AlignFlags::FLEX_START,
-            "flex-end" => AlignFlags::FLEX_END,
+            "flex-start" => AlignFlags::LEGACY_FLEX_START,
+            "flow-start" => AlignFlags::FLEX_START,
+            "flex-end" => AlignFlags::LEGACY_FLEX_END,
+            "flow-end" => AlignFlags::FLEX_END,
             "center" => AlignFlags::CENTER,
             "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
             "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
@@ -279,7 +285,15 @@ impl SpecifiedValueInfo for ContentDistribution {
         list_baseline_keywords(f); // block-axis only
         list_content_distribution_keywords(f);
         list_overflow_position_keywords(f);
-        f(&["start", "end", "flex-start", "flex-end", "center"]);
+        f(&[
+            "start",
+            "end",
+            "flex-start",
+            "flex-end",
+            "flow-start",
+            "flow-end",
+            "center",
+        ]);
         f(&["left", "right"]); // inline-axis only
     }
 }
@@ -298,7 +312,6 @@ impl SpecifiedValueInfo for ContentDistribution {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -374,6 +387,8 @@ impl SelfAlignment {
         let flipped_value = match self.0.value() {
             AlignFlags::START => AlignFlags::END,
             AlignFlags::END => AlignFlags::START,
+            AlignFlags::LEGACY_FLEX_START => AlignFlags::LEGACY_FLEX_END,
+            AlignFlags::LEGACY_FLEX_END => AlignFlags::LEGACY_FLEX_START,
             AlignFlags::FLEX_START => AlignFlags::FLEX_END,
             AlignFlags::FLEX_END => AlignFlags::FLEX_START,
             AlignFlags::LEFT => AlignFlags::RIGHT,
@@ -428,7 +443,6 @@ impl SpecifiedValueInfo for SelfAlignment {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -640,9 +654,12 @@ fn parse_self_position(
     Ok(try_match_ident_ignore_ascii_case! { input,
         "start" => AlignFlags::START,
         "end" => AlignFlags::END,
-        "flex-start" => AlignFlags::FLEX_START,
-        "flex-end" => AlignFlags::FLEX_END,
+        "flex-start" => AlignFlags::LEGACY_FLEX_START,
+        "flow-start" => AlignFlags::FLEX_START,
+        "flex-end" => AlignFlags::LEGACY_FLEX_END,
+        "flow-end" => AlignFlags::FLEX_END,
         "center" => AlignFlags::CENTER,
+        "normal" => AlignFlags::NORMAL,
         "self-start" => AlignFlags::SELF_START,
         "self-end" => AlignFlags::SELF_END,
         "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
@@ -662,6 +679,8 @@ fn list_self_position_keywords(f: KeywordsCollectFn, axis: AxisDirection) {
         "end",
         "flex-start",
         "flex-end",
+        "flow-start",
+        "flow-end",
         "center",
         "self-start",
         "self-end",
@@ -708,4 +727,40 @@ fn parse_legacy(input: &mut Parser) -> Result<AlignFlags, ParseError> {
 
 fn list_legacy_keywords(f: KeywordsCollectFn) {
     f(&["legacy", "left", "right", "center"]);
+}
+
+impl crate::values::computed::ToComputedValue for ContentDistribution {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, context: &crate::values::computed::Context) -> Self {
+        Self::new(self.primary.to_computed_value(context))
+    }
+
+    fn from_computed_value(value: &Self) -> Self {
+        *value
+    }
+}
+
+impl crate::values::computed::ToComputedValue for SelfAlignment {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, context: &crate::values::computed::Context) -> Self {
+        Self(self.0.to_computed_value(context))
+    }
+
+    fn from_computed_value(value: &Self) -> Self {
+        *value
+    }
+}
+
+impl crate::values::computed::ToComputedValue for ItemPlacement {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, context: &crate::values::computed::Context) -> Self {
+        Self(self.0.to_computed_value(context))
+    }
+
+    fn from_computed_value(value: &Self) -> Self {
+        *value
+    }
 }

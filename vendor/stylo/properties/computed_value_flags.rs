@@ -137,6 +137,12 @@ bitflags! {
 
         /// Whether this style uses `sibling-index()`.
         const USES_SIBLING_INDEX = 1 << 27;
+
+        /// A wrapping flex line, rather than the containing block, supplies
+        /// the available space on the corresponding physical axis.
+        const FLEX_LINE_WIDTH = 1 << 28;
+        /// See FLEX_LINE_WIDTH.
+        const FLEX_LINE_HEIGHT = 1 << 29;
     }
 }
 

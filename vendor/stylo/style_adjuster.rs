@@ -255,6 +255,59 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    #[cfg(feature = "servo")]
+    fn adjust_flex_line_basis(&mut self, parent: &ComputedValues) {
+        use crate::computed_values::{flex_direction::T as Direction, flex_wrap::T as Wrap};
+        use crate::values::specified::box_::DisplayInside;
+
+        if parent.clone_display().inside() != DisplayInside::Flex
+            || parent.clone_flex_wrap() == Wrap::NOWRAP
+            || self.style.is_absolutely_positioned()
+        {
+            return;
+        }
+        let row = matches!(
+            parent.clone_flex_direction(),
+            Direction::Row | Direction::RowReverse
+        );
+        self.style
+            .add_flags(if row == parent.writing_mode.is_vertical() {
+                ComputedValueFlags::FLEX_LINE_WIDTH
+            } else {
+                ComputedValueFlags::FLEX_LINE_HEIGHT
+            });
+    }
+
+    /// A grid container can only inherit tracks when it is itself a
+    /// grid item. Non-grid boxes retain the computed track listing.
+    #[cfg(feature = "servo")]
+    fn adjust_subgrid(&mut self, parent: &ComputedValues) {
+        use crate::values::computed::GridTemplateComponent as Tracks;
+        use crate::values::specified::box_::DisplayInside;
+        if self.style.get_box().clone_display().inside() != DisplayInside::Grid
+            || (parent.get_box().clone_display().inside() == DisplayInside::Grid
+                && !self.style.is_absolutely_positioned())
+        {
+            return;
+        }
+        if matches!(
+            self.style.get_position().grid_template_columns,
+            Tracks::Subgrid(_)
+        ) {
+            self.style
+                .mutate_position()
+                .set_grid_template_columns(Tracks::None);
+        }
+        if matches!(
+            self.style.get_position().grid_template_rows,
+            Tracks::Subgrid(_)
+        ) {
+            self.style
+                .mutate_position()
+                .set_grid_template_rows(Tracks::None);
+        }
+    }
+
     /// Compute a few common flags for both text and element's style.
     fn set_bits(&mut self) {
         let box_style = self.style.get_box();
@@ -1061,6 +1114,11 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
+        #[cfg(feature = "servo")]
+        {
+            self.adjust_subgrid(layout_parent_style);
+            self.adjust_flex_line_basis(layout_parent_style);
+        }
         #[cfg(feature = "gecko")]
         self.adjust_for_webkit_line_clamp();
         self.adjust_for_position();

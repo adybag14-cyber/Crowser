@@ -96,6 +96,74 @@ pub enum ColorFunction<OriginColor> {
 }
 
 impl ColorFunction<SpecifiedColor> {
+    /// Canonicalize literals alongside unresolved math functions in an
+    /// absolute color. Modern functions retain calc() at specified-value
+    /// time even if all of the arguments are constants.
+    pub(crate) fn canonicalize_literals(&mut self) -> bool {
+        use ColorComponent::{Calc, Value};
+        fn number(
+            value: &mut ColorComponent<NumberOrPercentageComponent>,
+            basis: f32,
+            min: f32,
+            max: f32,
+        ) -> bool {
+            if let Value(n) = value {
+                *n = NumberOrPercentageComponent::Number(n.to_number(basis).clamp(min, max));
+            }
+            matches!(value, Calc(_))
+        }
+
+        let (lightness, axis) = match self {
+            Self::Lab(..) => (100.0, 125.0),
+            Self::Lch(..) => (100.0, 150.0),
+            Self::Oklab(..) | Self::Oklch(..) => (1.0, 0.4),
+            Self::Rgb(..) => (255.0, 255.0),
+            _ => (1.0, 1.0),
+        };
+        let inf = f32::INFINITY;
+        let rgb = matches!(self, Self::Rgb(..));
+        let hsl = matches!(self, Self::Hsl(..));
+        let mut math = false;
+        let alpha = match self {
+            Self::Lab(_, l, a, b, alpha) | Self::Oklab(_, l, a, b, alpha) => {
+                math |= number(l, lightness, 0.0, lightness);
+                math |= number(a, axis, -inf, inf);
+                math |= number(b, axis, -inf, inf);
+                alpha
+            },
+            Self::Lch(_, l, c, h, alpha) | Self::Oklch(_, l, c, h, alpha) => {
+                math |= number(l, lightness, 0.0, lightness);
+                math |= number(c, axis, 0.0, inf);
+                if let Value(angle) = h {
+                    *angle = NumberOrAngleComponent::Number(normalize_hue(angle.degrees()));
+                }
+                math |= matches!(h, Calc(_));
+                alpha
+            },
+            Self::Color(_, r, g, b, alpha, _) | Self::Rgb(_, r, g, b, alpha) => {
+                for channel in [r, g, b] {
+                    math |= if rgb {
+                        number(channel, axis, 0.0, 255.0)
+                    } else {
+                        number(channel, axis, -inf, inf)
+                    };
+                }
+                alpha
+            },
+            Self::Hsl(_, h, a, b, alpha) | Self::Hwb(_, h, a, b, alpha) => {
+                if let Value(angle) = h {
+                    *angle = NumberOrAngleComponent::Number(normalize_hue(angle.degrees()));
+                }
+                number(a, 100.0, if hsl { 0.0 } else { -inf }, inf);
+                number(b, 100.0, -inf, inf);
+                alpha
+            },
+            Self::Alpha(..) => return false,
+        };
+        math |= number(alpha, 1.0, 0.0, OPAQUE);
+        math && !matches!(self, Self::Rgb(..) | Self::Hsl(..) | Self::Hwb(..))
+    }
+
     /// Return true if the color function has an origin color specified.
     pub fn has_origin_color(&self) -> bool {
         self.origin_color().is_some()
@@ -202,7 +270,7 @@ impl<Color> ColorFunction<Color> {
         // function's color space) before its channels are read.
         macro_rules! convert {
             ($variant:ident, $space:expr, $c0:expr, $c1:expr, $c2:expr, $alpha:expr) => {{
-                let converted = abs_origin.map(|o| o.to_color_space($space));
+                let converted = abs_origin.map(|o| o.to_interpolation_space($space));
                 ColorFunction::$variant(
                     Optional::from(origin),
                     $c0.to_computed_value(context, converted.as_ref()),
@@ -218,7 +286,7 @@ impl<Color> ColorFunction<Color> {
                 // rgb(..) channels are in the [0..255] range, so map the origin's
                 // components accordingly.
                 let converted = abs_origin.map(|o| {
-                    let o = o.to_color_space(ColorSpace::Srgb);
+                    let o = o.to_interpolation_space(ColorSpace::Srgb);
                     AbsoluteColor::new(
                         ColorSpace::Srgb,
                         o.c0().map(|v| v * 255.0),
@@ -255,7 +323,7 @@ impl<Color> ColorFunction<Color> {
             },
             ColorFunction::Color(_, c0, c1, c2, alpha, color_space) => {
                 let converted = abs_origin.map(|o| {
-                    let mut result = o.to_color_space(*color_space);
+                    let mut result = o.to_interpolation_space(*color_space);
                     // Drop the legacy flag so the origin is read as a `color()`.
                     result.flags.set(ColorFlags::IS_LEGACY_SRGB, false);
                     result
@@ -290,9 +358,13 @@ impl ColorFunction<ComputedColor> {
 
         Ok(match self {
             ColorFunction::Rgb(origin_color, r, g, b, alpha) => {
-                // Use `color(srgb ...)` to serialize `rgb(...)` if an origin color is available;
-                // this is the only reason for now.
-                let use_color_syntax = origin_color.is_some();
+                // Relative colors and missing channels require modern syntax.
+                // In particular, do not quantize these to 8-bit sRGB.
+                let use_color_syntax = origin_color.is_some()
+                    || r.is_none()
+                    || g.is_none()
+                    || b.is_none()
+                    || alpha.is_none();
 
                 if use_color_syntax {
                     // The components have already been mapped into the [0..255]
@@ -338,20 +410,24 @@ impl ColorFunction<ComputedColor> {
                 // old way of serializing the value to rgb(..). Otherwise we don't
                 // use the rgb(..) syntax, because we should allow the color to be
                 // out of gamut and not clamp.
-                let use_rgb_sytax = origin_color.is_none();
+                let use_rgb_syntax = origin_color.is_none()
+                    && !h.is_none()
+                    && !s.is_none()
+                    && !l.is_none()
+                    && !alpha.is_none();
 
                 let mut result = AbsoluteColor::new(
                     ColorSpace::Hsl,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     s.resolve()?.map(|s| {
-                        if use_rgb_sytax {
+                        if use_rgb_syntax {
                             s.to_number(SATURATION_RANGE).clamp(0.0, SATURATION_RANGE)
                         } else {
                             s.to_number(SATURATION_RANGE)
                         }
                     }),
                     l.resolve()?.map(|l| {
-                        if use_rgb_sytax {
+                        if use_rgb_syntax {
                             l.to_number(LIGHTNESS_RANGE).clamp(0.0, LIGHTNESS_RANGE)
                         } else {
                             l.to_number(LIGHTNESS_RANGE)
@@ -360,14 +436,14 @@ impl ColorFunction<ComputedColor> {
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if use_rgb_syntax {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
                 result
             },
             ColorFunction::Hwb(origin_color, h, w, b, alpha) => {
-                let use_rgb_sytax = origin_color.is_none();
+                let use_rgb_syntax = origin_color.is_none();
 
                 // Percent reference range for W and B: 0% = 0.0, 100% = 100.0
                 const WHITENESS_RANGE: f32 = 100.0;
@@ -377,15 +453,15 @@ impl ColorFunction<ComputedColor> {
                     ColorSpace::Hwb,
                     h.resolve()?.map(|angle| normalize_hue(angle.degrees())),
                     w.resolve()?.map(|w| {
-                        if use_rgb_sytax {
-                            w.to_number(WHITENESS_RANGE).clamp(0.0, WHITENESS_RANGE)
+                        if use_rgb_syntax {
+                            w.to_number(WHITENESS_RANGE).max(0.0)
                         } else {
                             w.to_number(WHITENESS_RANGE)
                         }
                     }),
                     b.resolve()?.map(|b| {
-                        if use_rgb_sytax {
-                            b.to_number(BLACKNESS_RANGE).clamp(0.0, BLACKNESS_RANGE)
+                        if use_rgb_syntax {
+                            b.to_number(BLACKNESS_RANGE).max(0.0)
                         } else {
                             b.to_number(BLACKNESS_RANGE)
                         }
@@ -393,7 +469,7 @@ impl ColorFunction<ComputedColor> {
                     alpha!(alpha),
                 );
 
-                if use_rgb_sytax {
+                if use_rgb_syntax {
                     result.flags.insert(ColorFlags::IS_LEGACY_SRGB);
                 }
 
@@ -498,6 +574,17 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
     where
         W: std::fmt::Write,
     {
+        self.serialize_with(dest, C::to_css)
+    }
+}
+
+impl<C> ColorFunction<C> {
+    pub(crate) fn serialize_with<W: Write>(
+        &self,
+        dest: &mut style_traits::CssWriter<W>,
+        operand: impl Fn(&C, &mut style_traits::CssWriter<W>) -> std::fmt::Result,
+    ) -> std::fmt::Result {
+        use style_traits::ToCss;
         let (origin_color, alpha, trailing_space) = match self {
             Self::Rgb(origin_color, _, _, _, alpha) => {
                 dest.write_str("rgb(")?;
@@ -539,7 +626,7 @@ impl<C: style_traits::ToCss> style_traits::ToCss for ColorFunction<C> {
 
         if let Some(origin_color) = origin_color {
             dest.write_str("from ")?;
-            origin_color.to_css(dest)?;
+            operand(origin_color, dest)?;
             if trailing_space {
                 dest.write_str(" ")?;
             }

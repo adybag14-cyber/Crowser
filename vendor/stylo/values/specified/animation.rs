@@ -156,7 +156,7 @@ pub type AnimationDuration = generics::GenericAnimationDuration<Time>;
 
 impl Parse for AnimationDuration {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
-        if crate::pref!("layout.css.scroll-driven-animations.enabled")
+        if crate::pref!("layout.css.scroll-driven-animations.enabled", servo = true)
             && input.try_parse(|i| i.expect_ident_matching("auto")).is_ok()
         {
             return Ok(Self::auto());
@@ -917,5 +917,95 @@ pub type AnimationRangeEnd = generics::GenericAnimationRangeEnd<LengthPercentage
 impl Parse for AnimationRangeEnd {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         parse_animation_range(context, input, LengthPercentage::hundred_percent()).map(Self)
+    }
+}
+
+/// Active boundary, defaulting to the corresponding activation boundary.
+pub type ActiveRangeStart = generics::ActiveRange<AnimationRangeStart>;
+
+/// Active boundary, defaulting to the corresponding activation boundary.
+pub type ActiveRangeEnd = generics::ActiveRange<AnimationRangeEnd>;
+
+impl<R: Parse> Parse for generics::ActiveRange<R> {
+    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+            return Ok(Self::Auto);
+        }
+        R::parse(context, input).map(Self::Range)
+    }
+}
+
+/// Action taken when entering or exiting an animation trigger.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+)]
+#[allow(missing_docs)]
+pub enum TriggerBehavior {
+    None,
+    Play,
+    Pause,
+    Reset,
+    PlayOnce,
+    PlayForwards,
+    PlayBackwards,
+    Replay,
+}
+
+/// A single attachment in the animation-trigger list.
+#[derive(
+    Clone,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[typed(todo_derive_fields)]
+pub enum AnimationTrigger {
+    /// No trigger.
+    None,
+    /// Tree-scoped name, enter action and optional exit action.
+    Attachment(TimelineName, TriggerBehavior, Option<TriggerBehavior>),
+}
+
+impl Parse for AnimationTrigger {
+    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        let name = TimelineName::parse(context, input)?;
+        if name.value.is_none() {
+            return Ok(Self::None);
+        }
+        let enter = TriggerBehavior::parse(input)?;
+        let exit = input.try_parse(TriggerBehavior::parse).ok();
+        Ok(Self::Attachment(name, enter, exit))
+    }
+}
+
+impl crate::values::computed::ToComputedValue for AnimationTrigger {
+    type ComputedValue = Self;
+
+    fn to_computed_value(&self, context: &crate::values::computed::Context) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Attachment(name, enter, exit) => {
+                Self::Attachment(name.to_computed_value(context), *enter, *exit)
+            },
+        }
+    }
+
+    fn from_computed_value(value: &Self) -> Self {
+        value.clone()
     }
 }

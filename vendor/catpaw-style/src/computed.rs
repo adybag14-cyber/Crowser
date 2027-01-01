@@ -133,3 +133,107 @@ pub fn longhand_names() -> &'static [&'static str] {
         names
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{InlineStyle, Selectors, StyleEngine, StyleOptions, supports};
+    use catpaw_dom::parse_html;
+    use style::values::computed::Length;
+
+    fn computed(css: &str) -> super::ComputedStyle {
+        let dom = parse_html(
+            &format!(r#"<!doctype html><div style="{css}"></div>"#),
+            &Default::default(),
+        )
+        .dom;
+        let target = dom
+            .descendants(dom.document())
+            .find(|&node| dom.is_html_element(node, "div"))
+            .unwrap();
+        let mut engine = StyleEngine::new(&StyleOptions::default());
+        engine.set_quirks_mode(dom.quirks_mode());
+        engine.computed_style(&dom, target, None).unwrap()
+    }
+
+    #[test]
+    fn trigger_defaults_and_parallel_lists() {
+        let mut block = InlineStyle::parse("");
+        let value = "--a view() contain 20% / cover, --b scroll()";
+        assert!(supports::supports_declaration("timeline-trigger", value));
+        assert!(block.set("timeline-trigger", value, false));
+        assert_eq!(
+            block.get("timeline-trigger-activation-range-end"),
+            "contain, normal"
+        );
+        assert_eq!(
+            block.get("timeline-trigger-active-range-start"),
+            "cover, auto"
+        );
+        assert_eq!(block.get("timeline-trigger"), value);
+        assert_eq!(computed(&block.css_text()).get("timeline-trigger"), value);
+        assert!(block.set("timeline-trigger-name", "--a", false));
+        assert_eq!(block.get("timeline-trigger"), "");
+        assert!(!supports::supports_declaration("timeline-trigger", "--a /"));
+    }
+
+    #[test]
+    fn preserve_color_operands_and_resolve_math_at_computed_time() {
+        let style = InlineStyle::parse("color: hsl(from hsl(180 0% 50%) h s l)");
+        assert_eq!(
+            computed(&style.css_text()).get("color"),
+            "color(srgb 0.5 0.5 0.5)"
+        );
+        let style = InlineStyle::parse("color: lab(50 calc(40% + 10%) none)");
+        assert_eq!(style.get("color"), "lab(50 calc(50%) none)");
+        assert_eq!(
+            computed(&style.css_text()).get("color"),
+            "lab(50 62.5 none)"
+        );
+        assert_eq!(
+            computed("color: color-mix(in srgb, red 0%, blue 0%)").get("color"),
+            "color(srgb 0.5 0 0.5 / 0)"
+        );
+    }
+
+    #[test]
+    fn stretch_constraints_use_the_margin_box() {
+        let style =
+            computed("min-inline-size: stretch; margin: auto 3px; padding: 2px; border: 1px solid");
+        assert_eq!(style.get("min-width"), "stretch");
+        let bound = style.values().stretch_constraint(true).unwrap();
+        assert_eq!(bound.resolve(Length::new(80.0)).px(), 68.0);
+        assert_eq!(bound.resolve(Length::new(9.0)).px(), 0.0);
+        let extreme = computed("min-width: stretch; padding-left: 1e10px");
+        assert!(extreme.values().stretch_constraint(true).is_none());
+    }
+
+    #[test]
+    fn flow_aliases_and_transition_class_selectors() {
+        let style = InlineStyle::parse("place-items: flex-start flex-end");
+        assert_eq!(style.get("place-items"), "flex-start flex-end");
+        assert_eq!(
+            computed(&style.css_text()).get("place-items"),
+            "flow-start flow-end"
+        );
+        assert!(Selectors::parse("main::view-transition-group(*.header.active)").is_some());
+        assert!(Selectors::parse("::view-transition-old(*.)").is_none());
+        assert!(Selectors::parse("::view-transition-image-pair(a b)").is_none());
+    }
+
+    #[test]
+    fn interpolate_finite_and_automatic_gap_repeaters() {
+        use style::values::animated::{Animate, Procedure};
+        use style::values::generics::column::{RuleList, RulePart};
+
+        let from = RuleList(vec![RulePart::Repeat(Some(2), vec![1.0f32, 3.0])]);
+        let to = RuleList::one(5.0f32);
+        let half = Procedure::Interpolate { progress: 0.5 };
+        let result = from.animate(&to, half).unwrap();
+        assert_eq!(result.0.len(), 4);
+        assert_eq!(*result.at(3, 4), 4.0);
+        let auto = RuleList(vec![RulePart::Repeat(None, vec![2.0f32])]);
+        assert!(from.animate(&auto, half).is_err());
+        let huge = RuleList(vec![RulePart::Repeat(Some(i32::MAX), vec![1.0f32])]);
+        assert!(huge.animate(&to, half).is_err());
+    }
+}

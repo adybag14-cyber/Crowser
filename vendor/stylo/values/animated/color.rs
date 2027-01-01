@@ -68,6 +68,12 @@ impl Animate for Color {
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
         let (left_weight, right_weight) = procedure.weights();
 
+        // Use the same color-space selection as the color property when
+        // animating colors embedded in shadows, fills, borders, etc.
+        if let (Self::Absolute(left), Self::Absolute(right)) = (self, other) {
+            return Ok(Self::Absolute(left.animate(right, procedure)?));
+        }
+
         // A mix depending on currentColor cannot be resolved until paint.
         // On repeated interruptions in one animation sample, preserve the
         // exact endpoint instead of nesting a new zero-weight branch.

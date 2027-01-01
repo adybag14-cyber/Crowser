@@ -197,3 +197,8 @@ pub enum TextEmphasisStyle {
     /// `<string>` (of which only the first grapheme cluster will be used).
     String(crate::OwnedStr),
 }
+
+/// The text autosizing adjustment after resolving none and calculations.
+pub type TextSizeAdjust = NumberOrAuto<super::NonNegativePercentage>;
+
+impl ToTyped for TextSizeAdjust {}

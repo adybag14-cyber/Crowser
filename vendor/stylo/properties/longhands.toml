@@ -101,7 +101,6 @@ type = "LineClamp"
 initial = "computed::LineClamp::none()"
 struct = "box"
 boxed = true
-engine = "gecko"
 gecko_pref = "layout.css.line-clamp.enabled"
 gecko_ffi_name = "mWebkitLineClamp"
 spec = "https://drafts.csswg.org/css-overflow-4/#propdef-line-clamp"
@@ -978,7 +977,6 @@ affects = "layout"
 type = "Color"
 initial = "computed::Color::BLACK"
 struct = "svg"
-engine = "gecko"
 spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
 affects = "paint"
 
@@ -986,7 +984,6 @@ affects = "paint"
 type = "Opacity"
 initial = "1.0"
 struct = "svg"
-engine = "gecko"
 spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
 affects = "paint"
 
@@ -1382,7 +1379,6 @@ affects = "layout"
 type = "Color"
 initial = "computed::Color::WHITE"
 struct = "svg"
-engine = "gecko"
 spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
 affects = "paint"
 
@@ -1426,7 +1422,6 @@ affects = "layout"
 type = "url::UrlOrNone"
 initial = "computed::url::UrlOrNone::none()"
 struct = "inherited_svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
 affects = "layout"
@@ -1435,7 +1430,6 @@ affects = "layout"
 type = "url::UrlOrNone"
 initial = "computed::url::UrlOrNone::none()"
 struct = "inherited_svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
 affects = "layout"
@@ -1444,7 +1438,6 @@ affects = "layout"
 type = "url::UrlOrNone"
 initial = "computed::url::UrlOrNone::none()"
 struct = "inherited_svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
 affects = "layout"
@@ -1794,7 +1787,6 @@ affects = "layout"
 type = "SVGPaintOrder"
 initial = "computed::SVGPaintOrder::normal()"
 struct = "inherited_svg"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
 affects = "paint"
@@ -2081,7 +2073,6 @@ affects = "layout"
 type = "Color"
 initial = "computed::Color::BLACK"
 struct = "svg"
-engine = "gecko"
 spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
 affects = "paint"
 
@@ -2089,7 +2080,6 @@ affects = "paint"
 type = "Opacity"
 initial = "1.0"
 struct = "svg"
-engine = "gecko"
 spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
 affects = "paint"
 
@@ -2395,7 +2385,6 @@ affects = ""
 type = "ScrollAxis"
 initial = "computed::ScrollAxis::default()"
 struct = "ui"
-engine = "gecko"
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
@@ -2407,7 +2396,6 @@ affects = ""
 type = "TimelineName"
 initial = "computed::TimelineName::none()"
 struct = "ui"
-engine = "gecko"
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
@@ -2419,7 +2407,6 @@ affects = ""
 type = "ScrollAxis"
 initial = "computed::ScrollAxis::default()"
 struct = "ui"
-engine = "gecko"
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
@@ -2431,7 +2418,6 @@ affects = ""
 type = "ViewTimelineInset"
 initial = "computed::ViewTimelineInset::default()"
 struct = "ui"
-engine = "gecko"
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
@@ -2443,7 +2429,6 @@ affects = ""
 type = "TimelineName"
 initial = "computed::TimelineName::none()"
 struct = "ui"
-engine = "gecko"
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
@@ -2677,7 +2662,6 @@ affects = "layout"
 type = "HyphenateLimitChars"
 initial = "computed::HyphenateLimitChars::auto()"
 struct = "inherited_text"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
 affects = "layout"
 boxed = true
@@ -2719,9 +2703,8 @@ affects = "layout"
 
 [text-autospace]
 type = "TextAutospace"
-initial = "computed::text::TextAutospace::NO_AUTOSPACE"
+initial = "computed::text::TextAutospace::NORMAL"
 struct = "inherited_text"
-engine = "gecko"
 animation_type = "discrete"
 gecko_pref = "layout.css.text-autospace.enabled"
 has_effect_on_gecko_scrollbars = false
@@ -3495,7 +3478,6 @@ affects = "layout"
 type = "MarginTrim"
 initial = "computed::MarginTrim::empty()"
 struct = "margin"
-engine = "gecko"
 gecko_pref = "layout.css.margin-trim.enabled"
 animation_type = "none"
 spec = "https://drafts.csswg.org/css-box-4/#propdef-margin-trim"
@@ -3940,7 +3922,6 @@ keyword = { values = ["normal", "compact"] }
 
 [math-shift]
 struct = "font"
-engine = "gecko"
 spec = "https://w3c.github.io/mathml-core/#the-math-shift"
 animation_type = "discrete"
 affects = "layout"
@@ -4070,7 +4051,6 @@ spec = "https://drafts.csswg.org/css-size-adjust/#adjustment-control"
 animation_type = "discrete"
 affects = "layout"
 gecko_ffi_name = "mTextSizeAdjust"
-aliases = ["-webkit-text-size-adjust"]
 keyword = { values = ["auto", "none"] }
 
 [ruby-align]
@@ -4356,7 +4336,6 @@ keyword = { values = ["normal", "multiply", "screen", "overlay", "darken", "ligh
 type = "DominantBaseline"
 initial = "computed::DominantBaseline::Auto"
 struct = "inherited_box"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-inline-3/#dominant-baseline-property"
 affects = "layout"
@@ -4384,8 +4363,158 @@ keyword = { values = ["collapse", "preserve", "preserve-breaks", "break-spaces"]
 type = "ScopedName"
 initial = "computed::ScopedName::none()"
 struct = "ui"
-engine = "gecko"
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#timeline-scope"
 affects = ""
+
+[trigger-scope]
+engine = "servo"
+struct = "ui"
+type = "ScopedName"
+initial = "computed::ScopedName::none()"
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-trigger-scope"
+affects = ""
+
+[animation-trigger]
+engine = "servo"
+struct = "ui"
+type = "AnimationTrigger"
+initial = "computed::AnimationTrigger::None"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-animation-trigger"
+affects = ""
+
+[timeline-trigger-name]
+engine = "servo"
+struct = "ui"
+type = "TimelineName"
+initial = "computed::TimelineName::none()"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-name"
+affects = ""
+
+[timeline-trigger-source]
+engine = "servo"
+struct = "ui"
+type = "AnimationTimeline"
+initial = "computed::AnimationTimeline::auto()"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-source"
+affects = ""
+
+[timeline-trigger-activation-range-start]
+engine = "servo"
+struct = "ui"
+type = "AnimationRangeStart"
+initial = "computed::AnimationRangeStart::normal()"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-activation-range-start"
+affects = ""
+
+[timeline-trigger-activation-range-end]
+engine = "servo"
+struct = "ui"
+type = "AnimationRangeEnd"
+initial = "computed::AnimationRangeEnd::normal()"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-activation-range-end"
+affects = ""
+
+[timeline-trigger-active-range-start]
+engine = "servo"
+struct = "ui"
+type = "ActiveRangeStart"
+initial = "computed::ActiveRangeStart::Auto"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-active-range-start"
+affects = ""
+
+[timeline-trigger-active-range-end]
+engine = "servo"
+struct = "ui"
+type = "ActiveRangeEnd"
+initial = "computed::ActiveRangeEnd::Auto"
+vector = { need_index = true }
+rule_types_allowed = ["style", "scope"]
+animation_type = "none"
+spec = "https://drafts.csswg.org/css-animations-2/#propdef-timeline-trigger-active-range-end"
+affects = ""
+
+[interactivity]
+engine = "servo"
+struct = "inherited_ui"
+keyword = { values = ["auto", "inert"] }
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-ui-4/#propdef-interactivity"
+affects = "paint"
+
+[caret-shape]
+engine = "servo"
+struct = "inherited_ui"
+keyword = { values = ["auto", "bar", "block", "underscore"] }
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-ui-4/#propdef-caret-shape"
+affects = "paint"
+
+[caret-animation]
+engine = "servo"
+struct = "inherited_ui"
+keyword = { values = ["auto", "manual"] }
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-ui-4/#propdef-caret-animation"
+affects = "paint"
+
+[scroll-axis-lock]
+engine = "servo"
+struct = "ui"
+keyword = { values = ["auto", "none"] }
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-overflow-5/#propdef-scroll-axis-lock"
+affects = ""
+
+[scroll-target-group]
+engine = "servo"
+struct = "ui"
+keyword = { values = ["none", "auto"] }
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-overflow-5/#propdef-scroll-target-group"
+affects = ""
+
+[scroll-marker-group]
+engine = "servo"
+struct = "ui"
+type = "ScrollMarkerGroup"
+initial = "computed::ScrollMarkerGroup::None"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-overflow-5/#propdef-scroll-marker-group"
+affects = "layout"
+
+[text-size-adjust]
+engine = "servo"
+type = "text::TextSizeAdjust"
+initial = "computed::text::TextSizeAdjust::Auto"
+struct = "inherited_text"
+spec = "https://drafts.csswg.org/css-size-adjust-1/#adjustment-control"
+affects = "layout"
+
+[object-view-box]
+engine = "servo"
+type = "basic_shape::ObjectViewBox"
+initial = "computed::basic_shape::ObjectViewBox::None"
+struct = "box"
+spec = "https://drafts.csswg.org/css-images-4/#the-object-view-box"
+affects = "layout"

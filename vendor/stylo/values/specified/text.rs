@@ -1262,8 +1262,6 @@ impl SpecifiedValueInfo for RubyPosition {
 ///                   || [ insert | replace ]
 ///
 /// https://drafts.csswg.org/css-text-4/#text-autospace-property
-///
-/// Bug 1980111: 'replace' value is not supported yet.
 #[derive(
     Clone,
     Copy,
@@ -1282,11 +1280,8 @@ impl SpecifiedValueInfo for RubyPosition {
 )]
 #[css(bitflags(
     single = "normal,auto,no-autospace",
-    // Bug 1980111: add 'replace' to 'mixed' in the future so that it parses correctly.
-    // Bug 1986500: add 'punctuation' to 'mixed' in the future so that it parses correctly.
-    mixed = "ideograph-alpha,ideograph-numeric,insert",
-    // Bug 1980111: Uncomment 'validate_mixed' to support 'replace' value.
-    // validate_mixed = "Self::validate_mixed_flags",
+    mixed = "ideograph-alpha,ideograph-numeric,punctuation,insert,replace",
+    validate_mixed = "Self::validate_mixed_flags",
 ))]
 #[repr(C)]
 pub struct TextAutospace(u8);
@@ -1307,29 +1302,24 @@ bitflags! {
         /// 1/8ic space between ideographic characters and non-ideographic decimal numerals.
         const IDEOGRAPH_NUMERIC = 1 << 3;
 
-        /* Bug 1986500: Uncomment the following to support the 'punctuation' value.
         /// Apply special spacing between letters and punctuation (French).
         const PUNCTUATION = 1 << 4;
-        */
 
         /// Auto-spacing is only inserted if no space character is present in the text.
         const INSERT = 1 << 5;
 
-        /* Bug 1980111: Uncomment the following to support 'replace' value.
         /// Auto-spacing may replace an existing U+0020 space with custom space.
         const REPLACE = 1 << 6;
-        */
     }
 }
 
-/* Bug 1980111: Uncomment the following to support 'replace' value.
 impl TextAutospace {
     fn validate_mixed_flags(&self) -> bool {
         // It's not valid to have both INSERT and REPLACE set.
         !self.contains(TextAutospace::INSERT | TextAutospace::REPLACE)
     }
 }
-*/
+
 #[derive(
     Clone,
     Copy,
@@ -1545,5 +1535,39 @@ impl TextBoxTrim {
     #[inline]
     pub fn none() -> Self {
         TextBoxTrim::NONE
+    }
+}
+
+/// The specified text autosizing adjustment. The none keyword computes
+/// to 100%, so it can interpolate with other explicit adjustments.
+#[derive(
+    Clone, Debug, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem, ToTyped,
+)]
+#[typed(todo_derive_fields)]
+pub enum TextSizeAdjust {
+    /// Use the user agent's autosizing algorithm.
+    Auto,
+    /// Disable autosizing.
+    None,
+    /// Author-specified scaling.
+    Percentage(crate::values::specified::NonNegativePercentage),
+}
+
+impl ToComputedValue for TextSizeAdjust {
+    type ComputedValue = computed::text::TextSizeAdjust;
+
+    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
+        match self {
+            Self::Auto => NumberOrAuto::Auto,
+            Self::None => NumberOrAuto::Number(computed::NonNegativePercentage::hundred()),
+            Self::Percentage(p) => NumberOrAuto::Number(p.to_computed_value(context)),
+        }
+    }
+
+    fn from_computed_value(value: &Self::ComputedValue) -> Self {
+        match value {
+            NumberOrAuto::Auto => Self::Auto,
+            NumberOrAuto::Number(p) => Self::Percentage(ToComputedValue::from_computed_value(p)),
+        }
     }
 }

@@ -1124,9 +1124,11 @@ impl PropertyId {
                 "${property.name}" => StaticId::NonCustom(NonCustomPropertyId(${i})),
                 % endfor
                 % for property in data.counted_unknown_properties:
+                % if property.name not in data.longhands_by_name:
                 "${property.name}" => {
                     StaticId::CountedUnknown(CountedUnknownProperty::${property.camel_case})
                 },
+                % endif
                 % endfor
             }
         }
@@ -1638,6 +1640,12 @@ pub struct ComputedValues {
 
     /// The pseudo-element that we're using.
     pseudo: Option<PseudoElement>,
+
+    // Layout borrows calc expressions from the style. Allocate the two
+    // physical stretch constraints only when a min/max size needs one.
+    pub(crate) stretch_constraints: std::sync::OnceLock<
+        Box<[Option<crate::values::computed::LengthPercentage>; 2]>
+    >,
 }
 
 impl ComputedValues {
@@ -1905,6 +1913,7 @@ impl ComputedValues {
             % endfor
             },
             pseudo: pseudo.cloned(),
+            stretch_constraints: Default::default(),
         })
     }
 
@@ -1942,6 +1951,7 @@ impl ComputedValues {
                 flags: ComputedValueFlags::empty(),
             },
             pseudo: None,
+            stretch_constraints: Default::default(),
         })
     }
 
@@ -2013,6 +2023,7 @@ impl ops::Deref for ComputedValues {
 #[cfg(feature = "servo")]
 impl ops::DerefMut for ComputedValues {
     fn deref_mut(&mut self) -> &mut ComputedValuesInner {
+        self.stretch_constraints.take();
         &mut self.inner
     }
 }
@@ -2035,6 +2046,7 @@ impl ComputedValuesInner {
                 % endfor
             },
             pseudo: pseudo.cloned(),
+            stretch_constraints: Default::default(),
         })
     }
 
@@ -2876,9 +2888,9 @@ macro_rules! longhand_properties_idents {
 // Large pages generate tens of thousands of ComputedValues.
 #[cfg(feature = "gecko")]
 size_of_test!(ComputedValues, 248);
-// Servo includes the page style group for named pages (one additional Arc).
+// Servo includes the page style group and a lazy cache of layout constraints.
 #[cfg(feature = "servo")]
-size_of_test!(ComputedValues, 240);
+size_of_test!(ComputedValues, 256);
 
 // FFI relies on this.
 size_of_test!(Option<Arc<ComputedValues>>, 8);

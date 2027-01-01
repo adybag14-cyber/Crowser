@@ -1336,7 +1336,6 @@ pub mod gap {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod marker {
     pub use crate::properties::generated::shorthands::marker::*;
 
@@ -1812,7 +1811,6 @@ pub mod position_try {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod scroll_timeline {
     pub use crate::properties::generated::shorthands::scroll_timeline::*;
 
@@ -1869,7 +1867,6 @@ pub mod scroll_timeline {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod view_timeline {
     pub use crate::properties::generated::shorthands::view_timeline::*;
 
@@ -1956,7 +1953,6 @@ pub mod view_timeline {
     }
 }
 
-#[cfg(feature = "gecko")]
 pub mod animation_range {
     pub use crate::properties::generated::shorthands::animation_range::*;
 
@@ -2022,7 +2018,9 @@ pub mod animation_range {
                     dest.write_str(", ")?;
                 }
                 start.to_css(dest)?;
-                let can_omit_end = (start.0.name == end.0.name && end.0.lp.equals_percentage(1.0))
+                let can_omit_end = (!start.0.name.is_none()
+                    && start.0.name == end.0.name
+                    && end.0.lp.equals_percentage(1.0))
                     || (start.0.name.is_none() && end.0.name.is_normal());
                 if !can_omit_end {
                     dest.write_char(' ')?;
@@ -4376,3 +4374,10 @@ pub mod grid {
         }
     }
 }
+
+#[cfg(feature = "servo")]
+mod triggers;
+#[cfg(feature = "servo")]
+pub use self::triggers::{
+    timeline_trigger, timeline_trigger_activation_range, timeline_trigger_active_range,
+};

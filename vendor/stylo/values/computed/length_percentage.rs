@@ -1098,3 +1098,117 @@ impl TryTacticAdjustment for CalcNode {
         });
     }
 }
+
+#[cfg(feature = "servo")]
+impl crate::properties::ComputedValues {
+    /// Resolve a stretch constraint against the available space at layout
+    /// time. The percentage basis is the containing block on the given axis.
+    /// Keep the expression alive as long as other computed lengths.
+    pub fn stretch_constraint(&self, horizontal: bool) -> Option<&LengthPercentage> {
+        let sizes = self
+            .stretch_constraints
+            .get_or_init(|| Box::new([self.stretch_size(true), self.stretch_size(false)]));
+        sizes[usize::from(!horizontal)].as_ref()
+    }
+
+    fn stretch_size(&self, horizontal: bool) -> Option<LengthPercentage> {
+        use super::{Inset, Margin};
+        use crate::computed_values::box_sizing::T as BoxSizing;
+
+        use crate::computed_value_flags::ComputedValueFlags;
+        // A percentage resolves against the container, not an individual
+        // flex line. Leave the bound indefinite until that basis exists.
+        let line = if horizontal {
+            ComputedValueFlags::FLEX_LINE_WIDTH
+        } else {
+            ComputedValueFlags::FLEX_LINE_HEIGHT
+        };
+        if self.flags.contains(line) {
+            return None;
+        }
+        let margin = self.get_margin();
+        let padding = self.get_padding();
+        let border = self.get_border();
+        let position = self.get_position();
+        let mut edges = Vec::with_capacity(7);
+        let margins = if horizontal {
+            [&margin.margin_left, &margin.margin_right]
+        } else {
+            [&margin.margin_top, &margin.margin_bottom]
+        };
+        for margin in margins {
+            match margin {
+                Margin::LengthPercentage(lp) => edges.push(lp),
+                Margin::Auto => {},
+                _ => return None,
+            }
+        }
+
+        // A stretch size fills the margin box. Taffy adds the border and
+        // padding itself for content-box sizing.
+        let border_sum;
+        if self.clone_box_sizing() == BoxSizing::ContentBox {
+            let (pads, widths) = if horizontal {
+                (
+                    [&padding.padding_left.0, &padding.padding_right.0],
+                    [
+                        (border.border_left_style, &border.border_left_width),
+                        (border.border_right_style, &border.border_right_width),
+                    ],
+                )
+            } else {
+                (
+                    [&padding.padding_top.0, &padding.padding_bottom.0],
+                    [
+                        (border.border_top_style, &border.border_top_width),
+                        (border.border_bottom_style, &border.border_bottom_width),
+                    ],
+                )
+            };
+            edges.extend(pads);
+            let width = widths
+                .iter()
+                .filter(|(style, _)| !style.none_or_hidden())
+                .map(|(_, width)| width.0.to_f32_px())
+                .sum();
+            border_sum = LengthPercentage::new_length(Length::new(width));
+            edges.push(&border_sum);
+        }
+
+        // Percentage margins and padding always use the inline basis.
+        // A one-dimensional calc cannot express both bases.
+        if horizontal == self.writing_mode.is_vertical() && edges.iter().any(|v| v.has_percentage())
+        {
+            return None;
+        }
+
+        if self.clone_position().is_absolutely_positioned() {
+            let insets = if horizontal {
+                [&position.left, &position.right]
+            } else {
+                [&position.top, &position.bottom]
+            };
+            for inset in insets {
+                match inset {
+                    Inset::LengthPercentage(lp) => edges.push(lp),
+                    Inset::Auto => {},
+                    _ => return None,
+                }
+            }
+        }
+        // Layout can't represent a bound whose fixed contribution exceeds
+        // the app-unit range. Leave it indefinite instead of subtracting
+        // and then adding back an out-of-range offset in single precision.
+        let fixed = edges
+            .iter()
+            .map(|edge| edge.to_length().map(|v| v.px()))
+            .sum::<Option<f32>>();
+        if fixed.is_some_and(|sum| sum.abs() >= app_units::MAX_AU.to_f32_px()) {
+            return None;
+        }
+        Some(LengthPercentage::hundred_percent_minus_list(
+            &edges,
+            AllowedNumericType::NonNegative,
+        ))
+    }
+}
