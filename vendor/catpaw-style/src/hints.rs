@@ -1,4 +1,4 @@
-//! HTML presentational hints enter Stylo's author cascade at specificity zero.
+//! HTML, SVG and MathML presentational hints enter Stylo's author cascade at specificity zero.
 //! Generate only supported property values. In particular, attribute strings
 //! must never be spliced unparsed into a CSS declaration list.
 use catpaw_dom::{Dom, NodeId, ns};
@@ -207,10 +207,295 @@ fn svg_hints(el: &catpaw_dom::ElementData) -> String {
     css
 }
 
+#[derive(Clone, Copy)]
+enum OperatorForm {
+    Infix,
+    Prefix,
+    Postfix,
+}
+
+// MathML Core, Appendix B.1 (w3c/mathml-core@8f8d9fe0bb), tables/
+// operator-dictionary-compact.html. Spacing is measured in
+// eighteenth-em units. Categories with the same spacing share a branch.
+fn operator_spacing(content: &str, form: OperatorForm) -> Option<(u8, u8)> {
+    use OperatorForm::*;
+    let mut chars = content.chars();
+    let first = chars.next()? as u32;
+    let code = match (first, chars.next(), chars.next()) {
+        (0x1eef0 | 0x1eef1, None, _) if matches!(form, Postfix) => return Some((0, 0)),
+        (0x0320..=0x03ff, None, _) => return None,
+        (c, None | Some('\u{0338}' | '\u{20d2}'), None) => c,
+        (_, Some(_), None) => {
+            const PAIRS: [&str; 18] = [
+                "!!", "!=", "&&", "**", "*=", "++", "+=", "--", "-=", "->", "//", "/=", ":=", "<=",
+                "<>", "==", ">=", "||",
+            ];
+            0x0320 + PAIRS.iter().position(|&s| s == content)? as u32
+        }
+        _ => return None,
+    };
+    // Sorted, inclusive ranges and their left/right spacing. Keep
+    // them as data so the compiler doesn't emit a large decision tree.
+    type Range = (u16, u16, u8, u8);
+    #[rustfmt::skip]
+    const INFIX: &[Range] = &[
+        (0x0025, 0x0025, 3, 3), (0x002a, 0x002a, 3, 3), (0x002b, 0x002b, 4, 4),
+        (0x002c, 0x002c, 0, 3), (0x002d, 0x002d, 4, 4), (0x002e, 0x002e, 3, 3),
+        (0x002f, 0x002f, 4, 4), (0x003a, 0x003b, 0, 3), (0x003f, 0x0040, 3, 3),
+        (0x005c, 0x005c, 0, 0), (0x005e, 0x005e, 3, 3), (0x005f, 0x005f, 0, 0),
+        (0x007c, 0x007c, 5, 5), (0x00b1, 0x00b1, 4, 4), (0x00b7, 0x00b7, 3, 3),
+        (0x00d7, 0x00d7, 3, 3), (0x00f7, 0x00f7, 4, 4), (0x0322, 0x0322, 4, 4),
+        (0x0323, 0x0323, 3, 3), (0x032e, 0x032e, 3, 3), (0x2022, 0x2022, 3, 3),
+        (0x2043, 0x2043, 3, 3), (0x2044, 0x2044, 4, 4), (0x2061, 0x2064, 0, 0),
+        (0x2190, 0x2195, 5, 5), (0x219a, 0x21ae, 5, 5), (0x21b0, 0x21b5, 5, 5),
+        (0x21b9, 0x21b9, 5, 5), (0x21bc, 0x21d5, 5, 5), (0x21da, 0x21f0, 5, 5),
+        (0x21f3, 0x21ff, 5, 5), (0x2206, 0x2206, 0, 0), (0x2212, 0x2216, 4, 4),
+        (0x2217, 0x2219, 3, 3), (0x2227, 0x222a, 4, 4), (0x2236, 0x2236, 4, 4),
+        (0x2238, 0x2238, 4, 4), (0x223c, 0x223c, 5, 5), (0x2240, 0x2240, 3, 3),
+        (0x228c, 0x228e, 4, 4), (0x2293, 0x2296, 4, 4), (0x2297, 0x2297, 3, 3),
+        (0x2298, 0x2298, 4, 4), (0x2299, 0x229b, 3, 3), (0x229d, 0x229f, 4, 4),
+        (0x22a0, 0x22a1, 3, 3), (0x22ba, 0x22ba, 3, 3), (0x22bb, 0x22bd, 4, 4),
+        (0x22c4, 0x22c7, 3, 3), (0x22c9, 0x22cc, 3, 3), (0x22ce, 0x22cf, 4, 4),
+        (0x22d2, 0x22d3, 4, 4), (0x2305, 0x2306, 3, 3), (0x2794, 0x2794, 5, 5),
+        (0x2795, 0x2797, 4, 4), (0x2799, 0x2799, 5, 5), (0x279b, 0x27a1, 5, 5),
+        (0x27a5, 0x27a6, 5, 5), (0x27a8, 0x27af, 5, 5), (0x27b1, 0x27b1, 5, 5),
+        (0x27b3, 0x27b3, 5, 5), (0x27b5, 0x27b5, 5, 5), (0x27b8, 0x27b8, 5, 5),
+        (0x27ba, 0x27be, 5, 5), (0x27cb, 0x27cb, 3, 3), (0x27cd, 0x27cd, 3, 3),
+        (0x27f0, 0x27f1, 5, 5), (0x27f4, 0x27ff, 5, 5), (0x2900, 0x2920, 5, 5),
+        (0x2934, 0x2937, 5, 5), (0x2942, 0x2975, 5, 5), (0x297c, 0x297f, 5, 5),
+        (0x29b8, 0x29b8, 4, 4), (0x29bc, 0x29bc, 4, 4), (0x29c4, 0x29c5, 4, 4),
+        (0x29c6, 0x29c8, 3, 3), (0x29d4, 0x29d7, 3, 3), (0x29e2, 0x29e2, 3, 3),
+        (0x29f5, 0x29fb, 4, 4), (0x2a1d, 0x2a1e, 3, 3), (0x2a1f, 0x2a2e, 4, 4),
+        (0x2a2f, 0x2a37, 3, 3), (0x2a38, 0x2a3a, 4, 4), (0x2a3b, 0x2a3d, 3, 3),
+        (0x2a3e, 0x2a3e, 4, 4), (0x2a3f, 0x2a3f, 3, 3), (0x2a40, 0x2a4f, 4, 4),
+        (0x2a50, 0x2a50, 3, 3), (0x2a51, 0x2a63, 4, 4), (0x2a64, 0x2a65, 3, 3),
+        (0x2adb, 0x2adb, 4, 4), (0x2adc, 0x2add, 3, 3), (0x2af6, 0x2af6, 4, 4),
+        (0x2afb, 0x2afb, 4, 4), (0x2afd, 0x2afd, 4, 4), (0x2afe, 0x2afe, 3, 3),
+        (0x2b04, 0x2b07, 5, 5), (0x2b0c, 0x2b11, 5, 5), (0x2b30, 0x2b3e, 5, 5),
+        (0x2b40, 0x2b4c, 5, 5), (0x2b60, 0x2b65, 5, 5), (0x2b6a, 0x2b6d, 5, 5),
+        (0x2b70, 0x2b73, 5, 5), (0x2b7a, 0x2b7d, 5, 5), (0x2b80, 0x2b87, 5, 5),
+        (0x2b95, 0x2b95, 5, 5), (0x2ba0, 0x2baf, 5, 5), (0x2bb8, 0x2bb8, 5, 5),
+    ];
+    #[rustfmt::skip]
+    const PREFIX: &[Range] = &[
+        (0x0021, 0x0021, 0, 0), (0x0028, 0x0028, 0, 0), (0x002b, 0x002b, 0, 0),
+        (0x002d, 0x002d, 0, 0), (0x005b, 0x005b, 0, 0), (0x007b, 0x007c, 0, 0),
+        (0x00ac, 0x00ac, 0, 0), (0x00b1, 0x00b1, 0, 0), (0x0331, 0x0331, 0, 0),
+        (0x2016, 0x2016, 0, 0), (0x2018, 0x2018, 0, 0), (0x201c, 0x201c, 0, 0),
+        (0x2145, 0x2146, 3, 0), (0x2200, 0x2201, 0, 0), (0x2202, 0x2202, 3, 0),
+        (0x2203, 0x2204, 0, 0), (0x2207, 0x2207, 0, 0), (0x220f, 0x2211, 3, 3),
+        (0x2212, 0x2213, 0, 0), (0x221a, 0x221c, 3, 0), (0x221f, 0x2222, 0, 0),
+        (0x222b, 0x2233, 3, 3), (0x2234, 0x2235, 0, 0), (0x223c, 0x223c, 0, 0),
+        (0x22be, 0x22bf, 0, 0), (0x22c0, 0x22c3, 3, 3), (0x2308, 0x2308, 0, 0),
+        (0x230a, 0x230a, 0, 0), (0x2310, 0x2310, 0, 0), (0x2319, 0x2319, 0, 0),
+        (0x2329, 0x2329, 0, 0), (0x2772, 0x2772, 0, 0), (0x2795, 0x2796, 0, 0),
+        (0x27c0, 0x27c0, 0, 0), (0x27e6, 0x27e6, 0, 0), (0x27e8, 0x27e8, 0, 0),
+        (0x27ea, 0x27ea, 0, 0), (0x27ec, 0x27ec, 0, 0), (0x27ee, 0x27ee, 0, 0),
+        (0x2980, 0x2980, 0, 0), (0x2983, 0x2983, 0, 0), (0x2985, 0x2985, 0, 0),
+        (0x2987, 0x2987, 0, 0), (0x2989, 0x2989, 0, 0), (0x298b, 0x298b, 0, 0),
+        (0x298d, 0x298d, 0, 0), (0x298f, 0x298f, 0, 0), (0x2991, 0x2991, 0, 0),
+        (0x2993, 0x2993, 0, 0), (0x2995, 0x2995, 0, 0), (0x2997, 0x2997, 0, 0),
+        (0x2999, 0x2999, 0, 0), (0x299b, 0x29af, 0, 0), (0x29d8, 0x29d8, 0, 0),
+        (0x29da, 0x29da, 0, 0), (0x29fc, 0x29fc, 0, 0), (0x2a00, 0x2a1e, 3, 3),
+        (0x2aec, 0x2aed, 0, 0), (0x2afc, 0x2afc, 3, 3), (0x2aff, 0x2aff, 3, 3),
+    ];
+    #[rustfmt::skip]
+    const POSTFIX: &[Range] = &[
+        (0x0021, 0x0022, 0, 0), (0x0025, 0x0027, 0, 0), (0x0029, 0x0029, 0, 0),
+        (0x005d, 0x0060, 0, 0), (0x007c, 0x007e, 0, 0), (0x00a8, 0x00a8, 0, 0),
+        (0x00af, 0x00b0, 0, 0), (0x00b2, 0x00b4, 0, 0), (0x00b8, 0x00b9, 0, 0),
+        (0x02c6, 0x02c7, 0, 0), (0x02c9, 0x02cb, 0, 0), (0x02cd, 0x02cd, 0, 0),
+        (0x02d8, 0x02da, 0, 0), (0x02dc, 0x02dd, 0, 0), (0x02f7, 0x02f7, 0, 0),
+        (0x0302, 0x0302, 0, 0), (0x0311, 0x0311, 0, 0), (0x0320, 0x0320, 0, 0),
+        (0x0325, 0x0325, 0, 0), (0x0327, 0x0327, 0, 0), (0x0331, 0x0331, 0, 0),
+        (0x2016, 0x2016, 0, 0), (0x2019, 0x201b, 0, 0), (0x201d, 0x201f, 0, 0),
+        (0x2032, 0x2037, 0, 0), (0x203e, 0x203e, 0, 0), (0x2057, 0x2057, 0, 0),
+        (0x20db, 0x20dc, 0, 0), (0x2309, 0x2309, 0, 0), (0x230b, 0x230b, 0, 0),
+        (0x2322, 0x2323, 0, 0), (0x232a, 0x232a, 0, 0), (0x23b4, 0x23b5, 0, 0),
+        (0x23cd, 0x23cd, 0, 0), (0x23dc, 0x23e1, 0, 0), (0x2773, 0x2773, 0, 0),
+        (0x27e7, 0x27e7, 0, 0), (0x27e9, 0x27e9, 0, 0), (0x27eb, 0x27eb, 0, 0),
+        (0x27ed, 0x27ed, 0, 0), (0x27ef, 0x27ef, 0, 0), (0x2980, 0x2980, 0, 0),
+        (0x2984, 0x2984, 0, 0), (0x2986, 0x2986, 0, 0), (0x2988, 0x2988, 0, 0),
+        (0x298a, 0x298a, 0, 0), (0x298c, 0x298c, 0, 0), (0x298e, 0x298e, 0, 0),
+        (0x2990, 0x2990, 0, 0), (0x2992, 0x2992, 0, 0), (0x2994, 0x2994, 0, 0),
+        (0x2996, 0x2996, 0, 0), (0x2998, 0x2999, 0, 0), (0x29d9, 0x29d9, 0, 0),
+        (0x29db, 0x29db, 0, 0), (0x29fd, 0x29fd, 0, 0),
+    ];
+    let table = match form {
+        Infix => INFIX,
+        Prefix => PREFIX,
+        Postfix => POSTFIX,
+    };
+    let code = u16::try_from(code).ok()?;
+    let index = table.partition_point(|&(_, end, _, _)| end < code);
+    let &(start, _, left, right) = table.get(index)?;
+    (code >= start).then_some((left, right))
+}
+
+// A script or a fraction is an embellished operator when its base is
+// an operator. Apply spacing to the outer box, never between the base
+// and its script. Walk iteratively so nested scripts need no recursion.
+fn operator_base(dom: &Dom, mut id: NodeId) -> Option<NodeId> {
+    loop {
+        let el = dom.element(id).filter(|e| e.name.ns == ns!(mathml))?;
+        match &*el.name.local {
+            "mo" => return Some(id),
+            "msub" | "msup" | "msubsup" | "munder" | "mover" | "munderover" | "mmultiscripts"
+            | "mfrac" => id = dom.child_elements(id).next()?,
+            _ => return None,
+        }
+    }
+}
+
+fn operator_hints(dom: &Dom, id: NodeId, core: NodeId, css: &mut String) {
+    use OperatorForm::*;
+    let Some(parent) = dom.parent_element(id) else {
+        return;
+    };
+    let Some(container) = dom.element(parent).filter(|p| p.name.ns == ns!(mathml)) else {
+        return;
+    };
+    if !matches!(
+        &*container.name.local,
+        "math" | "mrow" | "mstyle" | "merror" | "mphantom" | "mpadded" | "msqrt" | "mtd"
+    ) {
+        return;
+    }
+    let Some(el) = dom.element(core) else { return };
+    let form = match el.attr("form") {
+        Some(s) if s.eq_ignore_ascii_case("infix") => Some(Infix),
+        Some(s) if s.eq_ignore_ascii_case("prefix") => Some(Prefix),
+        Some(s) if s.eq_ignore_ascii_case("postfix") => Some(Postfix),
+        _ => None,
+    };
+    let content = dom.text_content(core);
+    let lookup = |f| operator_spacing(content.trim(), f);
+    let spaces = if let Some(form) = form {
+        lookup(form)
+    } else {
+        let significant = |n| {
+            dom.element(n)
+                .is_some_and(|e| !matches!(&*e.name.local, "mspace" | "mtext"))
+        };
+        let before =
+            std::iter::successors(dom.prev_sibling(id), |&n| dom.prev_sibling(n)).any(significant);
+        let after =
+            std::iter::successors(dom.next_sibling(id), |&n| dom.next_sibling(n)).any(significant);
+        let inferred = match (before, after) {
+            (false, true) => Prefix,
+            (true, false) => Postfix,
+            _ => Infix,
+        };
+        lookup(inferred)
+            .or_else(|| lookup(Infix))
+            .or_else(|| lookup(Postfix))
+            .or_else(|| lookup(Prefix))
+    }
+    .unwrap_or((5, 5));
+    for (key, side, units) in [("lspace", "start", spaces.0), ("rspace", "end", spaces.1)] {
+        let value = el.attr(key);
+        let width = value
+            .and_then(crate::supports::specified_value::<style::values::specified::Length>)
+            .unwrap_or_else(|| {
+                // Percentages are relative to dictionary spacing, not to
+                // the containing block.
+                let scale = value
+                    .and_then(|s| {
+                        let mut input = cssparser::Parser::new(s);
+                        let fraction = input.expect_percentage().ok()?;
+                        input.expect_exhausted().ok()?;
+                        fraction.is_finite().then_some(fraction)
+                    })
+                    .unwrap_or(1.0);
+                format!("{}em", scale * (f32::from(units) / 18.))
+            });
+        let _ = write!(css, "margin-inline-{side}:{width};");
+    }
+}
+
+// MathML Core sections 2.1.3–2.1.6 and 3.2.5. Keep CSS values specified
+// here: em units, currentColor and color-scheme depend on the cascade.
+fn math_hints(dom: &Dom, id: NodeId, el: &catpaw_dom::ElementData) -> String {
+    use crate::supports::specified_value;
+    use style::values::specified::{Color, Length, LengthPercentage};
+
+    let mut css = String::new();
+    let tag = &*el.name.local;
+    let attr = |key: &str| el.attr(key);
+    if let Some(dir) = attr("dir") {
+        if dir.eq_ignore_ascii_case("rtl") {
+            css.push_str("direction:rtl;");
+        } else if dir.eq_ignore_ascii_case("ltr") {
+            css.push_str("direction:ltr;");
+        }
+    }
+    for (name, property) in [
+        ("mathcolor", "color"),
+        ("mathbackground", "background-color"),
+    ] {
+        if let Some(value) = attr(name).and_then(specified_value::<Color>) {
+            let _ = write!(css, "{property}:{value};");
+        }
+    }
+    if let Some(size) = attr("mathsize").and_then(specified_value::<LengthPercentage>) {
+        let _ = write!(css, "font-size:{size};");
+    }
+    if let Some(value) = attr("displaystyle") {
+        if value.eq_ignore_ascii_case("true") {
+            css.push_str("math-style:normal;");
+        } else if value.eq_ignore_ascii_case("false") {
+            css.push_str("math-style:compact;");
+        }
+    }
+    if let Some(level) = attr("scriptlevel") {
+        let digits = level.strip_prefix(['+', '-']).unwrap_or(level);
+        if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+            if digits.len() == level.len() {
+                let _ = write!(css, "math-depth:{level};");
+            } else {
+                let _ = write!(css, "math-depth:add({level});");
+            }
+        }
+    }
+    if tag == "mi" && attr("mathvariant").is_some_and(|s| s.eq_ignore_ascii_case("normal")) {
+        css.push_str("text-transform:none;");
+    }
+
+    // Percentage space dimensions have no reference length. Parse the
+    // two vertical metrics separately before combining unlike units.
+    let length = |key| attr(key).and_then(specified_value::<Length>);
+    if let Some(core) = operator_base(dom, id) {
+        operator_hints(dom, id, core, &mut css);
+    }
+    if tag == "mspace" {
+        if let Some(width) = length("width") {
+            let _ = write!(css, "width:{width};");
+        }
+        let height = length("height");
+        let depth = length("depth");
+        match (&height, &depth) {
+            (Some(h), Some(d)) => {
+                let _ = write!(css, "height:calc({h} + {d});");
+            }
+            (Some(h), None) | (None, Some(h)) => {
+                let _ = write!(css, "height:{h};");
+            }
+            _ => {}
+        }
+        if let Some(depth) = depth {
+            let _ = write!(css, "vertical-align:calc(0px - {depth});");
+        }
+    }
+    css
+}
+
 pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
     let mut out = String::new();
     if let Some(el) = dom.element(id).filter(|el| el.name.ns == ns!(svg)) {
         return svg_hints(el);
+    }
+    if let Some(el) = dom.element(id).filter(|el| el.name.ns == ns!(mathml)) {
+        return math_hints(dom, id, el);
     }
     let Some(el) = dom.element(id).filter(|el| el.is_html()) else {
         return out;

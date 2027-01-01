@@ -229,44 +229,16 @@ impl Resolver<'_> {
             .or_else(|| self.default_name())?;
         let candidates = self.names.get(&name.0)?;
         let scope = self.scope(self.node, name);
+        // Keep the last matching anchor in tree order, considering
+        // only boxes laid out before the positioned element (§2.3).
         for &(index, id) in candidates.iter().rev() {
-            let b = self.tree.get(id);
-            let Some(node) = b.node else { continue };
-            if id == self.id
-                || self.dom.root_of(node) != self.dom.root_of(self.node)
-                || self.scope(node, name) != scope
-                || self.dom.ancestors(node).any(|a| a == self.node)
-            {
+            let Some(node) = self.tree.get(id).node else {
                 continue;
-            }
-            // An out-of-flow subtree cannot supply a reference to itself
-            // or to an earlier positioned sibling.
-            let mut at = Some(id);
-            let mut allowed = true;
-            while let Some(a) = at {
-                let ancestor = self.tree.get(a);
-                // A common positioned ancestor does not make its in-flow
-                // descendants later positioned siblings of the query box.
-                if a != self.id
-                    && ancestor
-                        .node
-                        .is_some_and(|n| self.dom.ancestors(self.node).any(|d| d == n))
-                {
-                    break;
-                }
-                if a == self.id
-                    || (index >= self.index
-                        && matches!(
-                            ancestor.positioning,
-                            Positioning::Absolute | Positioning::Fixed
-                        ))
-                {
-                    allowed = false;
-                    break;
-                }
-                at = ancestor.parent;
-            }
-            if !allowed {
+            };
+            if self.dom.root_of(node) != self.dom.root_of(self.node)
+                || !self.laid_out_before(id, index)
+                || self.scope(node, name) != scope
+            {
                 continue;
             }
             let mut r = self.tree.visual_rect(id, self.tree.border_box(id));
@@ -282,6 +254,39 @@ impl Resolver<'_> {
             return Some((id, r.translate(-self.containing.x, -self.containing.y)));
         }
         None
+    }
+
+    // Follow the candidate's containing-block chain up to the query's
+    // original containing block. An anchor in an unrelated positioned
+    // subtree cannot supply a reference simply because it has the same name.
+    fn laid_out_before(&self, mut anchor: BoxId, index: usize) -> bool {
+        let containing_block = |id| {
+            self.tree
+                .layout_parent(id)
+                .filter(|_| !self.tree.oof_root.contains(&id))
+        };
+        let query_cb = containing_block(self.id);
+        loop {
+            if anchor == self.id {
+                return false;
+            }
+            let parent = containing_block(anchor);
+            if parent == query_cb {
+                let layer = |id| self.tree.top_layer.iter().position(|&b| b == id);
+                return match layer(anchor).cmp(&layer(self.id)) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Greater => false,
+                    std::cmp::Ordering::Equal => {
+                        !matches!(
+                            self.tree.get(anchor).positioning,
+                            Positioning::Absolute | Positioning::Fixed
+                        ) || index < self.index
+                    }
+                };
+            }
+            let Some(cb) = parent else { return false };
+            anchor = cb;
+        }
     }
 
     fn dimension(&self, target: &DashedIdent, size: Dimension, x: bool) -> Option<f32> {

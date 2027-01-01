@@ -8,14 +8,8 @@ use catpaw_style::{ComputedStyle, Pseudo, StyleEngine};
 use cssparser::{Parser, Token};
 use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone, Copy, Eq, PartialEq, Debug)]
-pub(crate) enum Kind {
-    Root,
-    Group,
-    Pair,
-    Old,
-    New,
-}
+pub(crate) use catpaw_style::cssom::TransitionKind as Kind;
+use catpaw_style::cssom::TransitionSelector;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
@@ -25,6 +19,7 @@ pub(crate) struct Target {
     pub only: bool,
     pub rect: Option<catpaw_layout::Rect>,
     universal: bool,
+    group_style: String,
 }
 impl Target {
     pub fn new(kind: Kind, name: &str) -> Self {
@@ -35,8 +30,35 @@ impl Target {
             only: false,
             rect: None,
             universal: false,
+            group_style: String::new(),
         }
     }
+    pub fn set_group_style(&mut self, style: &ComputedStyle) {
+        let classes = style.get("view-transition-class");
+        if classes != "none" {
+            let mut p = Parser::new(&classes);
+            while let Ok(class) = p.expect_ident() {
+                self.classes.push(class.to_string());
+            }
+        }
+        for key in [
+            "writing-mode",
+            "direction",
+            "text-orientation",
+            "mix-blend-mode",
+            "backdrop-filter",
+            "color-scheme",
+        ] {
+            let value = style.get(key);
+            if !value.is_empty() {
+                self.group_style.push_str(key);
+                self.group_style.push(':');
+                self.group_style.push_str(&value);
+                self.group_style.push(';');
+            }
+        }
+    }
+
     fn accepts(&self, rule: &Self) -> bool {
         self.kind == rule.kind
             && (rule.universal || rule.name == self.name)
@@ -46,54 +68,22 @@ impl Target {
 }
 
 fn selector(input: &mut Parser<'_>) -> Result<Option<Target>, ()> {
-    for _ in 0..2 {
-        if !matches!(
-            input.next_including_whitespace_and_comments(),
-            Ok(Token::Colon)
-        ) {
-            return Err(());
+    if input.try_parse(|p| {
+        if matches!(p.next_including_whitespace(), Ok(Token::Colon))
+            && matches!(p.next_including_whitespace(), Ok(Token::Colon))
+            && matches!(p.next_including_whitespace(), Ok(Token::Ident(v)) if v.eq_ignore_ascii_case("before")) {
+            Ok(())
+        } else {
+            Err(())
         }
+    }).is_ok() {
+        return Ok(None);
     }
-    let kind = match input.next().map_err(|_| ())? {
-        Token::Ident(v) if v.eq_ignore_ascii_case("before") => return Ok(None),
-        Token::Ident(v) if v.eq_ignore_ascii_case("view-transition") => {
-            return Ok(Some(Target::new(Kind::Root, "")));
-        }
-        Token::Function(v) if v.eq_ignore_ascii_case("view-transition-group") => Kind::Group,
-        Token::Function(v) if v.eq_ignore_ascii_case("view-transition-image-pair") => Kind::Pair,
-        Token::Function(v) if v.eq_ignore_ascii_case("view-transition-old") => Kind::Old,
-        Token::Function(v) if v.eq_ignore_ascii_case("view-transition-new") => Kind::New,
-        _ => return Err(()),
-    };
-    let mut target = input
-        .parse_nested_block::<_, _, ()>(|p| {
-            let mut item = Target::new(kind, "*");
-            item.universal = true;
-            let named = if p.try_parse(|p| p.expect_delim('*')).is_ok() {
-                true
-            } else if let Ok(name) = p.try_parse(|p| p.expect_ident_cloned()) {
-                item.name = name.to_string();
-                item.universal = false;
-                true
-            } else {
-                false
-            };
-            while !p.is_exhausted() {
-                p.expect_delim('.')?;
-                item.classes.push(p.expect_ident_cloned()?.to_string());
-            }
-            if !named && item.classes.is_empty() {
-                return Err(cssparser::ParseError::custom(()));
-            }
-            Ok(item)
-        })
-        .map_err(|_| ())?;
-    target.only = input
-        .try_parse(|p| {
-            p.expect_colon()?;
-            p.expect_ident_matching("only-child")
-        })
-        .is_ok();
+    let parsed = TransitionSelector::parse(input).ok_or(())?;
+    let mut target = Target::new(parsed.kind, parsed.name.as_deref().unwrap_or_default());
+    target.universal = parsed.name.is_none() && parsed.kind != Kind::Root;
+    target.only = parsed.only;
+    target.classes = parsed.classes;
     Ok(Some(target))
 }
 
@@ -146,13 +136,13 @@ impl Sheet {
         for (a, b, rule) in &self.edits {
             css.push_str(&self.source[pos..*a]);
             if let Some(rule) = rule.as_ref().filter(|r| target.accepts(r)) {
-                // The argument may contribute a type and classes to
-                // specificity. :is() retains these weights while its
-                // universal branch matches any originating element.
-                if !rule.universal && rule.kind != Kind::Root {
+                // A name or any number of classes together contribute
+                // one type. Only the :only-child pseudo adds class weight.
+                // The common ::before slot cancels out across these rules.
+                if !rule.universal || !rule.classes.is_empty() {
                     css.push_str(":is(*,i)");
                 }
-                for _ in 0..rule.classes.len() + usize::from(rule.only) {
+                if rule.only {
                     css.push_str(":is(*,.v)");
                 }
             } else {
@@ -201,11 +191,15 @@ impl Rules {
         match target.kind {
             Kind::Root=>defaults.push_str("inset:0;"),
             Kind::Group=>defaults.push_str("top:0;left:0;animation-duration:250ms;animation-fill-mode:both;animation-name:-ua-view-transition-group;"),
+            Kind::Children=>defaults.push_str("inset:0;"),
             Kind::Pair=>defaults.push_str("inset:0;isolation:isolate;"),
             Kind::Old|Kind::New=>{
                 defaults.push_str("inset-block-start:0;inline-size:100%;block-size:auto;");
                 defaults.push_str(if target.kind==Kind::Old{"animation-name:-ua-view-transition-fade-out;"}else{"animation-name:-ua-view-transition-fade-in;"});
             }
+        }
+        if target.kind == Kind::Group {
+            defaults.push_str(&target.group_style);
         }
         if target.kind == Kind::Group
             && let Some(r) = target.rect
@@ -225,8 +219,15 @@ impl Rules {
                 "animation-direction",
                 "animation-iteration-count",
                 "pointer-events",
+                "writing-mode",
+                "direction",
+                "text-orientation",
+                "color-scheme",
             ] {
-                if target.kind == Kind::Group && key != "pointer-events" {
+                if target.kind == Kind::Group
+                    && (key.starts_with("animation-")
+                        || !target.group_style.is_empty() && key != "pointer-events")
+                {
                     continue;
                 }
                 let value = parent.get(key);
@@ -265,7 +266,11 @@ impl Rules {
         t.kind = Kind::Group;
         t.only = false;
         let group = self.style(page, owner, &t, None);
+        if target.kind == Kind::Children {
+            return self.style(page, owner, target, group.as_ref());
+        }
         t.kind = Kind::Pair;
+        t.only = !target.group_style.is_empty();
         let pair = self.style(page, owner, &t, group.as_ref());
         if target.kind == Kind::Pair {
             return pair;

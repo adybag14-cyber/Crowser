@@ -175,14 +175,233 @@ fn rule_type(rule: &CssRule) -> u16 {
     }
 }
 
+/// A view-transition selector suffix. A literal '*' token and an escaped
+/// identifier spelling '*' have different matching and specificity.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub enum TransitionKind {
+    Root,
+    Group,
+    Children,
+    Pair,
+    Old,
+    New,
+}
+
+impl TransitionKind {
+    fn css(self) -> &'static str {
+        match self {
+            Self::Root => "view-transition",
+            Self::Group => "view-transition-group",
+            Self::Children => "view-transition-group-children",
+            Self::Pair => "view-transition-image-pair",
+            Self::Old => "view-transition-old",
+            Self::New => "view-transition-new",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TransitionSelector {
+    pub kind: TransitionKind,
+    pub name: Option<String>,
+    pub classes: Vec<String>,
+    pub only: bool,
+    implicit: bool,
+}
+
+impl TransitionSelector {
+    /// Consume precisely the pseudo-element and its optional :only-child.
+    /// Keep whitespace tokens between the name, periods and class names.
+    pub fn parse(p: &mut cssparser::Parser<'_>) -> Option<Self> {
+        use TransitionKind::*;
+        use cssparser::Token;
+        use style::values::CustomIdent;
+        for _ in 0..2 {
+            if !matches!(p.next_including_whitespace(), Ok(Token::Colon)) {
+                return None;
+            }
+        }
+        let kind = match p.next_including_whitespace().ok()? {
+            Token::Ident(v) if v.eq_ignore_ascii_case(Root.css()) => Root,
+            Token::Function(v) => [Group, Children, Pair, Old, New]
+                .into_iter()
+                .find(|k| v.eq_ignore_ascii_case(k.css()))?,
+            _ => return None,
+        };
+        let mut result = Self {
+            kind,
+            name: None,
+            classes: Vec::new(),
+            only: false,
+            implicit: false,
+        };
+        if kind == Root {
+            return Some(result);
+        }
+        p.parse_nested_block::<_, _, ()>(|args| {
+            args.skip_whitespace();
+            if args.try_parse(|a| a.expect_delim('*')).is_err() {
+                if let Ok(id) = args.try_parse(|a| CustomIdent::parse(a, &[])) {
+                    result.name = Some(id.0.to_string());
+                } else {
+                    result.implicit = true;
+                }
+            }
+            while !args.is_exhausted() {
+                if !matches!(args.next_including_whitespace()?, Token::Delim('.')) {
+                    return Err(cssparser::ParseError::custom(()));
+                }
+                let Token::Ident(class) = args.next_including_whitespace()? else {
+                    return Err(cssparser::ParseError::custom(()));
+                };
+                CustomIdent::from_ident(class, &[])
+                    .map_err(|_| cssparser::ParseError::custom(()))?;
+                result.classes.push(class.to_string());
+            }
+            if result.implicit && result.classes.is_empty() {
+                return Err(cssparser::ParseError::custom(()));
+            }
+            Ok(())
+        })
+        .ok()?;
+        result.only = p.try_parse(|p| {
+            if matches!(p.next_including_whitespace(), Ok(Token::Colon))
+                && matches!(p.next_including_whitespace(), Ok(Token::Ident(v)) if v.eq_ignore_ascii_case("only-child")) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }).is_ok();
+        Some(result)
+    }
+
+    fn serialize(&self) -> String {
+        let mut text = format!("::{}", self.kind.css());
+        if self.kind != TransitionKind::Root {
+            text.push('(');
+            if let Some(name) = &self.name {
+                let _ = cssparser::serialize_identifier(name, &mut text);
+            } else if !self.implicit {
+                text.push('*');
+            }
+            for class in &self.classes {
+                text.push('.');
+                let _ = cssparser::serialize_identifier(class, &mut text);
+            }
+            text.push(')');
+            if self.only {
+                text.push_str(":only-child");
+            }
+        }
+        text
+    }
+}
+
+/// Stylo handles the originating selector including nesting, combinators
+/// and namespaces. Use its terminal generated-content slot during parsing
+/// only. The CSSOM restores the typed suffix by rule and selector index.
+type TransitionRules = std::collections::BTreeMap<(u32, u32), Vec<(usize, String)>>;
+
+fn transition_rules(css: &str) -> (std::borrow::Cow<'_, str>, TransitionRules) {
+    use cssparser::{Parser, Token};
+    use std::borrow::Cow;
+
+    struct Edit {
+        location: (u32, u32),
+        selector: usize,
+        range: std::ops::Range<usize>,
+        pseudo: TransitionSelector,
+    }
+    fn visit(input: &mut Parser<'_>, edits: &mut Vec<Edit>, depth: u8) {
+        while !input.is_exhausted() {
+            input.skip_whitespace();
+            let loc = input.current_source_location();
+            let mut index = 0;
+            let checkpoint = edits.len();
+            loop {
+                let start = input.position().byte_index();
+                if let Ok(pseudo) = input.try_parse(|p| TransitionSelector::parse(p).ok_or(())) {
+                    let end = input.position().byte_index();
+                    let state = input.state();
+                    let terminal =
+                        matches!(input.next(), Ok(Token::Comma | Token::CurlyBracketBlock));
+                    input.reset(&state);
+                    if terminal {
+                        edits.push(Edit {
+                            location: (loc.line, loc.column),
+                            selector: index,
+                            range: start..end,
+                            pseudo,
+                        });
+                    }
+                    continue;
+                }
+                match input.next_including_whitespace() {
+                    Ok(Token::Comma) => index += 1,
+                    Ok(Token::CurlyBracketBlock) => {
+                        if depth < 64 {
+                            let _ = input.parse_nested_block::<_, _, ()>(|p| {
+                                visit(p, edits, depth + 1);
+                                Ok(())
+                            });
+                        }
+                        break;
+                    }
+                    Ok(Token::Semicolon) | Err(_) => {
+                        edits.truncate(checkpoint);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut rules = TransitionRules::new();
+    if !css.contains("::") {
+        return (Cow::Borrowed(css), rules);
+    }
+    let mut edits = Vec::new();
+    visit(&mut Parser::new(css), &mut edits, 0);
+    if edits.is_empty() {
+        return (Cow::Borrowed(css), rules);
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut offset = 0;
+    for edit in edits {
+        out.push_str(&css[offset..edit.range.start]);
+        out.push_str("::before");
+        offset = edit.range.end;
+        // Source locations count UTF-16 columns. Preserve line breaks
+        // even for class lists containing comments or escaped newlines.
+        let mut skip = "::before".len();
+        for ch in css[edit.range].chars() {
+            if matches!(ch, '\r' | '\n' | '\x0c') {
+                out.push(ch);
+                skip = 0;
+            } else if skip != 0 {
+                skip -= 1;
+            } else {
+                out.extend(std::iter::repeat_n(' ', ch.len_utf16()));
+            }
+        }
+        rules
+            .entry(edit.location)
+            .or_default()
+            .push((edit.selector, edit.pseudo.serialize()));
+    }
+    out.push_str(&css[offset..]);
+    (Cow::Owned(out), rules)
+}
+
 fn parse(css: &str, base: Option<&Url>, allow_imports: AllowImportRules) -> Vec<Rule> {
     set_prefs();
     let url = base
         .cloned()
         .unwrap_or_else(|| Url::parse("about:blank").expect("valid URL"));
     let lock = SharedRwLock::new();
+    let (css, transitions) = transition_rules(css);
     let sheet = Stylesheet::from_str(
-        css,
+        &css,
         UrlExtraData(Arc::new(url)),
         Origin::Author,
         Arc::new(lock.wrap(MediaList::empty())),
@@ -200,12 +419,16 @@ fn parse(css: &str, base: Option<&Url>, allow_imports: AllowImportRules) -> Vec<
         .read_with(&guard)
         .0
         .iter()
-        .map(|rule| rule_view(rule, &guard))
+        .map(|rule| rule_view(rule, &guard, &transitions))
         .collect()
 }
 
-fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) -> Rule {
-    let css_text = rule.to_css_string(guard);
+fn rule_view(
+    rule: &CssRule,
+    guard: &style::shared_lock::SharedRwLockReadGuard,
+    transitions: &TransitionRules,
+) -> Rule {
+    let mut css_text = rule.to_css_string(guard);
     let mut selector_text = None;
     let mut declarations = None;
     let header = match rule {
@@ -214,7 +437,27 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
             let mut out = style_traits::CssStringWriter::new();
             let _ = style.block.read_with(guard).to_css(&mut out);
             declarations = Some(out.to_string());
-            let selector = cssparser::ToCss::to_css_string(&style.selectors);
+            let mut selector = cssparser::ToCss::to_css_string(&style.selectors);
+            let loc = style.source_location;
+            if let Some(edits) = transitions.get(&(loc.line, loc.column)) {
+                let mut parts = style
+                    .selectors
+                    .slice()
+                    .iter()
+                    .map(cssparser::ToCss::to_css_string)
+                    .collect::<Vec<_>>();
+                for (index, pseudo) in edits {
+                    if let Some(part) = parts.get_mut(*index)
+                        && part.ends_with("::before")
+                    {
+                        part.truncate(part.len() - "::before".len());
+                        part.push_str(pseudo);
+                    }
+                }
+                let restored = parts.join(", ");
+                css_text.replace_range(..selector.len(), &restored);
+                selector = restored;
+            }
             selector_text = Some(selector.clone());
             Some(selector)
         }
@@ -305,7 +548,7 @@ fn rule_view(rule: &CssRule, guard: &style::shared_lock::SharedRwLockReadGuard) 
             if header.is_some() {
                 rule.children(guard)
                     .iter()
-                    .map(|r| rule_view(r, guard))
+                    .map(|r| rule_view(r, guard, transitions))
                     .collect()
             } else {
                 Vec::new()
@@ -486,6 +729,33 @@ mod tests {
             parse_rules("@import url(x.css); a { b: c }", None, false).len(),
             1
         );
+    }
+
+    #[test]
+    fn transition_selectors_preserve_escapes_and_rule_positions() {
+        let rules = parse_rules(
+            r"b::before, .a::view-transition-old( *.x ) { color: red }
+               @media all { ::view-transition-new(\*.x.y):only-child {} }
+               ::view-transition-group-children(.x) {}",
+            None,
+            false,
+        );
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            rules[0].selector_text.as_deref(),
+            Some("b::before, .a::view-transition-old(*.x)")
+        );
+        assert_eq!(
+            rules[1].children[0].selector_text.as_deref(),
+            Some(r"::view-transition-new(\*.x.y):only-child")
+        );
+        assert_eq!(
+            rules[2].selector_text.as_deref(),
+            Some("::view-transition-group-children(.x)")
+        );
+        for arg in ["", "default", "foo .x", "foo. x", "foo.*", "foo..x", "a,b"] {
+            assert!(parse_rule(&format!("::view-transition-new({arg}) {{}}"), None).is_err());
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
  * priority is correct `display` and visibility semantics (what exists), then
  * the margins and fonts that layout will need; decoration is secondary. */
 
+@namespace m url(http://www.w3.org/1998/Math/MathML);
 @namespace svg url(http://www.w3.org/2000/svg);
 @namespace html url(http://www.w3.org/1999/xhtml);
 svg|*:not(svg|svg), svg|* > svg|svg { transform-origin: 0 0; }
@@ -63,6 +64,12 @@ fieldset {
 legend { padding-inline: 2px; unicode-bidi: isolate; }
 
 li { display: list-item; text-align: match-parent; }
+::marker {
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
+  text-indent: 0;
+}
 ol, ul, menu { counter-reset: list-item; }
 ol { list-style-type: decimal; }
 ul, menu, dir { list-style-type: disc; }
@@ -94,7 +101,91 @@ rt { display: ruby-text; font-size: 50%; line-height: 1; }
 rp { display: none; }
 
 input, select, button, textarea, meter, progress, img, video, audio, iframe,
-embed, object, canvas, svg, math { display: inline-block; }
+embed, object, canvas, svg { display: inline-block; }
+
+/* MathML Core, Appendix A. Use atomic boxes while the layout backend
+   lacks a native math formatting context. Rows have a single baseline
+   and do not distribute extra space to their children. */
+m|* {
+  writing-mode: horizontal-tb !important;
+}
+m|* > m|* { flex: none; }
+m|*:where(:not(m|mtd)) { display: inline-block; }
+m|mstyle, m|merror, m|mphantom, m|mpadded, m|maction, m|semantics,
+m|mfrac, m|mroot, m|msqrt, m|mmultiscripts, m|msub, m|msup, m|msubsup {
+  display: flex;
+  align-items: baseline;
+}
+m|mrow, m|mover, m|munder, m|munderover { display: inline-flex; align-items: baseline; }
+m|math {
+  display: inline-flex;
+  align-items: baseline;
+  direction: ltr;
+  text-indent: 0;
+  letter-spacing: normal;
+  line-height: normal;
+  word-spacing: normal;
+  font-family: math;
+  font-size: inherit;
+  font-style: normal;
+  font-weight: normal;
+  math-shift: normal;
+  math-style: compact;
+  math-depth: 0;
+}
+m|math[display="block" i] {
+  display: flex;
+  justify-content: center;
+  math-style: normal;
+}
+m|semantics > m|*:not(:first-child), m|maction > m|*:not(:first-child) { display: none; }
+m|merror { border: 1px solid red; background-color: lightyellow; }
+m|mphantom { visibility: hidden; }
+m|mi { text-transform: math-auto; }
+:is(m|math, m|mrow, m|mstyle, m|merror, m|mphantom, m|mpadded, m|msqrt, m|mtd) > m|mo {
+  margin-inline: calc(5em / 18);
+}
+m|mtable { display: inline-table; math-style: compact; }
+m|mtr { display: table-row; }
+m|mtd { text-align: center; padding: 0.5ex 0.4em; }
+
+/* A fraction stacks its numerator and denominator. Malformed
+   fractions use row layout. */
+m|mfrac:has(> m|*:nth-child(2):last-child) {
+  display: inline-grid;
+  grid-template-columns: auto;
+  justify-items: center;
+}
+m|mfrac { padding-inline: 1px; }
+m|mfrac > * { math-depth: auto-add; math-style: compact; font-size: 71%; }
+:is(m|math[display="block" i], m|*[displaystyle="true" i]) > m|mfrac > *,
+m|mfrac[displaystyle="true" i] > * { font-size: inherit; }
+m|mfrac > m|*:nth-child(2) { math-shift: compact; }
+m|mroot, m|msqrt { math-shift: compact; }
+/* Use the font's radical glyph in the absence of a stretch assembly. */
+m|msqrt::before {
+  content: "\221a";
+}
+m|mroot > m|*:not(:first-child) {
+  math-depth: add(2);
+  math-style: compact;
+  font-size: 50.41%;
+}
+:is(m|msub, m|msup, m|msubsup, m|mmultiscripts, m|munder, m|mover, m|munderover) > m|*:not(:first-child) {
+  math-depth: add(1);
+  math-style: compact;
+  /* Default script scaling for fonts without OpenType MATH metrics. */
+  font-size: 71%;
+}
+m|munder[accentunder="true" i] > m|*:nth-child(2),
+m|mover[accent="true" i] > m|*:nth-child(2),
+m|munderover[accentunder="true" i] > m|*:nth-child(2),
+m|munderover[accent="true" i] > m|*:nth-child(3) { font-size: inherit; }
+m|msub > m|*:nth-child(2), m|msubsup > m|*:nth-child(2),
+m|mmultiscripts > m|*:nth-child(even), m|mmultiscripts > m|mprescripts ~ m|*:nth-child(odd),
+m|mover[accent="true" i] > m|*:first-child,
+m|munderover[accent="true" i] > m|*:first-child { math-shift: compact; }
+m|mmultiscripts > m|mprescripts ~ m|*:nth-child(even) { math-shift: inherit; }
 
 /* Form controls as browsers show them when the page leaves them alone: a
    field with a sunken edge, a raised grey button, the controls' own small

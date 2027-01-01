@@ -7,10 +7,17 @@
     get supportsText() { return imported(this, "supportsText"); }
     get styleSheet() { return imported(this, "styleSheet"); }
   }
+  let transitionTypes;
   class CSSViewTransitionRule extends Rule {
     get navigation() { return keyframe(this, "navigation"); }
-    get types() { return Object.freeze(keyframe(this, "types")); }
+    get types() {
+      transitionTypes ??= new WeakMap();
+      if (!transitionTypes.has(this)) transitionTypes.set(this, Object.freeze(keyframe(this, "types")));
+      return transitionTypes.get(this);
+    }
   }
+  for (const key of ["navigation", "types"])
+    Object.defineProperty(CSSViewTransitionRule.prototype, key, {enumerable: true});
   class CSSPropertyRule extends Rule {
     get name() { return property(this, "name"); }
     get syntax() { return property(this, "syntax"); }

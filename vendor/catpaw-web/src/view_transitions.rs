@@ -5,6 +5,8 @@ use crate::{PageState, layout, stylesheets};
 use catpaw_dom::NodeId;
 use catpaw_layout::Rect;
 use catpaw_paint::Pixmap;
+use catpaw_style::ComputedStyle;
+use std::collections::HashMap;
 use stylesheets::view_styles::{Kind, Rules, Target};
 #[path = "transition_layers.rs"]
 mod layers;
@@ -17,6 +19,15 @@ pub(crate) struct Capture {
     duration: f64,
     document: bool,
     scene: Option<Scene>,
+    participants: HashMap<String, Participant>,
+}
+
+// Keep one record per generated group. Retain the old cascade if the
+// update removes a participant, but resolve the new style on demand.
+#[derive(Default)]
+struct Participant {
+    old: Option<ComputedStyle>,
+    new: Option<NodeId>,
 }
 
 /// Only the old viewport can cross a navigation. Never transfer DOM
@@ -199,6 +210,7 @@ pub(crate) fn reveal(cx: &mut crate::page::Cx<'_>) {
                     duration: 0.,
                     document: true,
                     scene,
+                    participants: HashMap::new(),
                 },
             );
             animate = Some(types);
@@ -213,14 +225,67 @@ pub(crate) fn reveal(cx: &mut crate::page::Cx<'_>) {
     }
 }
 
+// CSS View Transitions 2, update pseudo-element styles. Index only
+// participants addressable by name, within the captured subtree.
+fn collect_participants(
+    page: &PageState,
+    root: NodeId,
+    participants: &mut HashMap<String, Participant>,
+    record: impl Fn(&mut Participant, NodeId, ComputedStyle),
+) {
+    stylesheets::with_engine(page, |engine, dom| {
+        for node in std::iter::once(root).chain(dom.descendants(root)) {
+            let Some(style) = engine.computed_style(dom, node, None) else {
+                continue;
+            };
+            let name = style.get("view-transition-name");
+            if matches!(name.as_str(), "" | "none" | "match-element")
+                || matches!(style.get("display").as_str(), "none" | "contents")
+            {
+                continue;
+            }
+            if let Ok(ident) = cssparser::Parser::new(&name).expect_ident_cloned() {
+                record(
+                    participants.entry(ident.to_string()).or_default(),
+                    node,
+                    style,
+                );
+            }
+        }
+    })
+}
+
 pub(crate) fn computed(page: &PageState, root: NodeId, target: &Target, property: &str) -> String {
+    let mut target = target.clone();
+    let mut source = None;
+    let mut current = None;
     let bounds = page.captures.borrow().get(&root).and_then(|c| {
         if target.kind == Kind::Root {
-            Some(c.bounds)
-        } else {
-            c.scene.as_ref()?.bounds(&target.name)
+            return Some(c.bounds);
         }
+        if c.started.is_some()
+            && let Some(group) = c.participants.get(&target.name)
+        {
+            current = group.new;
+            target.only = match target.kind {
+                Kind::Old => current.is_none(),
+                Kind::New => group.old.is_none(),
+                Kind::Group => c.participants.len() == 1,
+                Kind::Pair => true,
+                Kind::Root | Kind::Children => false,
+            };
+            source = group.old.clone();
+        }
+        c.scene.as_ref()?.bounds(&target.name)
     });
+    if let Some(node) = current {
+        source =
+            stylesheets::with_engine(page, |engine, dom| engine.computed_style(dom, node, None));
+    }
+    if let Some(style) = source {
+        target.set_group_style(&style);
+    }
+    target.rect = bounds;
     if let Some(r) = bounds {
         if matches!(property, "width" | "inline-size") {
             return format!("{}px", r.width);
@@ -230,7 +295,7 @@ pub(crate) fn computed(page: &PageState, root: NodeId, target: &Target, property
         }
     }
     Rules::new(page)
-        .resolved(page, root, target)
+        .resolved(page, root, &target)
         .map(|s| s.get(property))
         .unwrap_or_default()
 }
@@ -279,6 +344,10 @@ pub fn capture(page: &PageState, root: NodeId) -> bool {
     } else {
         None
     };
+    let mut participants = HashMap::new();
+    collect_participants(page, root, &mut participants, |p, _, style| {
+        p.old = Some(style)
+    });
     page.captures.borrow_mut().insert(
         root,
         Capture {
@@ -288,6 +357,7 @@ pub fn capture(page: &PageState, root: NodeId) -> bool {
             duration: 0.,
             document,
             scene,
+            participants,
         },
     );
     true
@@ -302,6 +372,9 @@ pub fn play(page: &PageState, root: NodeId, default_duration: f64) -> f64 {
         .as_mut()
         .and_then(|scene| scene.play(page, root))
         .unwrap_or(default_duration);
+    collect_participants(page, root, &mut capture.participants, |p, node, _| {
+        p.new = Some(node)
+    });
     capture.started = Some(page.clock.peek());
     capture.duration = duration;
     if !capture.document {

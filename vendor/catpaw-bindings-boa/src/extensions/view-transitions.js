@@ -8,38 +8,66 @@
     if (!s) throw new TypeError("Illegal invocation");
     return s;
   };
-  function publish(types) {
+  function typeState(types) {
     const s = sets.get(types);
-    if (!s.done && s.root) host("types", s.root, Array.from(types));
+    if (!s) throw new TypeError("Illegal invocation");
+    return s;
   }
-  class ViewTransitionTypeSet extends Set {
-    constructor(key, s) {
+  function publish(types) {
+    const s = typeState(types);
+    if (!s.done && s.root) host("types", s.root, Array.from(s.typeValues));
+  }
+  function typeName(value) {
+    if (typeof value === "symbol") throw new TypeError("Invalid type");
+    return String(value);
+  }
+  // Web IDL setlike objects have their own prototype and a private set.
+  // Never expose the backing set as the third argument of forEach.
+  class ViewTransitionTypeSet {
+    constructor(key = undefined, s, initial) {
       if (key !== secret) throw new TypeError("Illegal constructor");
-      super();
+      s.typeValues = new Set(initial);
       sets.set(this, s);
     }
+    get size() { return typeState(this).typeValues.size; }
+    entries() { return typeState(this).typeValues.entries(); }
+    keys() { return typeState(this).typeValues.keys(); }
+    values() { return typeState(this).typeValues.values(); }
+    forEach(callback, thisArg = undefined) {
+      const values = typeState(this).typeValues;
+      if (typeof callback !== "function") throw new TypeError("Expected callback");
+      values.forEach(value => Reflect.apply(callback, thisArg, [value, value, this]));
+    }
     add(value) {
-      if (arguments.length === 0) throw new TypeError("Missing type");
-      super.add(String(value));
-      publish(this);
+      if (!arguments.length) throw new TypeError("Missing type");
+      const values = typeState(this).typeValues;
+      const name = typeName(value);
+      if (!values.has(name)) {
+        values.add(name);
+        publish(this);
+      }
       return this;
     }
     has(value) {
-      if (arguments.length === 0) throw new TypeError("Missing type");
-      return super.has(String(value));
+      if (!arguments.length) throw new TypeError("Missing type");
+      return typeState(this).typeValues.has(typeName(value));
     }
     delete(value) {
-      if (arguments.length === 0) throw new TypeError("Missing type");
-      const removed = super.delete(String(value));
+      if (!arguments.length) throw new TypeError("Missing type");
+      const removed = typeState(this).typeValues.delete(typeName(value));
       if (removed) publish(this);
       return removed;
     }
     clear() {
-      super.clear();
-      publish(this);
+      const values = typeState(this).typeValues;
+      if (values.size) {
+        values.clear();
+        publish(this);
+      }
     }
-    get [Symbol.toStringTag]() { return "ViewTransitionTypeSet"; }
   }
+  Object.defineProperty(ViewTransitionTypeSet.prototype, Symbol.iterator,
+    {value: ViewTransitionTypeSet.prototype.values, configurable: true, writable: true});
   function cleanup(s) {
     if (s.done) return;
     s.done = true;
@@ -65,15 +93,14 @@
   }
   function reason(name) { return new DOMException("The view transition was skipped", name); }
   class ViewTransition {
-    constructor(key) {
+    constructor(key = undefined) {
       if (key !== secret) throw new TypeError("Illegal constructor");
     }
     get transitionRoot() { return state(this).root; }
-    get ready() { return state(this).ready.promise; }
-    get updateCallbackDone() { return state(this).update.promise; }
-    get finished() { return state(this).finished.promise; }
+    get ready() { return transitionPromise(this, "ready"); }
+    get updateCallbackDone() { return transitionPromise(this, "update"); }
+    get finished() { return transitionPromise(this, "finished"); }
     get types() { return state(this).types; }
-    get [Symbol.toStringTag]() { return "ViewTransition"; }
     skipTransition() { skip(state(this), reason("AbortError")); }
     waitUntil(promise) {
       if (arguments.length === 0) throw new TypeError("Missing promise");
@@ -82,6 +109,17 @@
       s.pending++;
       function release() { s.pending--; finish(s); }
       Promise.resolve(promise).then(release, release);
+    }
+  }
+  // A Promise-valued Web IDL getter rejects on a brand check failure.
+  function transitionPromise(receiver, key) {
+    const s = data.get(receiver);
+    return s ? s[key].promise : Promise.reject(new TypeError("Illegal invocation"));
+  }
+  for (const ctor of [ViewTransition, ViewTransitionTypeSet]) {
+    Object.defineProperty(ctor.prototype, Symbol.toStringTag, {value: ctor.name, configurable: true});
+    for (const key of Object.getOwnPropertyNames(ctor.prototype)) {
+      if (key !== "constructor") Object.defineProperty(ctor.prototype, key, {enumerable: true});
     }
   }
   function rootOf(owner) {
@@ -162,7 +200,7 @@
       const values = options.types;
       if (values != null) {
         if (typeof values[Symbol.iterator] !== "function") throw new TypeError("Expected a sequence");
-        types = Array.from(values, String);
+        types = Array.from(values, typeName);
       }
       callback = options.update;
       if (callback != null && typeof callback !== "function") throw new TypeError("Expected an update callback");
@@ -174,8 +212,7 @@
     const s = {root, transition, document:this.nodeType === 9 || root === document.documentElement,
       ready:Promise.withResolvers(), update:Promise.withResolvers(), finished:Promise.withResolvers(), pending:0};
     data.set(transition, s);
-    s.types = new ViewTransitionTypeSet(secret, s);
-    for (const value of types) Set.prototype.add.call(s.types, value);
+    s.types = new ViewTransitionTypeSet(secret, s, types);
     if (root) {
       byRoot.set(root, s);
       publish(s.types);
@@ -224,8 +261,7 @@
       const s = {root,transition,document:true,ready:Promise.withResolvers(),
         update:Promise.withResolvers(),finished:Promise.withResolvers(),pending:0};
       data.set(transition,s);
-      s.types=new ViewTransitionTypeSet(secret,s);
-      for(const name of types) Set.prototype.add.call(s.types,name);
+      s.types=new ViewTransitionTypeSet(secret,s,types);
       byRoot.set(root,s);
       publish(s.types);
     }

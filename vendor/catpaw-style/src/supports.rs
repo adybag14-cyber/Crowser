@@ -14,23 +14,40 @@ use url::Url;
 
 use crate::engine::set_prefs;
 
+/// Parse and serialize one complete value before using it as a hint.
+/// Unlike a declaration parser this rejects CSS-wide keywords and
+/// additional declarations, including in attributes with trailing junk.
+pub(crate) fn specified_value<T: style::parser::Parse + style_traits::ToCss>(
+    css: &str,
+) -> Option<String> {
+    let url_data = UrlExtraData(Arc::new(Url::parse("about:blank").expect("valid URL")));
+    let context = declaration_context(&url_data);
+    Parser::new(css)
+        .parse_entirely(|p| T::parse(&context, p))
+        .ok()
+        .map(|v| v.to_css_string())
+}
+
+fn declaration_context(url_data: &UrlExtraData) -> ParserContext<'_> {
+    ParserContext::new(
+        Origin::Author,
+        url_data,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        Cow::Owned(Namespaces::default()),
+        None,
+        None,
+        AttrTaint::default(),
+    )
+}
+
 /// Whether the engine supports a `@supports` condition, or a lone
 /// `property: value` declaration.
 pub fn supports(condition: &str) -> bool {
     set_prefs();
     let url_data = UrlExtraData(Arc::new(Url::parse("about:blank").expect("valid URL")));
-    let namespaces = Namespaces::default();
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Style),
-        ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
-        Cow::Borrowed(&namespaces),
-        None,
-        None,
-        AttrTaint::default(),
-    );
+    let context = declaration_context(&url_data);
     let mut parser = Parser::new(condition);
     let Ok(condition) = parse_condition_or_declaration(&mut parser) else {
         return false;
@@ -38,7 +55,38 @@ pub fn supports(condition: &str) -> bool {
     if parser.expect_exhausted().is_err() {
         return false;
     }
-    condition.eval(&context)
+    eval(&condition, &context)
+}
+
+// Keep selector() a single complex selector even inside Boolean conditions.
+// A transition pseudo must be terminal, outside functions such as :not().
+fn eval(
+    condition: &style::stylesheets::supports_rule::SupportsCondition,
+    context: &ParserContext<'_>,
+) -> bool {
+    use style::stylesheets::supports_rule::{RawSelector, SupportsCondition::*};
+    match condition {
+        Not(c) => !eval(c, context),
+        Parenthesized(c) => eval(c, context),
+        And(items) => items.iter().all(|c| eval(c, context)),
+        Or(items) => items.iter().any(|c| eval(c, context)),
+        Selector(raw) if raw.0.contains("::") => {
+            let mut input = Parser::new(&raw.0);
+            while !input.is_exhausted() {
+                let start = input.position().byte_index();
+                if input
+                    .try_parse(|p| crate::cssom::TransitionSelector::parse(p).ok_or(()))
+                    .is_ok()
+                {
+                    return input.is_exhausted()
+                        && RawSelector(format!("{}::before", &raw.0[..start])).eval(context);
+                }
+                let _ = input.next_including_whitespace();
+            }
+            raw.eval(context)
+        }
+        _ => condition.eval(context),
+    }
 }
 
 /// Whether `property: value` is a declaration the engine understands.
@@ -93,6 +141,17 @@ mod tests {
     }
 
     #[test]
+    fn supports_a_terminal_transition_pseudo() {
+        assert!(supports(
+            "(display: grid) and selector(:root::view-transition-old(*.a.b):only-child)"
+        ));
+        assert!(!supports("selector(::view-transition-old(*. a))"));
+        assert!(!supports("selector(::view-transition-old(a) div)"));
+        assert!(!supports("selector(a, ::view-transition)"));
+        assert!(supports("not selector(::view-transition-old(a, b))"));
+    }
+
+    #[test]
     fn escapes_identifiers() {
         assert_eq!(escape("a.b c"), "a\\.b\\ c");
         assert_eq!(escape("1st"), "\\31 st");
@@ -120,18 +179,7 @@ pub fn canvas_color_with_base(
     use style::values::specified::Color;
     set_prefs();
     let url_data = UrlExtraData(Arc::new(Url::parse("about:blank").expect("valid URL")));
-    let namespaces = Namespaces::default();
-    let context = ParserContext::new(
-        Origin::Author,
-        &url_data,
-        Some(CssRuleType::Style),
-        ParsingMode::DEFAULT,
-        QuirksMode::NoQuirks,
-        Cow::Borrowed(&namespaces),
-        None,
-        None,
-        AttrTaint::default(),
-    );
+    let context = declaration_context(&url_data);
     use style::parser::Parse;
     let parsed = Parser::new(css)
         .parse_entirely(|input| Color::parse(&context, input))
