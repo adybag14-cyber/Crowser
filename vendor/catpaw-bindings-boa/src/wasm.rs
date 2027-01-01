@@ -5,8 +5,8 @@ use super::*;
 #[path = "wasm_references.rs"]
 mod references;
 use wasmi::{
-    Config, EnforcedLimits, Engine, ExternType, Instance, Module, ResumableCall, Store,
-    StoreLimits, StoreLimitsBuilder, Val, ValType,
+    Config, EnforcedLimits, Engine, ExternType, Instance, Module, ResourceLimiter, ResumableCall,
+    Store, Val, ValType,
 };
 
 // Wasmi payloads never contain JS values. Keep callbacks in traced storage
@@ -16,17 +16,27 @@ struct Compiled {
     #[unsafe_ignore_trace]
     module: Module,
     #[unsafe_ignore_trace]
+    tags: Vec<TagBinding>,
+    #[unsafe_ignore_trace]
     bytes: Vec<u8>,
 }
 
 #[derive(Trace, Finalize, JsData)]
 struct Running {
-    memory: Option<MemoryView>,
-    imports: Vec<Option<CallTarget>>,
+    memories: Vec<MemoryView>,
+    globals: Vec<GlobalView>,
+    tables: Vec<TableView>,
+    lookup_func: JsObject,
+    table_writes: bool,
+    refs: boa_gc::GcRefCell<Vec<ExternalValue>>,
+    wrap_func: JsObject,
+    imports: boa_gc::GcRefCell<Vec<Option<CallTarget>>>,
     #[unsafe_ignore_trace]
     store: RefCell<Store<Execution>>,
     #[unsafe_ignore_trace]
-    instance: Instance,
+    // Imported tables can keep functions alive even if a later segment
+    // traps. Only a successful instantiation exposes named exports.
+    instance: Option<Instance>,
 }
 
 #[derive(Clone, Trace, Finalize)]
@@ -35,32 +45,129 @@ enum CallTarget {
     WebAssembly(JsObject, String),
 }
 
+#[derive(Trace, Finalize)]
+struct ExternalValue {
+    value: JsValue,
+    #[unsafe_ignore_trace]
+    reference: wasmi::ExternRef,
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct FuncReference {
+    owner: JsObject,
+    #[unsafe_ignore_trace]
+    func: wasmi::Func,
+}
+
+fn owner(object: &JsObject) -> JsObject {
+    object
+        .downcast_ref::<FuncReference>()
+        .map_or_else(|| object.clone(), |r| r.owner.clone())
+}
+
 fn guest_function(object: &JsObject, name: &str) -> JsResult<(wasmi::Func, wasmi::FuncType)> {
+    if let Some(reference) = object.downcast_ref::<FuncReference>() {
+        let running = reference
+            .owner
+            .downcast_ref::<Running>()
+            .ok_or_else(illegal_invocation)?;
+        return Ok((reference.func, reference.func.ty(&*running.store.borrow())));
+    }
     let running = object
         .downcast_ref::<Running>()
         .ok_or_else(illegal_invocation)?;
     let store = running.store.borrow();
     let func = running
         .instance
+        .ok_or_else(illegal_invocation)?
         .get_func(&*store, name)
         .ok_or_else(illegal_invocation)?;
     Ok((func, func.ty(&*store)))
 }
 
 struct Execution {
-    limits: StoreLimits,
+    bytes: usize,
+    pending_growth: usize,
     callback: Option<(usize, Vec<Val>)>,
 }
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const FUEL: u64 = 10_000_000;
 
-fn engine() -> Engine {
+const MAX_MEMORIES: usize = 16;
+
+// Charge the whole instance against the browser's existing byte budget.
+// A failed grow must release its reservation before the next request.
+impl ResourceLimiter for Execution {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> Result<bool, wasmi::errors::LimiterError> {
+        self.pending_growth = 0;
+        let delta = desired.saturating_sub(current);
+        if maximum.is_some_and(|max| desired > max)
+            || self.bytes.saturating_add(delta)
+                > boa_engine::builtins::array_buffer::ArrayBuffer::WASM_LIMIT as usize
+        {
+            return Ok(false);
+        }
+        self.pending_growth = delta;
+        self.bytes += delta;
+        Ok(true)
+    }
+
+    fn memory_grow_failed(
+        &mut self,
+        _: &wasmi::errors::MemoryError,
+    ) -> Result<(), wasmi::errors::LimiterError> {
+        self.bytes -= std::mem::take(&mut self.pending_growth);
+        Ok(())
+    }
+
+    fn table_growing(
+        &mut self,
+        _: usize,
+        desired: usize,
+        _: Option<usize>,
+    ) -> Result<bool, wasmi::errors::LimiterError> {
+        Ok(desired <= 65536)
+    }
+
+    fn instances(&self) -> usize {
+        1
+    }
+    fn memories(&self) -> usize {
+        MAX_MEMORIES
+    }
+    fn tables(&self) -> usize {
+        8
+    }
+}
+
+fn configured_engine(limits: EnforcedLimits) -> Engine {
     let mut config = Config::default();
     config
         .consume_fuel(true)
-        .enforced_limits(EnforcedLimits::strict());
+        .wasm_multi_memory(true)
+        .wasm_extended_const(true)
+        .wasm_tail_call(true)
+        .wasm_simd(true)
+        .wasm_relaxed_simd(true)
+        .wasm_multi_value(true)
+        .wasm_reference_types(true)
+        .wasm_bulk_memory(true)
+        .wasm_sign_extension(true)
+        .wasm_mutable_global(true)
+        .wasm_saturating_float_to_int(true)
+        .wasm_memory64(true)
+        .enforced_limits(limits);
     Engine::new(&config)
+}
+
+fn engine() -> Engine {
+    configured_engine(EnforcedLimits::strict())
 }
 
 /// A dense collection of short exports can have a small fixed compilation
@@ -98,7 +205,7 @@ fn small_module(bytes: &[u8]) -> Option<()> {
                 for ty in s.into_iter_err_on_gc_types() {
                     let ty = ty.ok()?;
                     let (a, b) = (ty.params().len(), ty.results().len());
-                    if a > 32 || b > 32 {
+                    if a > 256 || b > 256 {
                         return None;
                     }
                     sig_slots += a + b;
@@ -145,11 +252,11 @@ fn small_module(bytes: &[u8]) -> Option<()> {
             }
             _ => return None,
         }
-        if funcs > 512 || globals > 256 || memories > 1 || tables > 8 {
+        if funcs > 512 || globals > 256 || memories > MAX_MEMORIES as u32 || tables > 8 {
             return None;
         }
     }
-    (code == 0 && funcs > 0).then_some(())
+    (code == 0 && (funcs > 0 || memories > 1)).then_some(())
 }
 
 fn checked_module<T>(
@@ -162,15 +269,470 @@ fn checked_module<T>(
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::UserLimits(EnforcedLimitsError::MinAvgBytesPerFunction { .. })
+                ErrorKind::UserLimits(
+                    EnforcedLimitsError::MinAvgBytesPerFunction { .. }
+                        | EnforcedLimitsError::TooManyMemories { .. }
+                        | EnforcedLimitsError::TooManyParameters { .. }
+                        | EnforcedLimitsError::TooManyResults { .. }
+                )
             ) && small_module(bytes).is_some() =>
         {
-            let mut config = Config::default();
-            config.consume_fuel(true);
-            process(&Engine::new(&config), bytes)
+            process(&configured_engine(EnforcedLimits::default()), bytes)
         }
         outcome => outcome,
     }
+}
+
+fn write_length(out: &mut Vec<u8>, mut n: usize) {
+    while n >= 128 {
+        out.push((n as u8) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+// Tags have their own index space. A module can define, import and
+// re-export them without throwing or catching. Link those descriptors in
+// JS and leave every instruction untouched for Wasmi to validate.
+struct TagBinding {
+    position: usize,
+    module: Option<String>,
+    name: String,
+    index: u32,
+    signature: String,
+}
+
+fn split_tags(bytes: &[u8]) -> Option<(Vec<u8>, Vec<TagBinding>)> {
+    use wasmparser::{
+        BinaryReader, Export, ExternalKind, Import, TagType, TypeRef, TypeSectionReader,
+    };
+    if bytes.len() > 32 * 1024 {
+        return None;
+    }
+    let mut reader = BinaryReader::new(bytes.get(8..)?, 8);
+    let mut out = bytes[..8].to_vec();
+    let mut signatures = Vec::new();
+    let mut tags = Vec::new();
+    let mut bindings = Vec::new();
+    while !reader.eof() {
+        let start = reader.original_position();
+        let id = reader.read_u8().ok()?;
+        let mut section = reader.read_reader().ok()?;
+        match id {
+            1 => {
+                for ty in TypeSectionReader::new(section)
+                    .ok()?
+                    .into_iter_err_on_gc_types()
+                {
+                    signatures.push(ty.ok()?);
+                }
+            }
+            13 => {
+                for _ in 0..section.read_var_u32().ok()? {
+                    tags.push(section.read::<TagType>().ok()?.func_type_idx);
+                }
+                continue;
+            }
+            2 | 7 => {
+                let count = section.read_var_u32().ok()? as usize;
+                let mut kept = Vec::new();
+                let mut n = 0;
+                for position in 0..count {
+                    let at = section.original_position();
+                    let (module, name, index) = if id == 2 {
+                        let entry = section.read::<Import>().ok()?;
+                        let index = if let TypeRef::Tag(ty) = entry.ty {
+                            tags.push(ty.func_type_idx);
+                            Some(tags.len() as u32 - 1)
+                        } else {
+                            None
+                        };
+                        (Some(entry.module), entry.name, index)
+                    } else {
+                        let entry = section.read::<Export>().ok()?;
+                        (
+                            None,
+                            entry.name,
+                            (entry.kind == ExternalKind::Tag).then_some(entry.index),
+                        )
+                    };
+                    if let Some(index) = index {
+                        let ty = signatures.get(*tags.get(index as usize)? as usize)?;
+                        if ty.params().len() > 256 || bindings.len() >= 128 {
+                            return None;
+                        }
+                        let params = ty
+                            .params()
+                            .iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>();
+                        if !params.iter().all(|s| {
+                            matches!(
+                                s.as_str(),
+                                "i32" | "i64" | "f32" | "f64" | "externref" | "funcref" | "v128"
+                            )
+                        }) {
+                            return None;
+                        }
+                        bindings.push(TagBinding {
+                            position,
+                            module: module.map(str::to_owned),
+                            name: name.to_owned(),
+                            index,
+                            signature: params.join(","),
+                        });
+                    } else {
+                        n += 1;
+                        kept.extend_from_slice(&bytes[at..section.original_position()]);
+                    }
+                }
+                let mut payload = Vec::new();
+                write_length(&mut payload, n);
+                payload.extend(kept);
+                out.push(id);
+                write_length(&mut out, payload.len());
+                out.extend(payload);
+                continue;
+            }
+            _ => {}
+        }
+        out.extend_from_slice(&bytes[start..reader.original_position()]);
+    }
+    (!tags.is_empty()).then_some((out, bindings))
+}
+
+fn adapt_module(bytes: &[u8]) -> Option<(Vec<u8>, Vec<TagBinding>)> {
+    if let Some(data) = references::adapt(bytes) {
+        return Some((data, Vec::new()));
+    }
+    if bytes.len() > 32 * 1024 {
+        return None;
+    }
+    wasmparser::Validator::new().validate_all(bytes).ok()?;
+    split_tags(bytes).or_else(|| lower_function_refs(bytes).map(|data| (data, Vec::new())))
+}
+
+// Wasmi has funcref but no typed function references. In a closed table
+// and local block the extra type is purely a static constraint. Validate
+// the original first and lower only those representations for which the
+// interpreter can still enforce every dynamic check.
+fn lower_function_refs(bytes: &[u8]) -> Option<Vec<u8>> {
+    use wasmparser::{
+        BinaryReader, BlockType, ExternalKind, HeapType, Operator, Parser, Payload, RefType,
+        TypeRef,
+    };
+    let mut changes = Vec::new();
+    let mut functions = Vec::new();
+    let mut changed_results = Vec::new();
+    let mut edits = Vec::new();
+    let mut tables = 0;
+    let mut internal = Vec::new();
+    let mut indirect = std::collections::HashSet::new();
+    let mut signatures = Vec::new();
+    let mut static_tables = true;
+    let mut targets = std::collections::HashSet::new();
+    let mut initializers = Vec::new();
+    let mut init_count = 0;
+    let mut literals = Vec::new();
+    let mut shifted_elements = false;
+    for item in Parser::new(0).parse_all(bytes) {
+        match item.ok()? {
+            Payload::TypeSection(types) => {
+                let start = types.original_position();
+                let mut reader = BinaryReader::new(&bytes[start..types.range().end], start);
+                for ty in types.into_iter_err_on_gc_types() {
+                    let ty = ty.ok()?;
+                    if reader.read_u8().ok()? != 0x60 {
+                        return None;
+                    }
+                    for _ in 0..reader.read_var_u32().ok()? {
+                        reader.read::<wasmparser::ValType>().ok()?;
+                    }
+                    let before = changes.len();
+                    for _ in 0..reader.read_var_u32().ok()? {
+                        let pos = reader.original_position();
+                        if let wasmparser::ValType::Ref(r) = reader.read().ok()?
+                            && matches!(r.heap_type(), HeapType::Concrete(_))
+                        {
+                            changes.push((pos..reader.original_position(), vec![0x70]));
+                        }
+                    }
+                    changed_results.push(changes.len() != before);
+                    if ty.params().len() > 256 || ty.results().len() > 256 {
+                        return None;
+                    }
+                    signatures.push(ty);
+                }
+            }
+            Payload::ImportSection(imports) => {
+                for entry in imports {
+                    match entry.ok()?.ty {
+                        TypeRef::Func(i) => {
+                            if *changed_results.get(i as usize)? {
+                                return None;
+                            }
+                            functions.push(i)
+                        }
+                        TypeRef::Table(_) => {
+                            tables += 1;
+                            static_tables = false;
+                        }
+                        TypeRef::Global(_) => literals.push(None),
+                        _ => {}
+                    }
+                }
+            }
+            Payload::FunctionSection(section) => {
+                for index in section {
+                    functions.push(index.ok()?);
+                }
+            }
+            Payload::TableSection(section) => {
+                for table in section.into_iter_with_offsets() {
+                    let (at, table) = table.ok()?;
+                    if let wasmparser::TableInit::Expr(expr) = table.init {
+                        // An explicit ref.func initializer of a private table
+                        // is equivalent to an active segment before all user
+                        // segments, provided element indices aren't observed.
+                        if table.ty.table64
+                            || table.ty.shared
+                            || table.ty.initial > 256
+                            || init_count >= 8
+                        {
+                            return None;
+                        }
+                        let mut ops = expr.get_operators_reader();
+                        let Operator::RefFunc { function_index } = ops.read().ok()? else {
+                            return None;
+                        };
+                        if !matches!(ops.read().ok()?, Operator::End) || !ops.eof() {
+                            return None;
+                        }
+                        targets.insert(function_index);
+                        let mut decl = vec![0x70, u8::from(table.ty.maximum.is_some())];
+                        write_length(&mut decl, table.ty.initial as usize);
+                        if let Some(max) = table.ty.maximum {
+                            write_length(&mut decl, max as usize);
+                        }
+                        changes.push((at..ops.original_position(), decl));
+                        internal.push(tables);
+                        initializers.push(2);
+                        write_length(&mut initializers, tables as usize);
+                        initializers.extend([0x41, 0, 0x0b, 0]);
+                        write_length(&mut initializers, table.ty.initial as usize);
+                        for _ in 0..table.ty.initial {
+                            write_length(&mut initializers, function_index as usize);
+                        }
+                        init_count += 1;
+                    } else if matches!(table.ty.element_type.heap_type(), HeapType::Concrete(_)) {
+                        let mut r = BinaryReader::new(&bytes[at..], at);
+                        r.read::<RefType>().ok()?;
+                        changes.push((at..r.original_position(), vec![0x70]));
+                        internal.push(tables);
+                    }
+                    tables += 1;
+                }
+            }
+            Payload::GlobalSection(section) => {
+                for g in section {
+                    let g = g.ok()?;
+                    let mut ops = g.init_expr.get_operators_reader();
+                    let start = ops.original_position();
+                    let literal = matches!(
+                        ops.read().ok()?,
+                        Operator::I32Const { .. } | Operator::I64Const { .. }
+                    );
+                    let end = ops.original_position();
+                    literals.push(
+                        (literal && !g.ty.mutable && matches!(ops.read().ok()?, Operator::End))
+                            .then_some(start..end),
+                    );
+                }
+            }
+            Payload::ExportSection(section) => {
+                for e in section {
+                    let e = e.ok()?;
+                    if e.kind == ExternalKind::Table {
+                        if internal.contains(&e.index) {
+                            return None;
+                        }
+                        static_tables = false;
+                    }
+                    if e.kind == ExternalKind::Func
+                        && *changed_results.get(*functions.get(e.index as usize)? as usize)?
+                    {
+                        return None;
+                    }
+                }
+            }
+            Payload::ElementSection(section) => {
+                if init_count > 0 {
+                    let mut prefix = Vec::new();
+                    write_length(&mut prefix, section.count() as usize + init_count);
+                    prefix.append(&mut initializers);
+                    changes.push((section.range().start..section.original_position(), prefix));
+                    shifted_elements = true;
+                }
+                for e in section.into_iter_with_offsets() {
+                    let (at, elem) = e.ok()?;
+                    if let wasmparser::ElementKind::Active { offset_expr, .. } = &elem.kind {
+                        let mut ops = offset_expr.get_operators_reader();
+                        while !ops.eof() {
+                            let (op, pos) = ops.read_with_offset().ok()?;
+                            if let Operator::GlobalGet { global_index } = op
+                                && let Some(range) = literals.get(global_index as usize)?
+                            {
+                                changes.push((
+                                    pos..ops.original_position(),
+                                    bytes[range.clone()].to_vec(),
+                                ));
+                            }
+                        }
+                    }
+                    if let wasmparser::ElementItems::Functions(items) = &elem.items {
+                        for f in items.clone() {
+                            targets.insert(f.ok()?);
+                        }
+                    } else if let wasmparser::ElementItems::Expressions(ty, items) = elem.items {
+                        for item in items {
+                            let expr = item.ok()?;
+                            let mut ops = expr.get_operators_reader();
+                            match ops.read().ok()? {
+                                Operator::RefFunc { function_index } => {
+                                    targets.insert(function_index);
+                                }
+                                Operator::RefNull { .. } => {}
+                                _ => static_tables = false,
+                            }
+                            if !matches!(ops.read().ok()?, Operator::End) {
+                                static_tables = false
+                            }
+                        }
+                        if ty != RefType::FUNC && !matches!(ty.heap_type(), HeapType::Concrete(_)) {
+                            continue;
+                        }
+                        let mut r = BinaryReader::new(&bytes[at..], at);
+                        let flags = r.read_var_u32().ok()?;
+                        if flags & 3 == 2 {
+                            r.read_var_u32().ok()?;
+                        }
+                        if flags & 1 == 0 {
+                            r.read::<wasmparser::ConstExpr>().ok()?;
+                        }
+                        let pos = r.original_position();
+                        r.read::<RefType>().ok()?;
+                        changes.push((pos..r.original_position(), vec![0x70]));
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut ops = body.get_operators_reader().ok()?;
+                while !ops.eof() {
+                    let (op, pos) = ops.read_with_offset().ok()?;
+                    match op {
+                        Operator::Block { blockty }
+                        | Operator::Loop { blockty }
+                        | Operator::If { blockty } => {
+                            if let BlockType::Type(wasmparser::ValType::Ref(r)) = blockty
+                                && matches!(r.heap_type(), HeapType::Concrete(_))
+                            {
+                                changes.push((pos + 1..ops.original_position(), vec![0x70]));
+                            }
+                        }
+                        Operator::RefNull {
+                            hty: HeapType::Concrete(_),
+                        } => changes.push((pos + 1..ops.original_position(), vec![0x70])),
+                        Operator::CallIndirect { type_index, .. }
+                        | Operator::ReturnCallIndirect { type_index, .. } => {
+                            indirect.insert(type_index);
+                        }
+                        Operator::TableInit { .. } | Operator::ElemDrop { .. }
+                            if shifted_elements =>
+                        {
+                            return None;
+                        }
+                        Operator::TableInit { .. }
+                        | Operator::TableSet { .. }
+                        | Operator::TableGrow { .. }
+                        | Operator::TableCopy { .. }
+                        | Operator::TableFill { .. } => static_tables = false,
+                        Operator::CallRef { .. } | Operator::ReturnCallRef { .. } => return None,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Erasing a result type must not make a different signature pass
+    // an indirect call's runtime type check.
+    if changes.is_empty() || !initializers.is_empty() {
+        return None;
+    }
+    if !indirect.is_empty() && changed_results.contains(&true) {
+        if !static_tables || targets.len() > 512 || indirect.len() > 128 {
+            return None;
+        }
+        for index in indirect {
+            let expected = signatures.get(index as usize)?;
+            for target in &targets {
+                let actual = signatures.get(*functions.get(*target as usize)? as usize)?;
+                if actual != expected
+                    && actual.params() == expected.params()
+                    && actual.results().len() == expected.results().len()
+                    && actual
+                        .results()
+                        .iter()
+                        .zip(expected.results())
+                        .all(|(a, b)| a == b || (a.is_reference_type() && b.is_reference_type()))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    // Re-encode body and section lengths. All other bytes, including
+    // immediates, names and custom sections, are copied untouched.
+    let mut pending = changes.into_iter().peekable();
+    let mut copy = |out: &mut Vec<u8>, mut start: usize, end: usize| -> Option<()> {
+        while pending.peek().is_some_and(|(span, _)| span.start < end) {
+            let (span, replacement) = pending.next()?;
+            out.extend_from_slice(bytes.get(start..span.start)?);
+            out.extend(replacement);
+            start = span.end;
+        }
+        out.extend_from_slice(bytes.get(start..end)?);
+        Some(())
+    };
+    let mut reader = BinaryReader::new(&bytes[8..], 8);
+    edits.extend_from_slice(&bytes[..8]);
+    while !reader.eof() {
+        let id = reader.read_u8().ok()?;
+        let size = reader.read_var_u32().ok()? as usize;
+        let at = reader.original_position();
+        let section = reader.read_bytes(size).ok()?;
+        let mut payload = Vec::new();
+        if id == 10 {
+            let mut code = BinaryReader::new(section, at);
+            let count = code.read_var_u32().ok()?;
+            write_length(&mut payload, count as usize);
+            for _ in 0..count {
+                let size = code.read_var_u32().ok()? as usize;
+                let start = code.original_position();
+                code.read_bytes(size).ok()?;
+                let mut body = Vec::new();
+                copy(&mut body, start, start + size)?;
+                write_length(&mut payload, body.len());
+                payload.extend(body);
+            }
+        } else {
+            copy(&mut payload, at, at + size)?;
+        }
+        edits.push(id);
+        write_length(&mut edits, payload.len());
+        edits.extend(payload);
+    }
+    (edits.len() <= 64 * 1024).then_some(edits)
 }
 
 fn signature(ty: &ExternType) -> (&'static str, usize) {
@@ -182,7 +744,13 @@ fn signature(ty: &ExternType) -> (&'static str, usize) {
     }
 }
 
-fn record(name: &str, ty: &ExternType, module: Option<&str>, ctx: &mut Context) -> JsValue {
+fn record(
+    name: &str,
+    ty: &ExternType,
+    module: Option<&str>,
+    index: u32,
+    ctx: &mut Context,
+) -> JsValue {
     let (contents, mutable) = match ty {
         ExternType::Global(g) => {
             let name = match g.content() {
@@ -190,14 +758,26 @@ fn record(name: &str, ty: &ExternType, module: Option<&str>, ctx: &mut Context) 
                 ValType::I64 => "i64",
                 ValType::F32 => "f32",
                 ValType::F64 => "f64",
-                _ => "unsupported",
+                ValType::FuncRef => "funcref",
+                ValType::ExternRef => "externref",
+                ValType::V128 => "v128",
             };
             (name, g.mutability().is_mut())
         }
+        ExternType::Table(t) => (
+            if t.element() == wasmi::RefType::Func {
+                "anyfunc"
+            } else {
+                "externref"
+            },
+            false,
+        ),
         _ => ("", false),
     };
     let (minimum, maximum, wide) = if let ExternType::Memory(memory) = ty {
         (memory.minimum(), memory.maximum(), memory.is_64())
+    } else if let ExternType::Table(t) = ty {
+        (t.minimum(), t.maximum(), t.is_64())
     } else {
         (0, None, false)
     };
@@ -213,6 +793,7 @@ fn record(name: &str, ty: &ExternType, module: Option<&str>, ctx: &mut Context) 
             minimum.into(),
             maximum.map_or_else(JsValue::undefined, JsValue::from),
             wide.into(),
+            index.into(),
         ],
         ctx,
     )
@@ -225,6 +806,7 @@ fn into_wasm(v: &JsValue, kind: ValType, ctx: &mut Context) -> JsResult<Val> {
         ValType::I64 => Val::I64(v.to_big_int64(ctx)?),
         ValType::F32 => Val::F32((v.to_number(ctx)? as f32).into()),
         ValType::F64 => Val::F64(v.to_number(ctx)?.into()),
+        ValType::FuncRef | ValType::ExternRef if v.is_null() => Val::default_for_ty(kind),
         _ => return Err(type_error("Unsupported WebAssembly argument type")),
     })
 }
@@ -235,14 +817,154 @@ fn from_wasm(v: Val) -> JsResult<JsValue> {
         Val::I64(n) => boa_engine::JsBigInt::from(n).into(),
         Val::F32(n) => JsValue::from(f32::from(n) as f64),
         Val::F64(n) => JsValue::from(f64::from(n)),
+        Val::FuncRef(wasmi::Nullable::Null) | Val::ExternRef(wasmi::Nullable::Null) => {
+            JsValue::null()
+        }
         _ => return Err(type_error("Unsupported WebAssembly result type")),
     })
 }
 
-fn callback_results(v: &JsValue, types: &[ValType], ctx: &mut Context) -> JsResult<Vec<Val>> {
+// Keep JS values in traced storage. Wasmi carries only the index into
+// that storage, and never receives handles from another instance's store.
+fn guest_arg(obj: &JsObject, v: &JsValue, ty: ValType, ctx: &mut Context) -> JsResult<Val> {
+    if v.is_null() || !matches!(ty, ValType::FuncRef | ValType::ExternRef) {
+        return into_wasm(v, ty, ctx);
+    }
+    let running = obj
+        .downcast_ref::<Running>()
+        .ok_or_else(illegal_invocation)?;
+    if ty == ValType::ExternRef {
+        let mut refs = running.refs.borrow_mut();
+        return Ok(Val::from(external_value(
+            &mut running.store.borrow_mut(),
+            &mut refs,
+            v,
+        )?));
+    }
+    let source = lookup_function(&running.lookup_func, v, ctx)?;
+    if JsObject::equals(obj, &owner(&source.0)) {
+        return Ok(Val::from(source.2));
+    }
+    let mut imports = running.imports.borrow_mut();
+    let func = import_function(&mut running.store.borrow_mut(), &mut imports, source)?;
+    Ok(Val::from(func))
+}
+
+fn external_value(
+    store: &mut Store<Execution>,
+    refs: &mut Vec<ExternalValue>,
+    v: &JsValue,
+) -> JsResult<wasmi::ExternRef> {
+    if let Some(entry) = refs.iter().find(|item| JsValue::same_value(&item.value, v)) {
+        return Ok(entry.reference);
+    }
+    if refs.len() >= 65536 {
+        return Err(type_error("WebAssembly external reference limit"));
+    }
+    let reference = wasmi::ExternRef::new(store, refs.len());
+    refs.push(ExternalValue {
+        value: v.clone(),
+        reference,
+    });
+    Ok(reference)
+}
+
+type FunctionSource = (JsObject, String, wasmi::Func, wasmi::FuncType);
+
+fn lookup_function(lookup: &JsObject, v: &JsValue, ctx: &mut Context) -> JsResult<FunctionSource> {
+    let info = lookup
+        .call(&JsValue::undefined(), std::slice::from_ref(v), ctx)?
+        .as_object()
+        .ok_or_else(|| type_error("expected a Wasm function"))?;
+    let obj = info
+        .get(js_string!("instance"), ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    let name = string_from_js(&info.get(js_string!("name"), ctx)?, ctx)?;
+    let (func, ty) = guest_function(&obj, &name)?;
+    Ok((obj, name, func, ty))
+}
+
+fn bridge(store: &mut Store<Execution>, signature: wasmi::FuncType, index: usize) -> wasmi::Func {
+    wasmi::Func::new(store, signature, move |mut caller, inputs, _| {
+        caller.data_mut().callback = Some((index, inputs.to_vec()));
+        Err(wasmi::Error::new("JavaScript callback"))
+    })
+}
+
+fn import_function(
+    store: &mut Store<Execution>,
+    imports: &mut Vec<Option<CallTarget>>,
+    source: FunctionSource,
+) -> JsResult<wasmi::Func> {
+    let (callee, name, _, ty) = source;
+    if imports.len() >= 65536
+        || ty
+            .params()
+            .iter()
+            .chain(ty.results())
+            .any(|t| matches!(t, ValType::FuncRef | ValType::ExternRef))
+    {
+        return Err(type_error("unsupported cross-store function reference"));
+    }
+    let index = imports.len();
+    imports.push(Some(CallTarget::WebAssembly(callee, name)));
+    Ok(bridge(store, ty, index))
+}
+
+fn guest_result(obj: &JsObject, v: Val, ctx: &mut Context) -> JsResult<JsValue> {
+    match v {
+        Val::ExternRef(wasmi::Nullable::Val(r)) => {
+            let running = obj
+                .downcast_ref::<Running>()
+                .ok_or_else(illegal_invocation)?;
+            let store = running.store.borrow();
+            let index = *r
+                .data(&*store)
+                .downcast_ref::<usize>()
+                .ok_or_else(illegal_invocation)?;
+            Ok(running
+                .refs
+                .borrow()
+                .get(index)
+                .ok_or_else(illegal_invocation)?
+                .value
+                .clone())
+        }
+        Val::FuncRef(wasmi::Nullable::Val(func)) => {
+            let (wrap, arity) = {
+                let running = obj
+                    .downcast_ref::<Running>()
+                    .ok_or_else(illegal_invocation)?;
+                let arity = func.ty(&*running.store.borrow()).params().len();
+                (running.wrap_func.clone(), arity)
+            };
+            let target = JsObject::from_proto_and_data(
+                None,
+                FuncReference {
+                    owner: obj.clone(),
+                    func,
+                },
+            );
+            wrap.call(
+                &JsValue::undefined(),
+                &[target.into(), JsValue::from(arity as u32)],
+                ctx,
+            )
+        }
+        other => from_wasm(other),
+    }
+}
+
+fn callback_results(
+    obj: &JsObject,
+    v: &JsValue,
+    types: &[ValType],
+    ctx: &mut Context,
+) -> JsResult<Vec<Val>> {
     match types {
         [] => Ok(Vec::new()),
-        [ty] => Ok(vec![into_wasm(v, *ty, ctx)?]),
+        [ty] => Ok(vec![guest_arg(obj, v, *ty, ctx)?]),
         many => {
             let values = sequence_from_js(v, ctx, |v, _| Ok(v.clone()))?;
             if values.len() != many.len() {
@@ -251,7 +973,7 @@ fn callback_results(v: &JsValue, types: &[ValType], ctx: &mut Context) -> JsResu
             values
                 .iter()
                 .zip(many)
-                .map(|(val, &ty)| into_wasm(val, ty, ctx))
+                .map(|(val, &ty)| guest_arg(obj, val, ty, ctx))
                 .collect()
         }
     }
@@ -268,16 +990,17 @@ fn evaluate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
     let name = string_from_js(arg(args, 0), ctx)?;
     let runtime_error_ctor = arg(args, 1);
     let (func, ty) = guest_function(&object, &name)?;
+    let object = owner(&object);
     let params = ty
         .params()
         .iter()
         .enumerate()
-        .map(|(i, &t)| into_wasm(arg(args, i + 2), t, ctx))
+        .map(|(i, &t)| guest_arg(&object, arg(args, i + 2), t, ctx))
         .collect::<JsResult<Vec<_>>>()?;
     let results = execute(&object, func, &ty, &params, runtime_error_ctor, 0, ctx)?;
     let mut values = results
         .into_iter()
-        .map(from_wasm)
+        .map(|v| guest_result(&object, v, ctx))
         .collect::<JsResult<Vec<JsValue>>>()?;
     Ok(match values.len() {
         0 => JsValue::undefined(),
@@ -332,6 +1055,7 @@ fn execute(
             let request = if let Some((index, inputs)) = pending {
                 let target = running
                     .imports
+                    .borrow()
                     .get(index)
                     .and_then(Clone::clone)
                     .ok_or_else(illegal_invocation)?;
@@ -352,17 +1076,17 @@ fn execute(
                 CallTarget::JavaScript(target) => {
                     let params = params
                         .into_iter()
-                        .map(from_wasm)
+                        .map(|v| guest_result(object, v, ctx))
                         .collect::<JsResult<Vec<_>>>()?;
                     let value = target.call(&JsValue::undefined(), &params, ctx)?;
-                    callback_results(&value, signature.results(), ctx)?
+                    callback_results(object, &value, signature.results(), ctx)?
                 }
                 CallTarget::WebAssembly(callee, name) => {
                     // Do not round an f32 through a JS number, canonicalize
                     // NaNs, or try to represent a vector as a JS value.
                     let (func, ty) = guest_function(callee, name)?;
                     execute(
-                        callee,
+                        &owner(callee),
                         func,
                         &ty,
                         &params,
@@ -404,6 +1128,19 @@ fn execute(
     Ok(results)
 }
 
+// Vectors can cross a module boundary in a global, but Global.value
+// cannot represent one. Only the factory's private state holds this box.
+#[derive(Trace, Finalize, JsData)]
+struct VectorValue(#[unsafe_ignore_trace] wasmi::V128);
+
+fn vector_global(value: &JsValue) -> JsResult<Val> {
+    let object = value.as_object().ok_or_else(illegal_invocation)?;
+    let vector = object
+        .downcast_ref::<VectorValue>()
+        .ok_or_else(illegal_invocation)?;
+    Ok(Val::V128(vector.0))
+}
+
 fn global_access(
     instance: &JsObject,
     name: &str,
@@ -417,11 +1154,14 @@ fn global_access(
         let store = running.store.borrow();
         let g = running
             .instance
+            .ok_or_else(illegal_invocation)?
             .get_global(&*store, name)
             .ok_or_else(illegal_invocation)?;
         (g, g.ty(&*store).content())
     };
-    let next = value.map(|v| into_wasm(v, kind, ctx)).transpose()?;
+    let next = value
+        .map(|v| guest_arg(instance, v, kind, ctx))
+        .transpose()?;
     let running = instance
         .downcast_ref::<Running>()
         .ok_or_else(illegal_invocation)?;
@@ -432,8 +1172,26 @@ fn global_access(
             .map_err(|e| type_error(&e.to_string()))?;
         Ok(JsValue::undefined())
     } else {
-        from_wasm(global.get(&*store))
+        let result = global.get(&*store);
+        drop(store);
+        guest_result(instance, result, ctx)
     }
+}
+
+#[derive(Trace, Finalize)]
+struct TableView {
+    #[unsafe_ignore_trace]
+    table: wasmi::Table,
+    state: JsObject,
+    slots: JsObject,
+    mirror: boa_gc::GcRefCell<Vec<JsValue>>,
+}
+
+#[derive(Trace, Finalize)]
+struct GlobalView {
+    #[unsafe_ignore_trace]
+    global: wasmi::Global,
+    state: JsObject,
 }
 
 /// Shared between the page's memory object and a single Wasmi instance.
@@ -478,21 +1236,149 @@ fn import_memory(
 /// Transfer bytes at language boundaries including traps and pauses for host
 /// functions. A module with no externally visible memory incurs no copies.
 fn synchronize(obj: &JsObject, to_guest: bool, ctx: &mut Context) -> JsResult<()> {
-    let (memory, state, size) = {
-        let running = obj
-            .downcast_ref::<Running>()
-            .ok_or_else(illegal_invocation)?;
-        let Some(view) = &running.memory else {
-            return Ok(());
+    let running = obj
+        .downcast_ref::<Running>()
+        .ok_or_else(illegal_invocation)?;
+    for view in &running.globals {
+        let global = view.global;
+        if to_guest {
+            let ty = global.ty(&*running.store.borrow());
+            if !ty.mutability().is_mut() {
+                continue;
+            }
+            let v = view.state.get(js_string!("value"), ctx)?;
+            let value = if ty.content() == ValType::V128 {
+                vector_global(&v)?
+            } else {
+                guest_arg(obj, &v, ty.content(), ctx)?
+            };
+            global
+                .set(&mut *running.store.borrow_mut(), value)
+                .map_err(|e| type_error(&e.to_string()))?;
+        } else {
+            let current = global.get(&*running.store.borrow());
+            let value = match current {
+                Val::V128(bits) => JsObject::from_proto_and_data(None, VectorValue(bits)).into(),
+                other => guest_result(obj, other, ctx)?,
+            };
+            view.state.set(js_string!("value"), value, true, ctx)?;
+        }
+    }
+    if to_guest || running.table_writes {
+        for view in &running.tables {
+            sync_table(obj, &running, view, to_guest, ctx)?;
+        }
+    }
+    for view in &running.memories {
+        sync_memory(&running, view, to_guest, ctx)?;
+    }
+    Ok(())
+}
+
+fn table_slots(state: &JsObject, ctx: &mut Context) -> JsResult<JsObject> {
+    state
+        .get(js_string!("slots"), ctx)?
+        .as_object()
+        .ok_or_else(illegal_invocation)
+}
+
+fn sync_table(
+    obj: &JsObject,
+    running: &Running,
+    view: &TableView,
+    to_guest: bool,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let table = view.table;
+    let size = table.size(&*running.store.borrow());
+    if to_guest {
+        let length = view.slots.get(js_string!("length"), ctx)?.to_index(ctx)?;
+        let elem = table.ty(&*running.store.borrow()).element();
+        if length > size {
+            table
+                .grow(
+                    &mut *running.store.borrow_mut(),
+                    length - size,
+                    wasmi::Ref::null(elem),
+                )
+                .map_err(|e| type_error(&e.to_string()))?;
+        }
+        for i in 0..length as usize {
+            let value = view.slots.get(i, ctx)?;
+            if view
+                .mirror
+                .borrow()
+                .get(i)
+                .is_some_and(|v| JsValue::same_value(&value, v))
+            {
+                continue;
+            }
+            let ty = if elem == wasmi::RefType::Func {
+                ValType::FuncRef
+            } else {
+                ValType::ExternRef
+            };
+            let entry = match guest_arg(obj, &value, ty, ctx)? {
+                Val::FuncRef(f) => wasmi::Ref::Func(f),
+                Val::ExternRef(e) => wasmi::Ref::Extern(e),
+                _ => return Err(illegal_invocation()),
+            };
+            table
+                .set(&mut *running.store.borrow_mut(), i as u64, entry)
+                .map_err(|e| type_error(&e.to_string()))?;
+            let mut mirror = view.mirror.borrow_mut();
+            if i == mirror.len() {
+                mirror.push(value);
+            } else {
+                mirror[i] = value;
+            }
+        }
+    } else {
+        let mut mirror = Vec::with_capacity(size as usize);
+        for i in 0..size {
+            let entry = table
+                .get(&*running.store.borrow(), i)
+                .ok_or_else(illegal_invocation)?;
+            let value = guest_result(obj, Val::from(entry), ctx)?;
+            view.slots.set(i as usize, value.clone(), true, ctx)?;
+            mirror.push(value);
+        }
+        *view.mirror.borrow_mut() = mirror;
+    }
+    Ok(())
+}
+
+fn table_writes(bytes: &[u8]) -> bool {
+    use wasmparser::{Operator, Parser, Payload};
+    Parser::new(0).parse_all(bytes).any(|payload| {
+        let Ok(Payload::CodeSectionEntry(body)) = payload else {
+            return false;
         };
-        let store = running.store.borrow();
-        (
-            view.memory,
-            view.state.clone(),
-            view.memory.data_size(&*store),
-        )
-    };
-    let mut buffer = state_buffer(&state, ctx)?;
+        body.get_operators_reader().is_ok_and(|ops| {
+            ops.into_iter().any(|op| {
+                matches!(
+                    op,
+                    Ok(Operator::TableGrow { .. }
+                        | Operator::TableSet { .. }
+                        | Operator::TableFill { .. }
+                        | Operator::TableCopy { .. }
+                        | Operator::TableInit { .. })
+                )
+            })
+        })
+    })
+}
+
+fn sync_memory(
+    running: &Running,
+    view: &MemoryView,
+    to_guest: bool,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let memory = view.memory;
+    let state = &view.state;
+    let size = memory.data_size(&*running.store.borrow());
+    let mut buffer = state_buffer(state, ctx)?;
     if !to_guest && size > buffer.byte_length() {
         let max = state
             .get(js_string!("maximum"), ctx)?
@@ -510,9 +1396,6 @@ fn synchronize(obj: &JsObject, to_guest: bool, ctx: &mut Context) -> JsResult<()
         state.set(js_string!("buffer"), new.clone(), true, ctx)?;
         buffer = JsArrayBuffer::from_object(new.as_object().ok_or_else(illegal_invocation)?)?;
     }
-    let running = obj
-        .downcast_ref::<Running>()
-        .ok_or_else(illegal_invocation)?;
     let mut store = running.store.borrow_mut();
     if to_guest {
         let bytes = buffer.data().ok_or_else(illegal_invocation)?;
@@ -539,32 +1422,33 @@ fn synchronize(obj: &JsObject, to_guest: bool, ctx: &mut Context) -> JsResult<()
 }
 
 fn instantiate(
-    module: &Module,
+    compiled: &Compiled,
     bindings: &JsValue,
-    memory_state: &JsValue,
+    export_states: &JsValue,
+    wrap_func: &JsValue,
+    lookup: &JsValue,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let limits = StoreLimitsBuilder::new()
-        .memory_size(boa_engine::builtins::array_buffer::ArrayBuffer::WASM_LIMIT as usize)
-        .table_elements(65536)
-        .instances(1)
-        .memories(1)
-        .tables(8)
-        .build();
+    let module = &compiled.module;
+    let lookup_func = lookup.as_object().ok_or_else(illegal_invocation)?;
     let mut store = Store::new(
         module.engine(),
         Execution {
-            limits,
+            bytes: 0,
+            pending_growth: 0,
             callback: None,
         },
     );
-    store.limiter(|state| &mut state.limits);
+    store.limiter(|state| state);
     store
         .set_fuel(FUEL)
         .map_err(|e| type_error(&e.to_string()))?;
-    let mut imports = Vec::new();
+    let mut imports = vec![None; module.imports().count()];
+    let mut tables: Vec<TableView> = Vec::new();
+    let mut refs = Vec::new();
     let mut externals = Vec::new();
-    let mut exposed_memory = None;
+    let mut memories: Vec<MemoryView> = Vec::new();
+    let mut globals: Vec<GlobalView> = Vec::new();
     let bindings = bindings.as_object().ok_or_else(illegal_invocation)?;
     for (index, import) in module.imports().enumerate() {
         let value = bindings.get(index, ctx)?;
@@ -596,67 +1480,197 @@ fn instantiate(
                     }
                     CallTarget::WebAssembly(callee, name)
                 });
-                let func = wasmi::Func::new(
-                    &mut store,
-                    signature.clone(),
-                    move |mut caller, inputs, _| {
-                        caller.data_mut().callback = Some((index, inputs.to_vec()));
-                        Err(wasmi::Error::new("JavaScript callback"))
-                    },
-                );
+                let func = bridge(&mut store, signature.clone(), index);
                 wasmi::Extern::Func(func)
             }
             ExternType::Memory(ty) => {
                 let state = value.as_object().ok_or_else(illegal_invocation)?;
-                let memory = import_memory(&state, &mut store, ty.is_64(), ctx)?;
-                exposed_memory = Some(memory);
+                let memory = if let Some(view) =
+                    memories.iter().find(|v| JsObject::equals(&v.state, &state))
+                {
+                    view.memory
+                } else {
+                    let memory = import_memory(&state, &mut store, ty.is_64(), ctx)?;
+                    memories.push(MemoryView { memory, state });
+                    memory
+                };
                 wasmi::Extern::Memory(memory)
             }
-            ExternType::Global(g) if g.mutability().is_const() => {
-                let initial = into_wasm(&value, g.content(), ctx)?;
-                wasmi::Extern::Global(wasmi::Global::new(&mut store, initial, g.mutability()))
+            ExternType::Global(g) => {
+                let state = value.as_object().ok_or_else(illegal_invocation)?;
+                let global = if let Some(view) =
+                    globals.iter().find(|v| JsObject::equals(&v.state, &state))
+                {
+                    view.global
+                } else {
+                    let v = state.get(js_string!("value"), ctx)?;
+                    let initial = match g.content() {
+                        ValType::V128 => vector_global(&v)?,
+                        ValType::FuncRef if !v.is_null() => {
+                            let source = lookup_function(&lookup_func, &v, ctx)?;
+                            Val::from(import_function(&mut store, &mut imports, source)?)
+                        }
+                        ValType::ExternRef if !v.is_null() => {
+                            Val::from(external_value(&mut store, &mut refs, &v)?)
+                        }
+                        ty => into_wasm(&v, ty, ctx)?,
+                    };
+                    let global = wasmi::Global::new(&mut store, initial, g.mutability());
+                    if g.mutability().is_mut() {
+                        globals.push(GlobalView { global, state });
+                    }
+                    global
+                };
+                wasmi::Extern::Global(global)
             }
-            _ => return Err(type_error("Unsupported WebAssembly import type")),
+            ExternType::Table(ty) => {
+                let state = value.as_object().ok_or_else(illegal_invocation)?;
+                let table = if let Some(view) =
+                    tables.iter().find(|v| JsObject::equals(&v.state, &state))
+                {
+                    view.table
+                } else {
+                    let slots = table_slots(&state, ctx)?;
+                    let size = slots.get(js_string!("length"), ctx)?.to_index(ctx)?;
+                    let max = state
+                        .get(js_string!("maximum"), ctx)?
+                        .as_number()
+                        .map(|n| n as u64);
+                    let kind = ty.element();
+                    let actual = if ty.is_64() {
+                        wasmi::TableType::new64(kind, size, max)
+                    } else {
+                        wasmi::TableType::new(kind, size as u32, max.map(|v| v as u32))
+                    };
+                    let table = wasmi::Table::new(&mut store, actual, wasmi::Ref::null(kind))
+                        .map_err(|e| type_error(&e.to_string()))?;
+                    for i in 0..size {
+                        let v = slots.get(i as usize, ctx)?;
+                        if v.is_null() {
+                            continue;
+                        }
+                        let element = if kind == wasmi::RefType::Func {
+                            let source = lookup_function(&lookup_func, &v, ctx)?;
+                            wasmi::Ref::Func(wasmi::Nullable::Val(import_function(
+                                &mut store,
+                                &mut imports,
+                                source,
+                            )?))
+                        } else {
+                            wasmi::Ref::Extern(wasmi::Nullable::Val(external_value(
+                                &mut store, &mut refs, &v,
+                            )?))
+                        };
+                        table
+                            .set(&mut store, i, element)
+                            .map_err(|e| type_error(&e.to_string()))?;
+                    }
+                    tables.push(TableView {
+                        table,
+                        state,
+                        slots,
+                        mirror: Default::default(),
+                    });
+                    table
+                };
+                wasmi::Extern::Table(table)
+            }
         };
         externals.push(external);
-        imports.push(call_target);
+        imports[index] = call_target;
     }
-    let instance = Instance::new(&mut store, module, &externals).map_err(|e| {
-        if e.as_trap_code().is_some() {
-            JsNativeError::range().with_message(e.to_string()).into()
-        } else {
-            type_error(&e.to_string())
+    use wasmi::errors::{ErrorKind, InstantiationError};
+    let (instance, trap) = match Instance::new(&mut store, module, &externals) {
+        Ok(instance) => (Some(instance), None),
+        Err(e)
+            if e.as_trap_code().is_some()
+                || matches!(
+                    e.kind(),
+                    ErrorKind::Instantiation(InstantiationError::ElementSegmentDoesNotFit { .. })
+                ) =>
+        {
+            (None, Some(e))
         }
-    })?;
-    let memory = if let Some(state) = memory_state.as_object() {
-        let memory = exposed_memory
-            .or_else(|| {
-                module
-                    .exports()
-                    .find_map(|export| instance.get_memory(&store, export.name()))
-            })
-            .ok_or_else(illegal_invocation)?;
-        Some(MemoryView { memory, state })
-    } else {
-        None
+        Err(e) => return Err(type_error(&e.to_string())),
     };
+    if let Some(instance) = instance {
+        let states = export_states.as_object().ok_or_else(illegal_invocation)?;
+        for (i, export) in module.exports().enumerate() {
+            let Some(state) = states.get(i, ctx)?.as_object() else {
+                continue;
+            };
+            if let Some(memory) = instance.get_memory(&store, export.name()) {
+                memories.push(MemoryView { memory, state });
+            } else if let Some(global) = instance.get_global(&store, export.name()) {
+                globals.push(GlobalView { global, state });
+            } else if let Some(table) = instance.get_table(&store, export.name()) {
+                let slots = table_slots(&state, ctx)?;
+                tables.push(TableView {
+                    table,
+                    state,
+                    slots,
+                    mirror: Default::default(),
+                });
+            }
+        }
+    }
     let obj = JsObject::from_proto_and_data(
         None,
         Running {
             instance,
-            imports,
+            imports: boa_gc::GcRefCell::new(imports),
+            lookup_func,
+            table_writes: !tables.is_empty() && table_writes(&compiled.bytes),
+            tables,
             store: RefCell::new(store),
-            memory,
+            memories,
+            globals,
+            wrap_func: wrap_func.as_object().ok_or_else(illegal_invocation)?,
+            refs: boa_gc::GcRefCell::new(refs),
         },
     );
     // Active data segments and the module's start routine can both write.
+    {
+        let running = obj
+            .downcast_ref::<Running>()
+            .ok_or_else(illegal_invocation)?;
+        if !running.table_writes {
+            for view in &running.tables {
+                sync_table(&obj, &running, view, false, ctx)?;
+            }
+        }
+    }
+    // Earlier writes to imported memories/tables remain observable if a
+    // later data or element segment, or the start function, traps.
     synchronize(&obj, false, ctx)?;
+    if let Some(error) = trap {
+        return Err(JsNativeError::range()
+            .with_message(error.to_string())
+            .into());
+    }
     Ok(obj.into())
+}
+
+fn export_indices(bytes: &[u8]) -> JsResult<std::collections::HashMap<&str, u32>> {
+    let mut indices = std::collections::HashMap::new();
+    for part in wasmparser::Parser::new(0).parse_all(bytes) {
+        if let Ok(wasmparser::Payload::ExportSection(exports)) = part {
+            for export in exports {
+                let export = export.map_err(|_| illegal_invocation())?;
+                indices.insert(export.name, export.index);
+            }
+            break;
+        }
+    }
+    Ok(indices)
 }
 
 fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = string_from_js(arg(args, 0), ctx)?;
     let input = arg(args, 1);
+    if op == "memoryLimit" {
+        return Ok(boa_engine::builtins::array_buffer::ArrayBuffer::WASM_LIMIT.into());
+    }
     if op == "memory" {
         let length = arg(args, 2).to_index(ctx)?;
         let max = arg(args, 3);
@@ -686,14 +1700,15 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         let engine = engine();
         if op == "validate" {
             let valid = |data: &[u8]| checked_module(&engine, data, Module::validate).is_ok();
-            let valid = valid(&bytes) || references::adapt(&bytes).is_some_and(|data| valid(&data));
+            let valid = valid(&bytes) || adapt_module(&bytes).is_some_and(|(data, _)| valid(&data));
             return Ok(valid.into());
         }
         let compile = |data: &[u8]| checked_module(&engine, data, |e, b| Module::new(e, b));
-        let module = match compile(&bytes) {
-            Ok(module) => module,
+        let (module, tags) = match compile(&bytes) {
+            Ok(module) => (module, Vec::new()),
             Err(error) => {
-                let Some(module) = references::adapt(&bytes).and_then(|data| compile(&data).ok())
+                let Some(module) = adapt_module(&bytes)
+                    .and_then(|(data, tags)| compile(&data).ok().map(|m| (m, tags)))
                 else {
                     return Ok(JsString::from(error.to_string()).into());
                 };
@@ -701,7 +1716,15 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             }
         };
         let proto = arg(args, 2).as_object().ok_or_else(illegal_invocation)?;
-        return Ok(JsObject::from_proto_and_data(Some(proto), Compiled { module, bytes }).into());
+        return Ok(JsObject::from_proto_and_data(
+            Some(proto),
+            Compiled {
+                module,
+                bytes,
+                tags,
+            },
+        )
+        .into());
     }
     let obj = input.as_object().ok_or_else(illegal_invocation)?;
     if op == "global" {
@@ -712,20 +1735,55 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         .downcast_ref::<Compiled>()
         .ok_or_else(illegal_invocation)?;
     let module = &compiled.module;
+    let with_tags =
+        |mut values: Vec<JsValue>, import: bool, ctx: &mut Context| -> JsResult<JsValue> {
+            for tag in compiled
+                .tags
+                .iter()
+                .filter(|tag| tag.module.is_some() == import)
+            {
+                if tag.position > values.len() {
+                    return Err(illegal_invocation());
+                }
+                let info = JsArray::from_iter(
+                    [
+                        JsString::from(tag.name.as_str()).into(),
+                        js_string!("tag").into(),
+                        0.into(),
+                        JsString::from(tag.module.as_deref().unwrap_or("")).into(),
+                        JsString::from(tag.signature.as_str()).into(),
+                        false.into(),
+                        0.into(),
+                        JsValue::undefined(),
+                        false.into(),
+                        tag.index.into(),
+                    ],
+                    ctx,
+                );
+                values.insert(tag.position, info.into());
+            }
+            Ok(JsArray::from_iter(values, ctx).into())
+        };
     match op.as_str() {
         "imports" => {
             let values = module
                 .imports()
-                .map(|v| record(v.name(), v.ty(), Some(v.module()), ctx))
+                .map(|v| record(v.name(), v.ty(), Some(v.module()), 0, ctx))
                 .collect::<Vec<_>>();
-            Ok(JsArray::from_iter(values, ctx).into())
+            with_tags(values, true, ctx)
         }
         "exports" => {
+            // Export order can differ from definition order. The binary
+            // index also identifies re-exports and aliases of an import.
+            let indices = export_indices(&compiled.bytes)?;
             let values = module
                 .exports()
-                .map(|v| record(v.name(), v.ty(), None, ctx))
-                .collect::<Vec<_>>();
-            Ok(JsArray::from_iter(values, ctx).into())
+                .map(|v| {
+                    let index = indices.get(v.name()).ok_or_else(illegal_invocation)?;
+                    Ok(record(v.name(), v.ty(), None, *index, ctx))
+                })
+                .collect::<JsResult<Vec<_>>>()?;
+            with_tags(values, false, ctx)
         }
         "sections" => {
             let key = arg(args, 2)
@@ -739,9 +1797,166 @@ fn dispatch(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 .collect::<JsResult<Vec<_>>>()?;
             Ok(JsArray::from_iter(sections, ctx).into())
         }
-        "instantiate" => instantiate(module, arg(args, 2), arg(args, 3), ctx),
+        "instantiate" => instantiate(
+            &compiled,
+            arg(args, 2),
+            arg(args, 3),
+            arg(args, 4),
+            arg(args, 5),
+            ctx,
+        ),
         _ => Err(illegal_invocation()),
     }
+}
+
+// The shared factory owns the private WeakMaps for memory, global and
+// function wrappers. Install the indexed linker in that lexical scope.
+fn namespace_source() -> String {
+    let (prefix, rest) = include_str!("extensions/wasm.js")
+        .split_once("      const bindings = [];")
+        .expect("Instance bindings");
+    let (_, suffix) = rest
+        .split_once("      instances.set(this,Object.freeze(exports));")
+        .expect("Instance exports");
+    let prefix = prefix.replace(
+        "  class Instance {",
+        r#"
+  const tags = new WeakMap();
+  class Tag {
+    constructor(descriptor) {
+      dictionary(descriptor);
+      const parameters = descriptor.parameters;
+      if (parameters == null) throw new TypeError("Expected tag parameters");
+      const params = Array.from(parameters, v =>
+        enumValue(v,["i32","i64","f32","f64","v128","externref","funcref","anyfunc"]));
+      tags.set(this, params.map(t=>t==="anyfunc" ? "funcref" : t).join(","));
+    }
+    type() {
+      if (!tags.has(this)) throw new TypeError("Incompatible tag receiver");
+      const signature = tags.get(this);
+      return {parameters:signature ? signature.split(",") : []};
+    }
+    get [Symbol.toStringTag]() { return "WebAssembly.Tag"; }
+  }
+  class Instance {"#,
+    );
+    let suffix = suffix.replace("Module, Instance, Memory", "Module, Instance, Tag, Memory");
+    const LINK: &str = r#"
+      const bindings = [], states = [], exports = Object.create(null);
+      const objects = {memory:[], global:[], function:[], table:[], tag:[]};
+      for (const [name,kind,,source,type,mutable,min,max,wide] of required) {
+        const namespace = imports[source];
+        if (Object(namespace) !== namespace) throw new TypeError("Missing WebAssembly import namespace");
+        const value = namespace[name];
+        if (kind === "tag") {
+          if (tags.get(value) !== type) throw new LinkError("Incompatible tag import");
+          objects.tag.push(value);
+        } else if (kind === "function") {
+          if (typeof value !== "function") throw new LinkError("Missing WebAssembly function import");
+          const target = functions.get(value);
+          bindings.push(target || value);
+          objects.function.push(target ? value : undefined);
+        } else if (kind === "memory") {
+          const state = memories.get(value);
+          if (!state || state.shared || state.wide !== wide || sizeOfMemory(state) < min ||
+              (max !== undefined && (state.maximum === undefined || state.maximum > max))) {
+            throw new LinkError("Incompatible memory import");
+          }
+          objects.memory.push(value);
+          bindings.push(state);
+        } else if (kind === "table") {
+          const state=tables.get(value);
+          if (!state || state.wide!==wide || state.slots.length<min ||
+              (state.element==="externref") !== (type==="externref") ||
+              (max!==undefined && (state.maximum===undefined || state.maximum>max))) throw new LinkError("Incompatible table import");
+          objects.table.push(value);
+          bindings.push(state);
+        } else if (kind === "global") {
+          let global = value;
+          if (!globals.has(global)) {
+            const compatible = type === "externref" || (type === "funcref" ?
+              value === null || functions.has(value) : typeof value === (type === "i64" ? "bigint" : "number"));
+            if (mutable || !compatible) throw new LinkError("Global type mismatch");
+            global = new Global({value:type},value);
+          }
+          const info = globals.get(global);
+          const actual = info.kind === "anyfunc" ? "funcref" : info.kind;
+          if (actual !== type || info.mutable !== mutable) throw new LinkError("Global type mismatch");
+          objects.global.push(global);
+          bindings.push(info.instance && type !== "v128" ? {__proto__:null, value:host("global",info.instance,info.name)} : info);
+        } else throw new LinkError("Unsupported WebAssembly import");
+      }
+      const definitions = host("exports", module);
+      // Bound the JS mirrors before allocating them. Wasmi also charges
+      // unexported memories and every grow against this same limit.
+      let available = host("memoryLimit") / pageSize;
+      for (const memory of new Set(objects.memory)) available -= sizeOfMemory(memories.get(memory));
+      const defined = new Set();
+      for (const [,kind,,,,,minimum,,,index] of definitions) {
+        if (kind === "memory" && index >= objects.memory.length && !defined.has(index)) {
+          defined.add(index);
+          available -= minimum;
+        }
+      }
+      if (available < 0) throw new RangeError("WebAssembly instance exceeds the memory limit");
+      let instance;
+      for (let i = 0; i < definitions.length; ++i) {
+        const [name,kind,length,,type,mutable,minimum,maximum,wide,index] = definitions[i];
+        const group = objects[kind];
+        let value = Object.hasOwn(group,index) ? group[index] : undefined;
+        if (kind === "tag") {
+          if (value === undefined) group[index] = value = new Tag({parameters:type ? type.split(",") : []});
+          Object.defineProperty(exports,name,{value,enumerable:true});
+          continue;
+        }
+        const slot = states.length;
+        states.push(undefined);
+        if (value === undefined) {
+          if (kind === "memory") {
+            value = new Memory({address:wide ? "i64" : "i32",initial:address(minimum,wide),
+              maximum:maximum === undefined ? undefined : address(maximum,wide)});
+            states[slot] = memories.get(value);
+          } else if (kind === "table") {
+            value = new Table({address:wide ? "i64" : "i32",element:type,initial:address(minimum,wide),
+              maximum:maximum === undefined ? undefined : address(maximum,wide)},null);
+            states[slot] = tables.get(value);
+          } else if (kind === "global") {
+            value = Object.create(Global.prototype);
+            const state = {__proto__:null,kind:type,mutable};
+            globals.set(value,state);
+            if (mutable || type === "v128") states[slot] = state;
+            if (!mutable || type === "v128") state.name = name;
+          } else if (kind === "function") {
+            value = (...args) => invoke.call(instance,name,RuntimeError,...args);
+            Object.defineProperty(value,"length",{value:length,configurable:true});
+            Object.defineProperty(value,"name",{value:name,configurable:true});
+          } else throw new LinkError("Unsupported export type");
+          group[index] = value;
+        }
+        Object.defineProperty(exports,name,{value,enumerable:true});
+      }
+      const wrapFunction = (target,length) => {
+        const fn = (...args) => invoke.call(target,"",RuntimeError,...args);
+        functions.set(fn,{__proto__:null,instance:target,name:""});
+        Object.defineProperty(fn,"length",{value:length,configurable:true});
+        return fn;
+      };
+      try { instance = host("instantiate",module,bindings,states,wrapFunction,v=>functions.get(v)); }
+      catch (e) {
+        if (e instanceof TypeError) throw new LinkError(e.message);
+        throw new RuntimeError(e.message);
+      }
+      for (const [name,kind] of definitions) {
+        const value = exports[name];
+        if (kind === "function" && !functions.has(value)) functions.set(value,{__proto__:null,instance,name});
+        if (kind === "global") {
+          const state = globals.get(value);
+          if (state.name !== undefined && !state.instance) state.instance = instance;
+        }
+      }
+      instances.set(this,Object.freeze(exports));
+"#;
+    [prefix.as_str(), LINK, suffix.as_str()].concat()
 }
 
 pub(super) fn namespace(ctx: &mut Context) -> JsResult<JsValue> {
@@ -757,11 +1972,7 @@ pub(super) fn namespace(ctx: &mut Context) -> JsResult<JsValue> {
         1,
         false,
     );
-    let api = extension_call(
-        ctx,
-        include_str!("extensions/wasm.js"),
-        &[host.into(), invoke.into()],
-    )?;
+    let api = extension_call(ctx, &namespace_source(), &[host.into(), invoke.into()])?;
     let ctor = api
         .as_object()
         .ok_or_else(illegal_invocation)?
@@ -799,4 +2010,211 @@ pub(crate) fn clone_helper(ctx: &mut Context) -> JsValue {
         Ok(ctor.construct(&[bytes], None, ctx)?.into())
     });
     function(ctx, op, "copyWasm", 2, false).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Run the actual built-in factory without setting up the rest of a page.
+    fn js(source: &str) {
+        let mut ctx = Context::default();
+        let host = function(
+            &ctx,
+            NativeFunction::from_fn_ptr(dispatch),
+            "wasm",
+            3,
+            false,
+        );
+        let invoke = function(
+            &ctx,
+            NativeFunction::from_fn_ptr(evaluate),
+            "invoke",
+            1,
+            false,
+        );
+        let api =
+            extension_call(&mut ctx, &namespace_source(), &[host.into(), invoke.into()]).unwrap();
+        let result = extension_call(&mut ctx, source, &[api]).unwrap();
+        assert_eq!(result.as_boolean(), Some(true));
+    }
+
+    #[test]
+    fn memory_indices_aliases_growth_and_callbacks() {
+        js(r#"(W=>{
+          const sec=(id,body)=>[id,body.length,...body];
+          const fn=(...code)=>[code.length+2,0,...code,11];
+          // Imports m.a, m.b and callback m.f. Defines a third memory.
+          const bytes=Uint8Array.from([0,97,115,109,1,0,0,0,
+            ...sec(1,[1,96,0,0]),
+            ...sec(2,[3,1,109,1,97,2,1,1,3,1,109,1,98,2,1,1,3,1,109,1,102,0,0]),
+            ...sec(3,[1,0]),...sec(5,[1,1,1,3]),
+            ...sec(7,[5,1,99,2,2,1,98,2,1,1,100,2,2,1,97,2,0,1,102,0,1]),
+            ...sec(10,[1,...fn(65,0,65,23,58,64,1,0,16,0,65,0,65,0,65,1,252,10,2,1,65,1,64,2,26)]),
+            ...sec(11,[1,2,2,65,3,11,1,71])
+          ]);
+          const mem=()=>new W.Memory({initial:1,maximum:3});
+          const a=mem(),b=mem(),view=m=>new Uint8Array(m.buffer);
+          let seen;
+          const mod=new W.Module(bytes);
+          const e=new W.Instance(mod,{m:{a,b,f(){seen=view(b)[0];view(b)[0]=44;a.grow(1)}}}).exports;
+          if(e.a!==a || e.b!==b || e.c===a || e.c===b || e.c!==e.d || view(e.c)[3]!==71)return false;
+          e.f();
+          if(seen!==23 || view(a)[0]!==0 || view(e.c)[0]!==44 || view(e.c).length!==131072 || view(a).length!==131072)return false;
+          const other=new W.Instance(mod,{m:{a,b:a,f(){}}}).exports;
+          other.f();
+          return other.a===other.b && view(a)[0]===23 && view(other.c)[0]===23 && view(e.c)[0]===44;
+        })"#);
+    }
+
+    #[test]
+    fn failed_initialization_keeps_earlier_imported_writes() {
+        js(r#"(W=>{
+            const memory=new W.Memory({initial:1});
+            const mod=new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,
+                2,8,1,1,109,1,97,2,0,1,
+                11,15,2,0,65,0,11,1,42,0,65,128,128,4,11,1,82));
+            try { new W.Instance(mod,{m:{a:memory}}); return false; }
+            catch(e){return e instanceof W.RuntimeError && new Uint8Array(memory.buffer)[0]===42;}
+        })"#);
+    }
+
+    #[test]
+    fn linked_table_observes_js_writes_and_element_initialization() {
+        js(r#"(W=>{
+          const module=(...sections)=>new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,
+            1,5,1,96,0,1,127,...sections));
+          const producer=module(3,2,1,0,4,4,1,112,0,1,7,5,1,1,116,1,0,
+            9,7,1,0,65,0,11,1,0,10,6,1,4,0,65,42,11);
+          const consumer=module(2,9,1,1,109,1,116,1,112,0,1,3,2,1,0,
+            7,9,2,1,102,0,0,1,116,1,0,10,9,1,7,0,65,0,17,0,0,11);
+          const t=new W.Instance(producer).exports.t;
+          const original=t.get(0);
+          const e=new W.Instance(consumer,{m:{t}}).exports;
+          if (e.t!==t || original()!==42 || e.f()!==42) return false;
+          t.set(0,null);
+          try { e.f(); return false; } catch (err) { if (!(err instanceof W.RuntimeError)) return false; }
+          t.set(0,original);
+          return e.f()===42;
+        })"#);
+    }
+
+    #[test]
+    fn function_global_initializes_importing_table() {
+        js(r#"(W=>{
+          const module=(...sections)=>new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,
+            1,5,1,96,0,1,127,...sections));
+          const producer=module(3,2,1,0,6,6,1,112,0,210,0,11,7,5,1,1,103,3,0,
+            9,5,1,3,0,1,0,10,6,1,4,0,65,42,11);
+          const consumer=module(2,8,1,1,109,1,103,3,112,0,3,2,1,0,4,4,1,112,0,1,
+            7,5,1,1,102,0,0,9,9,1,4,65,0,11,1,35,0,11,10,9,1,7,0,65,0,17,0,0,11);
+          const g=new W.Instance(producer).exports.g;
+          return g.value()===42 && new W.Instance(consumer,{m:{g}}).exports.f()===42;
+        })"#);
+    }
+
+    #[test]
+    fn vector_global_links_without_exposing_vector_to_js() {
+        js(r#"(W=>{
+          const module=(...sections)=>new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,...sections));
+          const producer=module(1,5,1,96,0,1,127,3,2,1,0,
+            6,22,1,123,1,253,12,42,...Array(15).fill(0),11,
+            7,9,2,1,103,3,0,1,102,0,0,10,9,1,7,0,35,0,253,27,0,11);
+          const consumer=module(1,4,1,96,0,0,2,8,1,1,109,1,103,3,123,1,
+            3,2,1,0,7,5,1,1,102,0,0,10,10,1,8,0,65,7,253,17,36,0,11);
+          const {g,f}=new W.Instance(producer).exports;
+          if(f()!==42)return false;
+          new W.Instance(consumer,{m:{g}}).exports.f();
+          try { g.value; return false; } catch(e) {return e instanceof TypeError && f()===7;}
+        })"#);
+    }
+
+    #[test]
+    fn tag_identity_and_link_type() {
+        js(r#"(W=>{
+          const module=(...sections)=>new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,
+            1,5,1,96,1,127,0,...sections,7,5,1,1,116,4,0));
+          const producer=module(13,3,1,0,0);
+          const consumer=module(2,8,1,1,109,1,116,4,0,0);
+          const t=new W.Instance(producer).exports.t;
+          if (!(t instanceof W.Tag) || t.type().parameters[0]!=="i32" ||
+              W.Module.imports(consumer)[0].kind!=="tag" ||
+              new W.Instance(consumer,{m:{t}}).exports.t!==t) return false;
+          try { new W.Instance(consumer,{m:{t:new W.Tag({parameters:["i64"]})}}); return false; }
+          catch(err){return err instanceof W.LinkError;}
+        })"#);
+    }
+
+    #[test]
+    fn private_table_initializer_precedes_active_elements() {
+        js(r#"(W=>{
+            // Initialize both slots with f0, then overwrite slot 1 with f1.
+            const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,
+                1,10,2,96,0,1,127,96,1,127,1,127,3,4,3,0,0,1,
+                4,10,1,64,0,100,112,0,2,210,0,11,
+                7,5,1,1,102,0,2,9,7,1,0,65,1,11,1,1,
+                10,19,3,4,0,65,8,11,4,0,65,9,11,7,0,32,0,17,0,0,11);
+            const {f}=new W.Instance(new W.Module(bytes)).exports;
+            return f(0)===8 && f(1)===9;
+        })"#);
+    }
+
+    #[test]
+    fn typed_block_requires_valid_original() {
+        // (block (result (ref null 0)) (ref.null 0))
+        let mut bytes = [
+            0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 11, 1, 9, 0, 2, 99, 0,
+            208, 0, 11, 26, 11,
+        ];
+        let (lowered, _) = adapt_module(&bytes).unwrap();
+        Module::validate(&engine(), &lowered).unwrap();
+        bytes[29] = 1;
+        assert!(adapt_module(&bytes).is_none());
+    }
+
+    #[test]
+    fn memory_budget_and_binary_validation() {
+        js(r#"(W=>{
+          const mod=new W.Module(Uint8Array.of(0,97,115,109,1,0,0,0,
+            5,7,2,0,128,4,0,129,4,7,9,2,1,97,2,0,1,98,2,1));
+          try { new W.Instance(mod); return false; }
+          catch(e){return e instanceof RangeError;}
+        })"#);
+        let header = [0, 97, 115, 109, 1, 0, 0, 0];
+        for count in [2, MAX_MEMORIES, MAX_MEMORIES + 1] {
+            let mut bytes = header.to_vec();
+            bytes.extend([5, (count * 2 + 1) as u8, count as u8]);
+            for _ in 0..count {
+                bytes.extend([0, 0]);
+            }
+            let compiled = checked_module(&engine(), &bytes, |e, b| Module::new(e, b));
+            assert_eq!(compiled.is_ok(), count <= MAX_MEMORIES);
+            bytes.pop();
+            assert!(checked_module(&engine(), &bytes, |e, b| Module::new(e, b)).is_err());
+        }
+        let mut state = Execution {
+            bytes: 0,
+            pending_growth: 0,
+            callback: None,
+        };
+        let limit = boa_engine::builtins::array_buffer::ArrayBuffer::WASM_LIMIT as usize;
+        assert!(state.memory_growing(0, limit, None).unwrap());
+        assert!(!state.memory_growing(0, 65536, None).unwrap());
+    }
+
+    #[test]
+    fn externrefs_and_mutable_globals_survive_linking() {
+        js(r#"(W=>{
+          const bytes=Uint8Array.of(0,97,115,109,1,0,0,0,
+            1,6,1,96,1,111,1,111,2,8,1,1,109,1,103,3,127,1,3,2,1,0,
+            7,9,2,1,103,3,0,1,102,0,0,
+            10,13,1,11,0,35,0,65,1,106,36,0,32,0,11);
+          const g=new W.Global({value:"i32",mutable:true},9);
+          const e=new W.Instance(new W.Module(bytes),{m:{g}}).exports;
+          const ref={};
+          if(e.g!==g || e.f(ref)!==ref || g.value!==10)return false;
+          g.value=77;
+          return e.f(null)===null && g.value===78 && e.f(undefined)===undefined;
+        })"#);
+    }
 }
