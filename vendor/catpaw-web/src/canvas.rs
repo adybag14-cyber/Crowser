@@ -33,6 +33,7 @@ struct ImageRequest {
     serial: usize,
     external_size: Option<(u32, u32)>,
     cross_origin: Option<bool>,
+    policy: web::ReferrerPolicy,
     /// A network bitmap is attached to the selected image request. A
     /// separate request for that URL may have different CORS permission.
     network: bool,
@@ -48,20 +49,118 @@ pub struct Canvases {
     contexts: RefCell<HashMap<NodeId, ObjectId>>,
     images: RefCell<HashMap<String, std::sync::Arc<Pixmap>>>,
     vectors: RefCell<HashMap<String, catpaw_paint::BackgroundImage>>,
+    document: std::cell::OnceCell<std::rc::Weak<RefCell<catpaw_dom::Dom>>>,
     image_bytes: Cell<usize>,
     // The sequence strongly owns its first bitmap, so each identity
     // remains unique throughout its lifetime, even across CORS variants.
     animations: RefCell<HashMap<usize, crate::raster_images::Sequence>>,
+    wide_sources: RefCell<HashMap<usize, WideSource>>,
     requests: RefCell<HashMap<NodeId, ImageRequest>>,
     available: RefCell<HashMap<(String, Option<bool>), AvailableImage>>,
     lazy: RefCell<std::collections::HashSet<NodeId>>,
-    loads: Cell<usize>,
+    active: Cell<usize>,
+    waiting: RefCell<std::collections::VecDeque<PendingImage>>,
     sequence: Cell<usize>,
+}
+
+// Keep wide-gamut source samples for drawImage and patterns. The page
+// painter consumes sRGB, so its converted bitmap is also the cache key.
+// Hold that allocation for as long as its address identifies this source.
+struct WideSource {
+    display: std::sync::Arc<Pixmap>,
+    original: Pixmap,
+    space: ColorSpace,
+}
+
+fn png_source_space(bytes: &[u8]) -> Option<ColorSpace> {
+    use jxl_oxide::color::{ColourEncoding, ColourSpace, TransferFunction};
+    // Avoid a second decoder for untagged PNGs. Only inspect chunk headers
+    // before IDAT, and leave decompression and CRC validation to png.
+    let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    loop {
+        match chunks.get(4..8)? {
+            b"iCCP" => break,
+            b"IDAT" | b"IEND" => return None,
+            _ => {
+                let len = u32::from_be_bytes(chunks[..4].try_into().ok()?) as usize;
+                chunks = chunks.get(len.checked_add(12)?..)?;
+            }
+        }
+    }
+    let reader = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: 4 * 1024 * 1024,
+        },
+    )
+    .read_info()
+    .ok()?;
+    let info = reader.info();
+    if info.coding_independent_code_points.is_some() || info.srgb.is_some() {
+        return None;
+    }
+    let icc = info.icc_profile.as_deref()?;
+    let profile = jxl_oxide::ColorEncodingWithProfile::with_icc(icc).ok()?;
+    let ColourEncoding::Enum(enc) = profile.encoding() else {
+        return None;
+    };
+    if enc.colour_space != ColourSpace::Rgb || icc.get(20..24)? != b"XYZ " {
+        return None;
+    }
+    // Compare the D50-adapted colorants, not the media white point.
+    // ICC v2 display profiles may report the unadapted white point and
+    // omit the chromatic adaptation tag. Neither changes the PCS matrix.
+    let space = match enc.tf {
+        TransferFunction::Srgb => ColorSpace::DisplayP3,
+        TransferFunction::Linear if enc.is_srgb_gamut() => ColorSpace::SrgbLinear,
+        TransferFunction::Linear => ColorSpace::DisplayP3Linear,
+        // Adobe RGB uses gamma 563/256.
+        TransferFunction::Gamma { g, inverted: false } if g.abs_diff(21_992_188) < 160 => {
+            ColorSpace::A98Rgb
+        }
+        _ => return None,
+    };
+    let count = u32::from_be_bytes(icc.get(128..132)?.try_into().ok()?) as usize;
+    let tags = icc.get(132..)?.get(..count.checked_mul(12)?)?;
+    for (index, name) in [b"rXYZ", b"gXYZ", b"bXYZ"].into_iter().enumerate() {
+        let tag = tags.chunks_exact(12).find(|t| &t[..4] == name)?;
+        let offset = u32::from_be_bytes(tag[4..8].try_into().ok()?) as usize;
+        let data = icc.get(offset..)?.get(8..20)?;
+        let mut primary = [0.; 3];
+        primary[index] = 1.;
+        let xyz = canvas::convert_rgb(primary, space, ColorSpace::XyzD50);
+        for (component, expected) in data.chunks_exact(4).zip(xyz) {
+            let actual = i32::from_be_bytes(component.try_into().ok()?) as f32 / 65536.;
+            if (actual - expected).abs() > 0.001 {
+                return None;
+            }
+        }
+    }
+    Some(space)
 }
 
 fn decode_image(bytes: &[u8]) -> Option<Pixmap> {
     if let Some(svg) = crate::svg_raster::render(bytes, None) {
         return Some(svg);
+    }
+    // A negative SVG dimension is an invalid presentation attribute,
+    // not an invalid image. Retry such documents using their natural
+    // sizing information, preserving any valid axis and viewBox.
+    if bytes.starts_with(b"<svg")
+        && let Some(catpaw_paint::BackgroundImage::Vector {
+            width,
+            height,
+            ratio,
+            render,
+            ..
+        }) = crate::svg_raster::background(bytes)
+        && (width.is_none() || height.is_none())
+    {
+        let (w, h) = svg_natural_size(width, height, ratio, 1.);
+        if w > 0 && h > 0 && w <= 16384 && h <= 16384 && u64::from(w) * u64::from(h) <= 16_777_216 {
+            return render(w as f32, h as f32, w, h);
+        }
+        return None;
     }
     crate::raster_images::still(bytes, 16384)
 }
@@ -80,6 +179,13 @@ pub fn decode_blob(cx: &mut Cx<'_>, blob: ObjectId) -> Fallible<NodeId> {
     crate::element::set_attr(cx, node, "width", image.width().to_string())?;
     crate::element::set_attr(cx, node, "height", image.height().to_string())?;
     let mut canvas = Canvas2d::new(1, 1);
+    if let Some(space) = png_source_space(&bytes) {
+        // Keep the decoded samples in their source primaries. The bitmap
+        // snapshot uses a floating point P3 surface for Adobe RGB, whose
+        // gamut extends outside both unorm8 canvas color spaces.
+        canvas.raster_space = space;
+        canvas.float16 = space == ColorSpace::A98Rgb;
+    }
     canvas.replace_bitmap(image);
     cx.page
         .canvases
@@ -119,7 +225,6 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
         let cache = &cx.page.canvases;
         let serial = cache.sequence.get().wrapping_add(1);
         cache.sequence.set(serial);
-        cache.loads.set(cache.loads.get().saturating_add(1));
         cache.requests.borrow_mut().insert(
             node,
             ImageRequest {
@@ -127,8 +232,12 @@ pub fn external_image(cx: &mut Cx<'_>, url: &str, width: u32, height: u32) {
                 density,
                 serial,
                 done: true,
-                external_size: Some((width, height)),
+                external_size: Some((
+                    crate::corrected_size(width, density),
+                    crate::corrected_size(height, density),
+                )),
                 cross_origin: None,
+                policy: image_referrer_policy(cx.page, node),
                 network: false,
                 pixels: None,
                 preview: None,
@@ -166,8 +275,54 @@ pub(crate) fn update_picture(page: &PageState, parent: NodeId) {
     }
 }
 
+/// A same-origin document mirror has nodes in the caller's arena. Its
+/// requests and decoded pixels belong to the active child document.
+/// Check the source and the element path before reading that state.
+fn mirrored_image(page: &PageState, node: NodeId) -> Option<(Rc<PageState>, NodeId)> {
+    let document = {
+        let dom = page.dom.borrow();
+        let doc = dom.owner_document(node);
+        if doc == dom.document() {
+            return None;
+        }
+        doc
+    };
+    let owner = page.frames.document_owner(document)?;
+    let peer = crate::frames::peer_page(page, document)?;
+    if !page.frames.viewing_source(owner, &peer.dom) {
+        return None;
+    }
+    let view = page.dom.borrow();
+    let mut path = Vec::new();
+    let mut current = node;
+    while current != document {
+        let parent = view.parent(current)?;
+        let index = view.child_elements(parent).position(|el| el == current)?;
+        path.push((index, current));
+        current = parent;
+    }
+    let child = peer.dom.try_borrow().ok()?;
+    let mut id = child.document();
+    for (index, mirror) in path.into_iter().rev() {
+        id = child.child_elements(id).nth(index)?;
+        let (a, b) = (view.element(mirror)?, child.element(id)?);
+        if a.name != b.name || a.attrs != b.attrs {
+            return None;
+        }
+    }
+    drop(child);
+    Some((peer, id))
+}
+
+pub fn image_element_info(page: &PageState, node: NodeId) -> (u32, u32, bool, String) {
+    if let Some((peer, id)) = mirrored_image(page, node) {
+        return peer.canvases.natural_info(id);
+    }
+    page.canvases.natural_info(node)
+}
+
 pub fn image_dimensions(page: &PageState, node: NodeId) -> (u32, u32) {
-    let (width, height, ..) = page.canvases.image_info(node);
+    let (width, height, ..) = image_element_info(page, node);
     crate::layout::with_layout(page, |tree, dom| {
         if let Some(id) = tree.box_of(node) {
             let content = tree.content_box(id);
@@ -203,6 +358,16 @@ pub(crate) fn resume_lazy(page: &PageState) {
     }
 }
 
+// The HTML enumerated attribute is one keyword, unlike the list of
+// fallback policies accepted by the HTTP Referrer-Policy header.
+fn image_referrer_policy(page: &PageState, node: NodeId) -> web::ReferrerPolicy {
+    page.dom
+        .borrow()
+        .attr(node, "referrerpolicy")
+        .and_then(|value| crate::referrer::from_token(&value.to_ascii_lowercase()))
+        .unwrap_or(web::ReferrerPolicy::Empty)
+}
+
 fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     if !page.config.load_images {
         return;
@@ -220,6 +385,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         )
     };
     let cache = &page.canvases;
+    cache.document.get_or_init(|| Rc::downgrade(&page.dom));
     let was_deferred = cache.lazy.borrow_mut().remove(&node);
     let Some((src, density)) = selected else {
         if cache.requests.borrow_mut().remove(&node).is_some() {
@@ -267,13 +433,14 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         .borrow()
         .attr(node, "crossorigin")
         .map(|v| v.eq_ignore_ascii_case("use-credentials"));
+    let policy = image_referrer_policy(page, node);
     let same_request = cache.requests.borrow().get(&node).is_some_and(|r| {
-        r.url == url.as_str() && r.density == density && r.cross_origin == cross_origin
+        r.url == url.as_str()
+            && r.density == density
+            && r.cross_origin == cross_origin
+            && r.policy == policy
     });
     if !was_deferred && same_request {
-        return;
-    }
-    if cache.loads.get() >= 128 {
         return;
     }
     let available = cache
@@ -289,9 +456,6 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         .attr(node, "loading")
         .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
     let defer = lazy && !cached && !resuming && !page.config.sandbox_scripts;
-    if !defer {
-        cache.loads.set(cache.loads.get() + 1);
-    }
     let serial = if same_request && was_deferred {
         cache.image_serial(node)
     } else {
@@ -308,6 +472,7 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
             serial,
             external_size: None,
             cross_origin,
+            policy,
             network,
             origin_clean: available.as_ref().is_some_and(|v| v.clean) || !network,
             pixels: available.map(|v| v.pixels),
@@ -322,6 +487,65 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     let blocking = !lazy;
     if blocking {
         crate::scripting::block_load(page);
+    }
+    let request = PendingImage {
+        node,
+        serial,
+        url,
+        blocking,
+        cross_origin,
+        policy,
+    };
+    if !cached && cache.active.get() >= MAX_ACTIVE_IMAGES {
+        cache.waiting.borrow_mut().push_back(request);
+    } else {
+        start_image(page, request, cached);
+    }
+}
+
+// Limit concurrent fetches, not the number of image elements over a
+// document's lifetime. Queued eager requests already hold a load blocker.
+const MAX_ACTIVE_IMAGES: usize = 128;
+
+struct PendingImage {
+    node: NodeId,
+    serial: usize,
+    url: url::Url,
+    blocking: bool,
+    cross_origin: Option<bool>,
+    policy: web::ReferrerPolicy,
+}
+
+fn resume_images(page: &PageState) {
+    let cache = &page.canvases;
+    while cache.active.get() < MAX_ACTIVE_IMAGES {
+        let Some(request) = cache.waiting.borrow_mut().pop_front() else {
+            break;
+        };
+        if cache.image_serial(request.node) != request.serial
+            || !page.dom.borrow().contains(request.node)
+        {
+            if request.blocking {
+                crate::scripting::unblock_load(page);
+            }
+            continue;
+        }
+        start_image(page, request, false);
+    }
+}
+
+fn start_image(page: &PageState, request: PendingImage, cached: bool) {
+    let PendingImage {
+        node,
+        serial,
+        url,
+        blocking,
+        cross_origin,
+        policy,
+    } = request;
+    if !cached {
+        let active = &page.canvases.active;
+        active.set(active.get() + 1);
     }
     let finish = move |cx: &mut Cx<'_>, url: &str| {
         let cache = &cx.page.canvases;
@@ -349,6 +573,10 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
                 false,
             );
         }
+        if !cached {
+            cache.active.set(cache.active.get() - 1);
+            resume_images(cx.page);
+        }
         if blocking {
             crate::scripting::unblock_load(cx.page);
         }
@@ -357,14 +585,8 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
         event_loop::queue_task(page, "cached image", move |cx| finish(cx, url.as_str()));
         return;
     }
-    if network {
+    if matches!(url.scheme(), "http" | "https") {
         let selected = url.to_string();
-        let policy = page
-            .dom
-            .borrow()
-            .attr(node, "referrerpolicy")
-            .and_then(crate::referrer::from_header)
-            .unwrap_or(web::ReferrerPolicy::Empty);
         let candidate_list = {
             let dom = page.dom.borrow();
             dom.attr(node, "srcset")
@@ -438,25 +660,79 @@ fn select_image(page: &PageState, node: NodeId, resuming: bool) {
     }
 }
 
+// CSS Images, default sizing algorithm. Only natural dimensions are
+// density-corrected. Missing axes use the default object size, or the
+// largest rectangle of the given ratio contained by that size.
+fn svg_natural_size(
+    width: Option<f32>,
+    height: Option<f32>,
+    ratio: Option<f32>,
+    density: f32,
+) -> (u32, u32) {
+    let scale = if density > 0. { density } else { 1. };
+    let w = width.map(|n| n / scale);
+    let h = height.map(|n| n / scale);
+    let (w, h) = match (w, h, ratio) {
+        (Some(w), None, Some(r)) => (w, w / r),
+        (None, Some(h), Some(r)) => (h * r, h),
+        (None, None, Some(r)) => ((150. * r).min(300.), (300. / r).min(150.)),
+        _ => (w.unwrap_or(300.), h.unwrap_or(150.)),
+    };
+    (w.round() as u32, h.round() as u32)
+}
+
 impl Canvases {
     // A valid SVG whose intrinsic size has a zero axis has no pixmap.
     // Keep its dimensions and load state distinct from a broken image.
     fn record_empty_vector(&self, node: NodeId, serial: usize, bytes: &[u8], clean: bool) {
-        if let Some(catpaw_paint::BackgroundImage::Vector { width, height, .. }) =
-            crate::svg_raster::background(bytes)
+        if let Some(catpaw_paint::BackgroundImage::Vector {
+            width,
+            height,
+            ratio,
+            ..
+        }) = crate::svg_raster::background(bytes)
             && (width == Some(0.) || height == Some(0.))
             && let Some(request) = self.requests.borrow_mut().get_mut(&node)
             && request.serial == serial
         {
-            request.external_size = Some((
-                width.unwrap_or_default().ceil() as u32,
-                height.unwrap_or_default().ceil() as u32,
-            ));
+            request.external_size = Some(svg_natural_size(width, height, ratio, request.density));
             request.origin_clean = clean;
         }
     }
 
+    /// Layout currently accepts just a pair of dimensions and derives a
+    /// ratio from it. For SVG without a natural ratio, resolve independent
+    /// absolute HTML dimensions before handing it that pair. A specified
+    /// width must not scale the fallback height, or vice versa.
     pub fn image_info(&self, el: NodeId) -> (u32, u32, bool, String) {
+        let (mut w, mut h, done, url) = self.natural_info(el);
+        if done
+            && self.vector_for(el).is_some_and(|image| {
+                matches!(
+                    image.0,
+                    catpaw_paint::BackgroundImage::Vector { ratio: None, .. }
+                )
+            })
+            && let Some(document) = self.document.get().and_then(std::rc::Weak::upgrade)
+            && let Ok(dom) = document.try_borrow()
+        {
+            let absolute = |name| {
+                let raw = dom
+                    .attr(el, name)?
+                    .trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+                let end = raw.bytes().take_while(u8::is_ascii_digit).count();
+                if !matches!(raw[end..].trim(), "" | "px") {
+                    return None;
+                }
+                raw[..end].parse::<u32>().ok().filter(|&v| v > 0)
+            };
+            w = absolute("width").unwrap_or(w);
+            h = absolute("height").unwrap_or(h);
+        }
+        (w, h, done, url)
+    }
+
+    fn natural_info(&self, el: NodeId) -> (u32, u32, bool, String) {
         let requests = self.requests.borrow();
         let Some(r) = requests.get(&el) else {
             return (0, 0, true, String::new());
@@ -464,7 +740,18 @@ impl Canvases {
         let corrected = |v| crate::corrected_size(v, r.density);
         let current = if r.done { r.url.clone() } else { String::new() };
         if let Some((w, h)) = r.external_size {
-            (corrected(w), corrected(h), true, current)
+            (w, h, true, current)
+        } else if r.origin_clean
+            && (!r.network || r.pixels.is_some())
+            && let Some(catpaw_paint::BackgroundImage::Vector {
+                width,
+                height,
+                ratio,
+                ..
+            }) = self.vectors.borrow().get(&r.url)
+        {
+            let (w, h) = svg_natural_size(*width, *height, *ratio, r.density);
+            (w, h, r.done, current)
         } else if let Some(p) = self.image_for(el) {
             (corrected(p.width()), corrected(p.height()), r.done, current)
         } else {
@@ -528,9 +815,28 @@ impl Canvases {
                 .insert(std::sync::Arc::as_ptr(&image) as usize, sequence);
             return Some((image, total));
         }
-        let pixels = std::sync::Arc::new(decode_image(bytes)?);
-        let total = used.checked_add(pixels.data().len())?;
-        (total <= crate::raster_images::IMAGE_BYTES).then_some((pixels, total))
+        let mut pixels = decode_image(bytes)?;
+        let len = pixels.data().len();
+        if len > free {
+            return None;
+        }
+        if let Some(space) = png_source_space(bytes) {
+            let original = (len <= free / 2).then(|| pixels.clone());
+            canvas::convert_pixmap(&mut pixels, space, ColorSpace::Srgb);
+            if let Some(original) = original {
+                let display = std::sync::Arc::new(pixels);
+                self.wide_sources.borrow_mut().insert(
+                    std::sync::Arc::as_ptr(&display) as usize,
+                    WideSource {
+                        display: display.clone(),
+                        original,
+                        space,
+                    },
+                );
+                return Some((display, used + 2 * len));
+            }
+        }
+        Some((std::sync::Arc::new(pixels), used + len))
     }
 
     pub fn image(&self, url: &str) -> Option<std::sync::Arc<Pixmap>> {
@@ -542,7 +848,7 @@ impl Canvases {
     pub fn vector_for(&self, node: NodeId) -> Option<(catpaw_paint::BackgroundImage, f32)> {
         let requests = self.requests.borrow();
         let request = requests.get(&node)?;
-        if !request.origin_clean {
+        if !request.origin_clean || (request.network && request.pixels.is_none()) {
             return None;
         }
         Some((self.vector(&request.url)?, request.density))
@@ -562,7 +868,7 @@ impl Canvases {
             .borrow()
             .get(&node)
             .map_or(Space::Srgb, |v| match v.borrow().raster_space {
-                ColorSpace::DisplayP3 => Space::DisplayP3,
+                ColorSpace::DisplayP3 | ColorSpace::A98Rgb => Space::DisplayP3,
                 ColorSpace::DisplayP3Linear => Space::DisplayP3Linear,
                 ColorSpace::SrgbLinear => Space::SrgbLinear,
                 _ => Space::Srgb,
@@ -913,6 +1219,39 @@ fn style_from(cx: &Cx<'_>, value: &web::StringOrCanvasGradientOrCanvasPattern) -
     }
 }
 
+// The presentation pixmap of a float16 canvas is already clipped to its
+// own gamut. Convert the straight-alpha samples before clipping to the
+// destination gamut. Work a row at a time to bound scratch storage.
+fn snapshot_pixels(bitmap: &Canvas2d, dest: ColorSpace) -> Pixmap {
+    if bitmap.float16
+        && bitmap.raster_space != dest
+        && let Some(first) = bitmap.half_data(0, 0, bitmap.width(), 1)
+    {
+        let mut pixels = bitmap.pixmap().clone();
+        let rows = std::iter::once(first).chain(
+            (1..bitmap.height()).filter_map(|y| bitmap.half_data(0, y as i32, bitmap.width(), 1)),
+        );
+        for (row, source) in pixels
+            .pixels_mut()
+            .chunks_exact_mut(bitmap.width() as usize)
+            .zip(rows)
+        {
+            let rgba = convert_image_data(
+                source,
+                (bitmap.raster_space, Format::RgbaFloat16),
+                (dest, Format::RgbaUnorm8),
+            );
+            for (pixel, p) in row.iter_mut().zip(rgba.chunks_exact(4)) {
+                *pixel = catpaw_paint::tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3])
+                    .premultiply();
+            }
+        }
+        pixels
+    } else {
+        bitmap.snapshot_in(dest).into_owned()
+    }
+}
+
 fn canvas_source(
     cx: &mut Cx<'_>,
     this: ObjectId,
@@ -937,7 +1276,7 @@ fn canvas_source(
             readable(&bitmap.borrow())?;
             let bitmap = bitmap.borrow();
             Ok(Some((
-                bitmap.snapshot_in(dest).into_owned(),
+                snapshot_pixels(&bitmap, dest),
                 bitmap.origin_clean,
                 if wide {
                     bitmap.float_snapshot(dest)
@@ -970,7 +1309,21 @@ fn canvas_source(
                     "The source image could not be decoded",
                 ));
             }
-            Ok(source.map(|p| in_dest((p.as_ref().clone(), clean))))
+            Ok(source.map(|p| {
+                if dest != ColorSpace::Srgb
+                    && let Some(wide) = images
+                        .wide_sources
+                        .borrow()
+                        .get(&(std::sync::Arc::as_ptr(&p) as usize))
+                {
+                    debug_assert!(std::sync::Arc::ptr_eq(&wide.display, &p));
+                    let mut pixels = wide.original.clone();
+                    canvas::convert_pixmap(&mut pixels, wide.space, dest);
+                    (pixels, clean, None)
+                } else {
+                    in_dest((p.as_ref().clone(), clean))
+                }
+            }))
         }
         _ => Ok(None),
     }

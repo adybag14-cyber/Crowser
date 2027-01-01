@@ -220,6 +220,62 @@ pub(crate) fn is_disabled(dom: &Dom, el: NodeId) -> bool {
     dom.attr(el, "disabled").is_some() || dom.disabled_by_fieldset(el) || dom.disabled_by_group(el)
 }
 
+impl PageState {
+    /// Validate showPicker in spec order, before consuming activation.
+    /// Headless controls have no platform picker UI.
+    pub fn show_picker(&self, el: NodeId) -> Fallible<()> {
+        let (select, exempt) = {
+            let dom = self.dom.borrow();
+            let select = dom.is_html_element(el, "select");
+            let kind = dom
+                .attr(el, "type")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if is_disabled(&dom, el)
+                || (!select
+                    && dom.attr(el, "readonly").is_some()
+                    && readonly_applies("input", &kind))
+            {
+                return Err(Exception::invalid_state("The control is not mutable"));
+            }
+            (select, !select && matches!(kind.as_str(), "file" | "color"))
+        };
+        if !exempt
+            && let Some(top) = self.frames.top()
+            && self.frames.id() != Some(top)
+            && !self
+                .frames
+                .tree()
+                .borrow()
+                .active_document(top)
+                .is_some_and(|root| {
+                    !self.config.sandbox_origin
+                        && self.storage_origin().is_some()
+                        && self.storage_origin() == root.storage_origin()
+                })
+        {
+            return Err(Exception::dom(
+                "SecurityError",
+                "Cross-origin picker request",
+            ));
+        }
+        if !self.has_transient_activation() {
+            return Err(Exception::dom(
+                "NotAllowedError",
+                "A user gesture is required",
+            ));
+        }
+        if select && !crate::layout::with_layout(self, |tree, _| tree.box_of(el).is_some()) {
+            return Err(Exception::dom(
+                "NotSupportedError",
+                "The select is not rendered",
+            ));
+        }
+        self.consume_user_activation();
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------- options
 
 /// The options of a select, in tree order (those in `optgroup`s too).

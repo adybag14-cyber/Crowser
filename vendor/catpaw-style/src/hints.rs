@@ -4,8 +4,16 @@
 use catpaw_dom::{Dom, NodeId, ns};
 use std::fmt::Write;
 
-fn length(s: &str, percent: bool) -> Option<String> {
-    let s = s.trim_start();
+// Pixel lengths parse a non-negative integer, including a leading plus
+// or negative zero. Dimensions instead accept fractions and percentages.
+fn pixel_length(s: &str) -> Option<String> {
+    catpaw_dom::parse_integer(s)
+        .filter(|&n| n >= 0)
+        .map(|n| format!("{n}px"))
+}
+
+fn dimension(s: &str) -> Option<String> {
+    let s = s.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
     if !s.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
@@ -18,11 +26,7 @@ fn length(s: &str, percent: bool) -> Option<String> {
     if !number.is_finite() {
         return None;
     }
-    let unit = if percent && s[end..].starts_with('%') {
-        "%"
-    } else {
-        "px"
-    };
+    let unit = if s[end..].starts_with('%') { "%" } else { "px" };
     Some(format!("{number}{unit}"))
 }
 
@@ -46,12 +50,42 @@ fn color(value: &str) -> Option<String> {
     ))
 }
 
+fn svg_length(n: svgtypes::Length) -> String {
+    use svgtypes::LengthUnit;
+    let unit = match n.unit {
+        LengthUnit::None | LengthUnit::Px => "px",
+        LengthUnit::Percent => "%",
+        LengthUnit::Em => "em",
+        LengthUnit::Ex => "ex",
+        LengthUnit::In => "in",
+        LengthUnit::Cm => "cm",
+        LengthUnit::Mm => "mm",
+        LengthUnit::Pt => "pt",
+        LengthUnit::Pc => "pc",
+    };
+    format!("{}{unit}", n.number)
+}
+
 // SVG transform attributes use bare degrees and user units, and allow
 // rotations about an explicit point. Parse their grammar before passing
 // the equivalent matrix through the normal CSS cascade.
 fn svg_hints(el: &catpaw_dom::ElementData) -> String {
     use svgtypes::{LengthUnit, Transform, TransformOrigin};
     let mut css = String::new();
+    // On an SVG viewport, geometry attributes participate in the CSS
+    // cascade. Keep percentages unresolved until layout has a containing box.
+    if &*el.name.local == "svg" {
+        for property in ["width", "height"] {
+            if let Some(size) = el
+                .attr(property)
+                .and_then(|v| v.trim().parse::<svgtypes::Length>().ok())
+                && size.number.is_finite()
+                && size.number >= 0.
+            {
+                let _ = write!(css, "{property}:{};", svg_length(size));
+            }
+        }
+    }
     // These presentation attributes are inherited. Let Stylo handle the
     // keywords and cascade (including overrides of pointer-events="none").
     for key in ["pointer-events", "visibility", "display", "fill-rule"] {
@@ -162,26 +196,12 @@ fn svg_hints(el: &catpaw_dom::ElementData) -> String {
         .attr("transform-origin")
         .and_then(|v| v.trim().parse::<TransformOrigin>().ok())
     {
-        let css_length = |n: svgtypes::Length| {
-            let unit = match n.unit {
-                LengthUnit::None | LengthUnit::Px => "px",
-                LengthUnit::Percent => "%",
-                LengthUnit::Em => "em",
-                LengthUnit::Ex => "ex",
-                LengthUnit::In => "in",
-                LengthUnit::Cm => "cm",
-                LengthUnit::Mm => "mm",
-                LengthUnit::Pt => "pt",
-                LengthUnit::Pc => "pc",
-            };
-            format!("{}{unit}", n.number)
-        };
         let _ = write!(
             css,
             "transform-origin:{} {} {};",
-            css_length(o.x_offset),
-            css_length(o.y_offset),
-            css_length(o.z_offset)
+            svg_length(o.x_offset),
+            svg_length(o.y_offset),
+            svg_length(o.z_offset)
         );
     }
     css
@@ -217,25 +237,82 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
         }
     } else if (matches!(tag, "img" | "video")
         || (tag == "input" && attr("type").is_some_and(|s| s.eq_ignore_ascii_case("image"))))
-        && let Some(w) = attr("width").and_then(|s| length(s, true))
-        && let Some(h) = attr("height").and_then(|s| length(s, true))
+        && let Some(w) = attr("width").and_then(dimension)
+        && let Some(h) = attr("height").and_then(dimension)
         && let (Some(w), Some(h)) = (w.strip_suffix("px"), h.strip_suffix("px"))
     {
         let _ = write!(out, "aspect-ratio:auto {w} / {h};");
     }
-    if replaced || table_part || tag == "hr" {
-        for property in ["width", "height"] {
-            if let Some(value) = attr(property).and_then(|v| length(v, true)) {
-                if (value == "0px" || value == "0%") && table_part {
-                    continue;
-                }
-                if tag == "input"
-                    && !attr("type").is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
-                {
-                    continue;
-                }
-                let _ = write!(out, "{property}:{value};");
+    let image_input =
+        tag == "input" && attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image"));
+    let dimensions: &[&str] = match tag {
+        "hr" | "col" | "colgroup" => &["width"],
+        "tr" | "thead" | "tbody" | "tfoot" => &["height"],
+        "img" | "video" | "iframe" | "object" | "embed" | "marquee" | "td" | "th" | "table" => {
+            &["width", "height"]
+        }
+        _ if image_input => &["width", "height"],
+        _ => &[],
+    };
+    for &property in dimensions {
+        if let Some(value) = attr(property).and_then(dimension) {
+            let ignore_zero = matches!(tag, "td" | "th") || (tag == "table" && property == "width");
+            if ignore_zero && matches!(value.as_str(), "0px" | "0%") {
+                continue;
             }
+            let _ = write!(out, "{property}:{value};");
+        }
+    }
+    if (matches!(tag, "img" | "object") || image_input)
+        && let Some(border) = attr("border")
+            .and_then(catpaw_dom::parse_integer)
+            .filter(|&n| n > 0)
+    {
+        let _ = write!(out, "border-width:{border}px;border-style:solid;");
+    }
+    if tag == "iframe"
+        && attr("frameborder").is_some_and(|s| catpaw_dom::parse_integer(s).unwrap_or(0) == 0)
+    {
+        out.push_str("border-width:0;");
+    }
+    if matches!(tag, "ol" | "li" | "ul")
+        && let Some(kind) = attr("type")
+    {
+        let marker = match kind {
+            "1" if tag != "ul" => Some("decimal"),
+            "A" if tag != "ul" => Some("upper-alpha"),
+            "a" if tag != "ul" => Some("lower-alpha"),
+            "I" if tag != "ul" => Some("upper-roman"),
+            "i" if tag != "ul" => Some("lower-roman"),
+            _ if tag != "ol" => ["disc", "circle", "square", "none"]
+                .into_iter()
+                .find(|v| v.eq_ignore_ascii_case(kind)),
+            _ => None,
+        };
+        if let Some(marker) = marker {
+            let _ = write!(out, "list-style-type:{marker};");
+        }
+    }
+    if tag == "li"
+        && let Some(n) = attr("value").and_then(catpaw_dom::parse_integer)
+    {
+        let _ = write!(out, "counter-set:list-item {n};");
+    }
+    if tag == "ol" {
+        let start = attr("start").and_then(catpaw_dom::parse_integer);
+        match (attr("reversed").is_some(), start) {
+            (true, Some(n)) => {
+                let _ = write!(
+                    out,
+                    "counter-reset:reversed(list-item) {};",
+                    n.saturating_add(1)
+                );
+            }
+            (true, None) => out.push_str("counter-reset:reversed(list-item);"),
+            (false, Some(n)) => {
+                let _ = write!(out, "counter-reset:list-item {};", n.saturating_sub(1));
+            }
+            (false, None) => {}
         }
     }
     if (table_part || tag == "body")
@@ -321,11 +398,11 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
             let _ = write!(out, "vertical-align:{align};");
         }
         if tag == "table" {
-            if let Some(spacing) = attr("cellspacing").and_then(|v| length(v, false)) {
+            if let Some(spacing) = attr("cellspacing").and_then(pixel_length) {
                 let _ = write!(out, "border-spacing:{spacing};");
             }
             if let Some(value) = attr("border") {
-                let width = length(value, false).unwrap_or_else(|| "1px".into());
+                let width = pixel_length(value).unwrap_or_else(|| "1px".into());
                 let _ = write!(out, "border-width:{width};border-style:outset;");
             }
         }
@@ -337,29 +414,39 @@ pub(crate) fn declarations(dom: &Dom, id: NodeId) -> String {
                 .ancestors(id)
                 .find(|&el| dom.is_html_element(el, "table"))
             {
-                if let Some(padding) = dom
-                    .attr(table, "cellpadding")
-                    .and_then(|v| length(v, false))
-                {
+                if let Some(padding) = dom.attr(table, "cellpadding").and_then(pixel_length) {
                     let _ = write!(out, "padding:{padding};");
                 }
                 if let Some(border) = dom.attr(table, "border")
-                    && length(border, false).as_deref() != Some("0px")
+                    && pixel_length(border).as_deref() != Some("0px")
                 {
                     out.push_str("border:1px inset;");
                 }
             }
         }
     }
-    if tag == "body" || replaced {
-        for (attr_name, axis) in if tag == "body" {
-            [("marginwidth", "inline"), ("marginheight", "block")]
+    if tag == "body" || matches!(tag, "img" | "object" | "embed" | "marquee") || image_input {
+        // These are physical margins, even in a vertical writing mode.
+        let (horizontal, vertical) = if tag == "body" {
+            (
+                attr("marginwidth")
+                    .or_else(|| attr("leftmargin"))
+                    .and_then(pixel_length),
+                attr("marginheight")
+                    .or_else(|| attr("topmargin"))
+                    .and_then(pixel_length),
+            )
         } else {
-            [("hspace", "inline"), ("vspace", "block")]
-        } {
-            if let Some(value) = attr(attr_name).and_then(|s| length(s, false)) {
-                let _ = write!(out, "margin-{axis}:{value};");
-            }
+            (
+                attr("hspace").and_then(dimension),
+                attr("vspace").and_then(dimension),
+            )
+        };
+        if let Some(value) = horizontal {
+            let _ = write!(out, "margin-left:{value};margin-right:{value};");
+        }
+        if let Some(value) = vertical {
+            let _ = write!(out, "margin-top:{value};margin-bottom:{value};");
         }
     }
     if tag == "br"

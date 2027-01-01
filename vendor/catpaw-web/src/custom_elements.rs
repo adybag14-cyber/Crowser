@@ -264,6 +264,17 @@ pub(crate) fn copy_associations(
     copy: NodeId,
     override_scope: Option<Scope>,
 ) {
+    // A shallow clone copies the attributes but, unlike clone_subtree,
+    // doesn't copy the internal is value. Preserve it before looking up
+    // the registry and queuing upgrades, even for the global registry.
+    let mut dom = page.dom.borrow_mut();
+    if dom.element(copy).is_some_and(|el| el.is_value.is_none())
+        && let Some(is) = dom.element(original).and_then(|el| el.is_value.as_deref())
+    {
+        let is = is.to_owned();
+        dom.set_is_value(copy, Some(is));
+    }
+    drop(dom);
     copy_associations_inner(page, original, copy, override_scope, false)
 }
 

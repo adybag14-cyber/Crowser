@@ -239,7 +239,7 @@ impl web::DataTransferImpl for Web {
 
 /// Whether an element is draggable (the `draggable` IDL attribute): as its
 /// `draggable` attribute says, else when it is an image or a link.
-fn is_draggable(dom: &Dom, el: NodeId) -> bool {
+pub fn is_draggable(dom: &Dom, el: NodeId) -> bool {
     let Some(data) = dom.element(el).filter(|data| data.is_html()) else {
         return false;
     };

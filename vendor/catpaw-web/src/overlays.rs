@@ -333,6 +333,20 @@ fn check_popover(dom: &Dom, el: NodeId) -> Fallible<&'static str> {
     Ok(mode)
 }
 
+/// hidePopover checks the attribute before visibility. A hidden popover
+/// needs no further validation, including after removal from the tree.
+pub fn hide_popover(cx: &mut Cx<'_>, el: NodeId) -> Fallible<()> {
+    node::check(cx, el)?;
+    if popover(&cx.dom(), el).is_none() {
+        return Err(Exception::dom(
+            "NotSupportedError",
+            "Missing popover attribute",
+        ));
+    }
+    hide(cx, el, true, None);
+    Ok(())
+}
+
 pub fn toggle(
     cx: &mut Cx<'_>,
     el: NodeId,

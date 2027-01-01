@@ -13,7 +13,141 @@ fn source(value: &JsValue, ctx: &mut Context) -> JsResult<Option<NodeId>> {
     }
 }
 
+/// Additional native reflectors share the per-interface installation hook
+/// with popover and command attributes. No script is evaluated at startup.
+fn install_reflectors(ctx: &Context, proto: &JsObject, iface: I) {
+    use catpaw_web::reflect;
+    let attributes: &[(&'static str, &'static str)] = match iface {
+        I::HTMLElement => &[
+            ("draggable", "draggable"),
+            ("enterKeyHint", "enterkeyhint"),
+            ("inputMode", "inputmode"),
+        ],
+        I::HTMLAnchorElement | I::HTMLAreaElement => &[("referrerPolicy", "referrerpolicy")],
+        I::HTMLTableCellElement => &[("scope", "scope")],
+        I::HTMLLinkElement => &[("as", "as")],
+        I::HTMLCanvasElement => &[("content", "content")],
+        I::Document => &[
+            ("fgColor", "text"),
+            ("bgColor", "bgcolor"),
+            ("linkColor", "link"),
+            ("alinkColor", "alink"),
+            ("vlinkColor", "vlink"),
+        ],
+        _ => return,
+    };
+    for &(key, attr) in attributes {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            if iface == I::Document {
+                let value = with_cx(ctx, |cx| match reflect::color_body(cx, node) {
+                    Some(body) => reflect::get_string(cx, body, attr),
+                    None => Ok(String::new()),
+                });
+                return ret(value, ctx);
+            }
+            if attr == "draggable" {
+                return with_cx(ctx, |cx| reflect::is_draggable(&cx.dom(), node)).into_js(ctx);
+            }
+            with_cx(ctx, |cx| reflect::limited_string(cx, node, attr)).into_js(ctx)
+        });
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            let input = arg(args, 0);
+            with_ce_reactions(ctx, |ctx| {
+                let value = if iface == I::Document {
+                    string_from_js_null_empty(input, ctx)?
+                } else if attr == "draggable" {
+                    input.to_boolean().to_string()
+                } else {
+                    string_from_js(input, ctx)?
+                };
+                let result = with_cx(ctx, |cx| {
+                    let element = if iface == I::Document {
+                        let Some(body) = reflect::color_body(cx, node) else {
+                            return Ok(());
+                        };
+                        body
+                    } else {
+                        node
+                    };
+                    reflect::set_string(cx, element, attr, value)
+                });
+                ret(result, ctx)
+            })
+        });
+        proto.insert_property(
+            JsString::from(key),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, &format!("get {key}"), 0, false))
+                .set(function(ctx, set, &format!("set {key}"), 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+}
+
 pub(super) fn install(ctx: &Context, proto: &JsObject, iface: I) {
+    if iface == I::HTMLFrameElement {
+        // Frames share the iframe child navigable and same-origin checks.
+        use catpaw_web::{Web, generated::HTMLIFrameElementImpl};
+        define_attr(
+            ctx,
+            proto,
+            &AttrDef {
+                name: "contentDocument",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLFrameElement, ctx)?;
+                    let result = with_cx(ctx, |cx| Web::content_document(cx, node));
+                    ret(result, ctx)
+                },
+            },
+        );
+        define_attr(
+            ctx,
+            proto,
+            &AttrDef {
+                name: "contentWindow",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLFrameElement, ctx)?;
+                    let result = with_cx(ctx, |cx| Web::content_window(cx, node));
+                    ret(result, ctx)
+                },
+            },
+        );
+        return;
+    }
+    if iface == I::HTMLImageElement {
+        for key in ["currentSrc", "naturalWidth", "naturalHeight", "complete"] {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let node = this_node(this, I::HTMLImageElement, ctx)?;
+                let (width, height, done, url) =
+                    catpaw_web::canvas::image_element_info(&runtime(ctx).page, node);
+                match key {
+                    "naturalWidth" => width.into_js(ctx),
+                    "naturalHeight" => height.into_js(ctx),
+                    "complete" => done.into_js(ctx),
+                    _ => url.into_js(ctx),
+                }
+            });
+            proto.insert_property(
+                JsString::from(key),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, &format!("get {key}"), 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+        return;
+    }
+    if iface == I::Navigator {
+        return navigation::install_protocol_handlers(ctx, proto);
+    }
+    install_reflectors(ctx, proto, iface);
     let (methods, attrs): (&[&'static str], &[&'static str]) = match iface {
         I::HTMLDialogElement => (
             &["show", "showModal", "requestClose", "close"],
@@ -31,7 +165,11 @@ pub(super) fn install(ctx: &Context, proto: &JsObject, iface: I) {
                 "commandForElement",
             ],
         ),
-        I::HTMLInputElement => (&[], &["popoverTargetElement", "popoverTargetAction"]),
+        I::HTMLInputElement => (
+            &["showPicker"],
+            &["popoverTargetElement", "popoverTargetAction"],
+        ),
+        I::HTMLSelectElement => (&["showPicker"], &[]),
         _ => return,
     };
     for &key in methods {
@@ -39,6 +177,7 @@ pub(super) fn install(ctx: &Context, proto: &JsObject, iface: I) {
             let el = this_node(this, iface, ctx)?;
             let arg0 = arg(args, 0);
             match key {
+                "showPicker" => ret(runtime(ctx).page.show_picker(el), ctx),
                 "show" | "showModal" => {
                     let result =
                         with_cx(ctx, |cx| overlays::show(cx, el, key == "showModal", None));
@@ -55,9 +194,12 @@ pub(super) fn install(ctx: &Context, proto: &JsObject, iface: I) {
                     });
                     Ok(JsValue::undefined())
                 }
+                "hidePopover" => {
+                    let result = with_cx(ctx, |cx| overlays::hide_popover(cx, el));
+                    ret(result, ctx)
+                }
                 _ => {
                     let (force, invoker) = match (key, arg0.as_object()) {
-                        ("hidePopover", _) => (Some(false), None),
                         (_, Some(obj)) => {
                             let force = if key == "showPopover" {
                                 Some(true)

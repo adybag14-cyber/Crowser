@@ -13,6 +13,27 @@ pub(super) const NAMES: &[&str] = &[
     "NavigationPrecommitController",
 ];
 
+pub(super) fn install_protocol_handlers(ctx: &Context, proto: &JsObject) {
+    if !runtime(ctx).page.protocol_handlers_exposed() {
+        return;
+    }
+    for name in ["registerProtocolHandler", "unregisterProtocolHandler"] {
+        let method = NativeFunction::from_copy_closure(|this, args, ctx| {
+            this_object(this, I::Navigator, ctx)?;
+            if args.len() < 2 {
+                return Err(type_error("A scheme and a URL are required"));
+            }
+            let scheme = string_from_js(&args[0], ctx)?;
+            let url = string_from_js(&args[1], ctx)?;
+            ret(runtime(ctx).page.protocol_handler(&scheme, &url), ctx)
+        });
+        proto.insert_property(
+            JsString::from(name),
+            method_descriptor(function(ctx, method, name, 2, false)),
+        );
+    }
+}
+
 pub(super) fn install(ctx: &mut Context) {
     let getter =
         NativeFunction::from_copy_closure(|_, _, ctx| api(ctx)?.get(js_string!("navigation"), ctx));
