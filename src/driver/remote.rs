@@ -274,6 +274,26 @@ pub(super) fn matching_links(
 }
 
 pub(super) fn read_element(b: &mut Browser, node: NodeId, expression: &str) -> Result<V> {
+    // The enabled endpoint also accounts for inherited disabledness. The
+    // reflected disabled property only describes the element's own attribute.
+    if expression == "!el.disabled" {
+        return Ok(b.tab()?.with_frame_dom(|dom| {
+            let tag = crate::read::tag(dom, node);
+            let disabled = match tag {
+                "option" | "optgroup" => {
+                    std::iter::once(node).chain(dom.ancestors(node)).any(|n| {
+                        matches!(crate::read::tag(dom, n), "option" | "optgroup" | "select")
+                            && (dom.attr(n, "disabled").is_some() || dom.disabled_by_fieldset(n))
+                    })
+                }
+                "input" | "textarea" | "button" | "select" | "fieldset" => {
+                    dom.attr(node, "disabled").is_some() || dom.disabled_by_fieldset(node)
+                }
+                _ => false,
+            };
+            V::Bool(!disabled)
+        }));
+    }
     let source = format!("const el=arguments[0];return ({expression})");
     call(b, &source, vec![Value::Node(node)], false, None)
 }

@@ -35,6 +35,7 @@ impl Preload {
 }
 
 pub(in crate::driver) fn initialize(b: &mut Browser) {
+    b.config.observe_http = true;
     if b.config.inspector_start.is_none() {
         boa_engine::Script::register_host_expression(Some("crowser:inspector"), MAPPER);
         b.config.inspector_start = Some(Arc::new(catpaw_engine::page::InspectorStartup {
