@@ -26,20 +26,97 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
     let vm = &mut *run.vm;
     let frame = vm.frames.last_mut()?;
     let stack = &mut vm.stack.stack;
+    if let Some(top) = run.stack.last_mut()
+        && matches!(op, O::PutLexicalValue | O::DefVar | O::DefInitVar)
+    {
+        let scope = top.scope.as_mut()?;
+        let [a, b, ..] = operands.to_le_bytes().map(usize::from);
+        let rp = top.rp as usize;
+        let binding = &top.code.bindings[if op == O::DefVar { a } else { b }];
+        let global = frame.realm.environment();
+        match op {
+            O::PutLexicalValue => scope.put_lexical_value(
+                binding.scope(),
+                binding.binding_index(),
+                stack[rp + a].clone(),
+                global,
+            ),
+            O::DefVar => scope.put_value_if_uninitialized(
+                binding.scope(),
+                binding.binding_index(),
+                JsValue::undefined(),
+                global,
+            ),
+            _ => Context::resolve_environment(scope, global, binding)?
+                .set(binding.binding_index(), stack[rp + a].clone()),
+        }
+        return Some(stack.as_mut_ptr().wrapping_add(rp).addr());
+    }
+    if let Some(top) = run.stack.last_mut()
+        && matches!(
+            op,
+            O::GetName
+                | O::GetNameOrUndefined
+                | O::GetNameAndLocator
+                | O::GetLocator
+                | O::SetNameByLocator
+                | O::SetName
+                | O::PushBinding
+        )
+        && !(op == O::GetNameOrUndefined
+            && top.code.bindings[operands.to_le_bytes()[1] as usize].is_global())
+    {
+        let [a, b, ..] = operands.to_le_bytes().map(usize::from);
+        let rp = top.rp as usize;
+        let save = matches!(op, O::GetNameAndLocator | O::GetLocator);
+        if save && top.locator != 0 {
+            return None;
+        }
+        let index = match op {
+            O::PushBinding | O::GetLocator => a,
+            O::SetNameByLocator => top.locator.checked_sub(1)? as usize,
+            _ => b,
+        };
+        let locator = &top.code.bindings[index];
+        let value = stack[top.fp as usize + 1].with_object(|obj| {
+            let fun = obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()?;
+            let env = Context::resolve_environment(
+                top.scope.as_deref().unwrap_or(&fun.environments),
+                frame.realm.environment(),
+                locator,
+            )?;
+            let slot = locator.binding_index();
+            if op == O::GetLocator {
+                return Some(JsValue::undefined());
+            }
+            let value = env.get(slot)?;
+            if matches!(op, O::SetName | O::SetNameByLocator) {
+                env.set(slot, stack[rp + a].clone());
+            }
+            Some(value)
+        })??;
+        if save {
+            top.locator = index as u32 + 1;
+        }
+        match op {
+            O::GetName | O::GetNameOrUndefined | O::GetNameAndLocator => stack[rp + a] = value,
+            O::PushBinding => {
+                if b != 0 {
+                    stack.push(JsValue::undefined());
+                }
+                stack.push(value);
+            }
+            O::SetNameByLocator => top.locator = 0,
+            _ => {}
+        }
+        return Some(stack.as_mut_ptr().wrapping_add(rp).addr());
+    }
     let (code, rp, fp, construct, cached_this) = if let Some(a) = run.stack.last() {
         // These operations need the actual frame's environment or locator
         // stack. On a miss, leave the instruction uncharged and materialize.
         if matches!(
             op,
-            O::GetName
-                | O::GetNameAndLocator
-                | O::GetLocator
-                | O::SetNameByLocator
-                | O::SetName
-                | O::DefInitVar
-                | O::DefVar
-                | O::PutLexicalValue
-                | O::PushBinding
+            O::DefInitVar | O::DefVar | O::PutLexicalValue | O::PushBinding
         ) {
             return None;
         }
@@ -75,9 +152,13 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             };
             match op {
                 O::CreateForInIterator => {
-                    iterators.push(IteratorRecord::for_in(stack[x].as_object()?))
+                    let object = stack[x].as_object()?;
+                    if iterators.capacity() == 0 {
+                        *iterators = std::mem::take(&mut run.spare);
+                    }
+                    iterators.push(IteratorRecord::for_in(object))
                 }
-                O::IteratorNext => iterators.last_mut()?.step_for_in()?,
+                O::IteratorNext => iterators.last_mut()?.step_local(&frame.realm)?,
                 O::IteratorDone => stack[x] = iterators.last()?.done().into(),
                 O::IteratorValue => stack[x] = iterators.last()?.direct_value()?.clone(),
                 _ => {
@@ -88,9 +169,37 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                         return None;
                     }
                     iterators.pop();
+                    if iterators.is_empty() {
+                        run.spare = std::mem::take(iterators);
+                    }
                     stack[y] = false.into();
                 }
             }
+        }
+        O::CreateUnmappedArgumentsObject | O::CreateMappedArgumentsObject if !construct => {
+            use crate::builtins::function::arguments::{MappedArguments, UnmappedArguments};
+            let args = if run.stack.is_empty() {
+                frame.arguments_range()
+            } else {
+                fp + 2..rp
+            };
+            let obj = if op == O::CreateMappedArgumentsObject {
+                let env = match run.stack.last() {
+                    None => &frame.environments,
+                    Some(a) => a.scope.as_deref()?,
+                }
+                .current_declarative_ref(frame.realm.environment())?;
+                MappedArguments::new(
+                    &stack[fp + 1].as_object()?,
+                    &code.mapped_arguments_binding_indices,
+                    &stack[args],
+                    env,
+                    &frame.realm,
+                )
+            } else {
+                UnmappedArguments::new(&stack[args], &frame.realm)
+            };
+            stack[x] = obj.into();
         }
         O::DefVar => {
             let binding = &code.bindings[a];
@@ -163,17 +272,73 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                 opcode::GetArgumentDefaults::apply(&mut stack[y..y + c], (operands >> 24) as u32);
             }
         }
+        O::GetPrivateField => {
+            use crate::object::PrivateElement;
+            let name = code.constant_string(c);
+            let name = if let Some(top) = run.stack.last() {
+                stack[fp + 1].with_object(|obj| {
+                    let fun = obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()?;
+                    top.scope
+                        .as_deref()
+                        .unwrap_or(&fun.environments)
+                        .resolve_private_identifier(name)
+                })??
+            } else {
+                frame.environments.resolve_private_identifier(name)?
+            };
+            stack[x] = match &stack[y]
+                .as_object()?
+                .private_element_find(&name, true, true)?
+            {
+                PrivateElement::Field(v) => v.clone(),
+                PrivateElement::Method(f) => f.clone().into(),
+                PrivateElement::Accessor { .. } => return None,
+            };
+        }
         O::GetLengthProperty if stack[y].is_string() => {
             stack[x] = stack[y].with_string(|s| JsValue::from(s.len() as u32))?;
         }
         O::GetPropertyByName | O::GetLengthProperty => {
-            stack[x] = local::load(&stack[y], &code.ic[c], op == O::GetLengthProperty)?;
+            let ic = &code.ic[c];
+            let base = &stack[y];
+            stack[x] = local::load(base, ic, op == O::GetLengthProperty).or_else(|| {
+                if base.is_string() {
+                    // Primitive string indices and length have exotic own semantics.
+                    let key = crate::property::PropertyKey::from(ic.name.clone());
+                    if !matches!(key, crate::property::PropertyKey::String(_))
+                        || ic.name == boa_string::StaticJsStrings::LENGTH
+                    {
+                        return None;
+                    }
+                    let proto = frame
+                        .realm
+                        .intrinsics()
+                        .constructors()
+                        .string()
+                        .prototype_ref();
+                    return read_data(frame.realm.global_object(), proto, &key, false);
+                }
+                lookup_data(
+                    frame.realm.global_object(),
+                    &base.as_object()?,
+                    &crate::property::PropertyKey::from(ic.name.clone()),
+                    false,
+                    Some(ic),
+                )
+            })?;
         }
         O::DefineOwnPropertyByName => {
             code.ic[c].define_data(&stack[x], &stack[y]).then_some(())?;
         }
         O::SetPropertyByName => {
-            local::store(&stack[y], &stack[x], &code.ic[c]).then_some(())?;
+            (local::store(&stack[y], &stack[x], &code.ic[c])
+                || store_key(
+                    frame.realm.global_object(),
+                    &stack[y],
+                    &code.ic[c].name.clone().into(),
+                    &stack[x],
+                ))
+            .then_some(())?;
         }
         O::CopyNamedField => {
             let ic = &code.ic[d];
@@ -185,15 +350,56 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             local::store(&stack[y], &value, &code.ic[e]).then_some(())?;
         }
         O::GetPropertyByValue | O::GetPropertyByValuePush => {
-            stack[x] = leaf::Program::read_index(&stack[rp + d], &stack[y])?;
+            let base = &stack[rp + d];
+            stack[x] = opcode::read_indexed(base, &stack[y]).or_else(|| {
+                let key = data_key(&stack[y])?;
+                if op == O::GetPropertyByValuePush
+                    && matches!(key, crate::property::PropertyKey::Index(_))
+                {
+                    return None;
+                }
+                let obj = base.as_object()?;
+                if !matches!(key, crate::property::PropertyKey::Index(_)) && obj.is_ordinary() {
+                    let data = obj.try_borrow().ok()?;
+                    if let Some(slot) = data.shape().lookup(&key) {
+                        if slot.attributes.is_accessor_descriptor() {
+                            return None;
+                        }
+                        let layout = data.shape().shared_layout_id();
+                        if layout != 0 {
+                            *compiled(code)?
+                                .keys
+                                .get((operands >> 32) as usize)?
+                                .borrow_mut() = super::KeySlot {
+                                key: stack[y].clone(),
+                                layout,
+                                index: slot.index,
+                            };
+                        }
+                        return data.properties().storage.get(slot.index as usize).cloned();
+                    }
+                }
+                read_data(frame.realm.global_object(), &obj, &key, false)
+            })?;
+        }
+        O::In => {
+            stack[x] = read_data(
+                frame.realm.global_object(),
+                &stack[z].as_object()?,
+                &data_key(&stack[y])?,
+                true,
+            )?;
+        }
+        O::CopyDataProperties => {
+            opcode::CopyDataProperties::copy_record(&stack[x], &stack[y]).then_some(())?;
         }
         O::SetPropertyByValue if c == d => {
             (opcode::write_indexed(&stack[z], &stack[y], &stack[x])
-                || store_key(&stack[z], &stack[y], &stack[x])
+                || store_key(frame.realm.global_object(), &stack[z], &stack[y], &stack[x])
                 || opcode::append_indexed_dense(&stack[z], &stack[y], &stack[x], &frame.realm))
             .then_some(())?;
         }
-        O::GetNameGlobal if code.bindings[b].is_global() => {
+        O::GetNameGlobal | O::GetNameOrUndefined if code.bindings[b].is_global() => {
             let realm = &frame.realm;
             let clean = |envs: &crate::environments::EnvironmentStack| {
                 envs.current_declarative_ref(realm.environment())
@@ -201,6 +407,8 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             };
             let valid = if run.stack.is_empty() {
                 clean(&frame.environments)
+            } else if let Some(scope) = run.stack.last()?.scope.as_deref() {
+                clean(scope)
             } else {
                 stack[fp + 1].with_object(|obj| {
                     obj.downcast_ref::<crate::builtins::function::OrdinaryFunction>()
@@ -211,15 +419,32 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             if !valid || !global.ordinary_name_lookup() {
                 return None;
             }
+            if op == O::GetNameOrUndefined {
+                stack[x] = read_data(
+                    frame.realm.global_object(),
+                    global,
+                    &crate::property::PropertyKey::from(code.bindings[b].name().clone()),
+                    false,
+                )?;
+                return Some(stack.as_mut_ptr().wrapping_add(rp).addr());
+            }
             let object = global.try_borrow().ok()?;
-            let slot = code.ic[c].own_data(object.shape())?;
+            let (_, slot) = code.ic[c].get(object.shape())?;
+            if slot.attributes.is_accessor_descriptor()
+                || slot
+                    .attributes
+                    .contains(crate::object::shape::slot::SlotAttributes::PROTOTYPE)
+                || object.pending_intrinsic
+            {
+                return None;
+            }
             stack[x] = object
                 .properties()
                 .storage
                 .get(slot.index as usize)?
                 .clone();
         }
-        O::GetName | O::GetNameAndLocator => {
+        O::GetName | O::GetNameOrUndefined | O::GetNameAndLocator => {
             let value = Context::frame_binding(frame, &code.bindings[b])?;
             if op == O::GetNameAndLocator {
                 frame.binding_stack.push(code.bindings[b].clone());
@@ -269,7 +494,15 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             stack.extend(pair);
         }
         O::PrepareNamedCall => {
-            let method = local::load(&stack[x], &code.ic[b], false)?;
+            let method = local::load(&stack[x], &code.ic[b], false).or_else(|| {
+                lookup_data(
+                    frame.realm.global_object(),
+                    &stack[x].as_object()?,
+                    &crate::property::PropertyKey::from(code.ic[b].name.clone()),
+                    false,
+                    Some(&code.ic[b]),
+                )
+            })?;
             stack.extend([stack[x].clone(), method]);
         }
         O::Pop | O::PopIntoRegister => {
@@ -375,10 +608,105 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
     Some(stack.as_mut_ptr().wrapping_add(rp).addr())
 }
 
+fn data_key(key: &JsValue) -> Option<crate::property::PropertyKey> {
+    use crate::property::PropertyKey;
+    if let Some(s) = key.as_symbol() {
+        return Some(PropertyKey::Symbol(s));
+    }
+    if let Some(i) = key.as_i32()
+        && i >= 0
+    {
+        return Some(PropertyKey::from(i));
+    }
+    Some(PropertyKey::from(key.as_string()?))
+}
+
+// Walk only objects with ordinary HasProperty/Get. An existence check
+// need not invoke accessors. A read must leave them to full dispatch.
+fn read_data(
+    global: &crate::JsObject,
+    base: &crate::JsObject,
+    key: &crate::property::PropertyKey,
+    has: bool,
+) -> Option<JsValue> {
+    lookup_data(global, base, key, has, None)
+}
+
+fn lookup_data(
+    global: &crate::JsObject,
+    base: &crate::JsObject,
+    key: &crate::property::PropertyKey,
+    has: bool,
+    cache: Option<&crate::vm::InlineCache>,
+) -> Option<JsValue> {
+    use crate::property::PropertyKey;
+    let mut parent;
+    let mut obj = base;
+    for depth in 0..8 {
+        let named = !matches!(key, PropertyKey::Index(_));
+        if !(obj.is_ordinary()
+            || obj.is_array()
+            || (named
+                && (obj.is::<JsString>()
+                    || obj.is::<crate::builtins::function::arguments::MappedArguments>()
+                    || (!has && obj.ordinary_name_lookup()))))
+        {
+            return None;
+        }
+        let data = obj.try_borrow().ok()?;
+        if data.pending_intrinsic {
+            return None;
+        }
+        let props = data.properties();
+        if let PropertyKey::Index(index) = key {
+            if props.contains_key(key) {
+                return if has {
+                    Some(true.into())
+                } else {
+                    props.get_dense_property(index.get())
+                };
+            }
+        } else if let Some(slot) = data.shape().lookup(key) {
+            if has {
+                return Some(true.into());
+            }
+            if slot.attributes.is_accessor_descriptor() {
+                return None;
+            }
+            // Keep populating the shared-layout PIC when a cold miss
+            // completes here rather than going through the interpreter.
+            if depth == 0
+                && let Some(ic) = cache
+                && data.shape().shared_layout_id() != 0
+                && obj.ordinary_name_lookup()
+            {
+                ic.set(data.shape(), slot);
+            }
+            return props.storage.get(slot.index as usize).cloned();
+        }
+        // A missing string on the global object can invoke
+        // HostHooks::resolve_lazy_global before prototype lookup.
+        if matches!(key, PropertyKey::String(_)) && crate::JsObject::equals(obj, global) {
+            return None;
+        }
+        let Some(next) = data.shape().prototype() else {
+            return Some(if has {
+                false.into()
+            } else {
+                JsValue::undefined()
+            });
+        };
+        drop(data);
+        parent = next;
+        obj = &parent;
+    }
+    None
+}
+
 // Symbols and non-index strings are already canonical. Only write a
 // writable own data property, leaving conversions and inherited setters
 // to the ordinary [[Set]] implementation.
-fn store_key(receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
+fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
     use crate::{object::shape::slot::SlotAttributes, property::PropertyKey};
     let key = if let Some(s) = key.as_symbol() {
         PropertyKey::Symbol(s)
@@ -399,7 +727,46 @@ fn store_key(receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
         if data.pending_intrinsic {
             return None;
         }
-        let slot = data.shape().lookup(&key)?;
+        let Some(slot) = data.shape().lookup(&key) else {
+            if !data.extensible || crate::JsObject::equals(obj, global) {
+                return None;
+            }
+            // OrdinarySet can append only if inherited properties permit
+            // it. In particular, never shadow an inherited setter.
+            let mut parent = data.shape().prototype();
+            for _ in 0..8 {
+                let Some(proto) = parent else {
+                    data.properties_mut().insert(
+                        &key,
+                        crate::property::PropertyDescriptor::builder()
+                            .value(value.clone())
+                            .writable(true)
+                            .enumerable(true)
+                            .configurable(true)
+                            .build(),
+                    );
+                    return Some(());
+                };
+                if !proto.is_ordinary() || crate::JsObject::equals(&proto, global) {
+                    return None;
+                }
+                let p = proto.try_borrow().ok()?;
+                if p.pending_intrinsic {
+                    return None;
+                }
+                if let Some(slot) = p.shape().lookup(&key) {
+                    if slot.attributes.is_accessor_descriptor()
+                        || !slot.attributes.contains(SlotAttributes::WRITABLE)
+                    {
+                        return None;
+                    }
+                    parent = None;
+                } else {
+                    parent = p.shape().prototype();
+                }
+            }
+            return None;
+        };
         if !slot.attributes.contains(SlotAttributes::WRITABLE)
             || slot.attributes.is_accessor_descriptor()
         {
@@ -411,7 +778,13 @@ fn store_key(receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
 }
 
 pub(super) extern "C" fn step<const OP: u8>(vm: &mut Run<'_>, operands: u64, pc: u32) -> usize {
-    run::<OP>(vm, operands, pc).unwrap_or(0)
+    if super::STATS.get().is_some() {
+        super::STEPS.with(|v| v[OP as usize].set(v[OP as usize].get() + 1));
+    }
+    vm.publish();
+    let result = run::<OP>(vm, operands, pc).unwrap_or(0);
+    vm.refresh_values();
+    result
 }
 /// SysV returns fuel in rax and the next executable address in rdx.
 /// A null address means stay in this frame (zero fuel means a miss).
@@ -434,6 +807,38 @@ pub(super) fn compiled(code: &crate::vm::CodeBlock) -> Option<&super::Program> {
 pub(super) struct Bases {
     regs: *mut JsValue,
     env: super::Env,
+}
+
+// Block scopes must update the environment register as well as the
+// owning chain. Restrict this path to frames that own a mutable chain.
+pub(super) extern "C" fn scope(run: &mut Run<'_>, index: u32) -> Bases {
+    run.publish();
+    let frame = run.vm.frames.last_mut().expect("native frame");
+    let (envs, code) = if let Some(a) = run.stack.last_mut() {
+        let Some(scopes) = a.scope.as_mut() else {
+            return Bases {
+                regs: std::ptr::null_mut(),
+                env: std::ptr::null(),
+            };
+        };
+        (&mut **scopes, &a.code)
+    } else {
+        (&mut frame.environments, &frame.code_block)
+    };
+    if index == u32::MAX {
+        envs.pop();
+    } else {
+        let scope = code.constant_scope(index as usize);
+        envs.push_lexical(scope.num_bindings_non_local(), frame.realm.environment());
+    }
+    let env = super::outer(envs);
+    if let Some(a) = run.stack.last_mut() {
+        a.env = env;
+    }
+    Bases {
+        regs: run.base,
+        env,
+    }
 }
 
 fn resume(vm: &mut Vm, left: u32, base: &mut std::mem::MaybeUninit<Bases>) -> Transfer {
@@ -460,6 +865,20 @@ fn resume(vm: &mut Vm, left: u32, base: &mut std::mem::MaybeUninit<Bases>) -> Tr
 /// Return by jumping to the caller's mapping. A fully materialized caller
 /// retains Boa's normal checked return path.
 pub(super) extern "C" fn leave(
+    run: &mut Run<'_>,
+    acc: u32,
+    left: u32,
+    pc: u32,
+    base: &mut std::mem::MaybeUninit<Bases>,
+) -> Transfer {
+    run.publish();
+    let result = leave_inner(run, acc, left, pc, base);
+    run.refresh();
+    result
+}
+
+#[inline]
+fn leave_inner(
     run: &mut Run<'_>,
     acc: u32,
     left: u32,
@@ -494,6 +913,10 @@ fn direct_return(
     base: &mut std::mem::MaybeUninit<Bases>,
 ) -> Option<Transfer> {
     let a = run.stack.last()?;
+    if a.native != 0 {
+        return None;
+    }
+    let caller_pc = a.caller_pc;
     let bytes = &a.code.bytecode.bytes;
     let check = pc + if acc { 2 } else { 0 };
     let cost = if acc { 3 } else { 2 };
@@ -515,12 +938,12 @@ fn direct_return(
     run.stack.pop();
     let frame = vm.frames.last().expect("native frame");
     let (code, rp, pc, env) = if let Some(parent) = run.stack.last() {
-        (&parent.code, parent.rp as usize, parent.pc, parent.env)
+        (&parent.code, parent.rp as usize, caller_pc, parent.env)
     } else {
         (
             &frame.code_block,
             frame.rp as usize,
-            frame.pc,
+            caller_pc,
             super::environment(frame),
         )
     };
@@ -569,6 +992,14 @@ pub(super) extern "C" fn push_binding(
     value: &JsValue,
     pair: u32,
 ) -> *mut JsValue {
+    run.publish();
+    let result = push_binding_inner(run, value, pair);
+    run.refresh_values();
+    result
+}
+
+#[inline]
+fn push_binding_inner(run: &mut Run<'_>, value: &JsValue, pair: u32) -> *mut JsValue {
     let rp = run.stack.last().map_or(run.vm.frame().rp, |a| a.rp);
     let stack = &mut run.vm.stack.stack;
     if pair == 0 {
@@ -582,6 +1013,14 @@ pub(super) extern "C" fn push_binding(
 /// New pushes new.target before the usual limit checks. Keep that extra
 /// slot in the budget even though a hit never pushes it.
 pub(super) extern "C" fn construct(run: &mut Run<'_>, argc: u32, left: u32) -> u32 {
+    run.publish();
+    let result = construct_inner(run, argc, left);
+    run.refresh_values();
+    result
+}
+
+#[inline]
+fn construct_inner(run: &mut Run<'_>, argc: u32, left: u32) -> u32 {
     use crate::{
         builtins::{Array, function::OrdinaryFunction},
         object::PROTOTYPE,
@@ -678,6 +1117,21 @@ pub(super) extern "C" fn invoke(
     base: &mut std::mem::MaybeUninit<Bases>,
     site: u32,
 ) -> Transfer {
+    run.publish();
+    let result = invoke_inner(run, packed, left, pc, base, site);
+    run.refresh_values();
+    result
+}
+
+#[inline]
+fn invoke_inner(
+    run: &mut Run<'_>,
+    packed: u32,
+    left: u32,
+    pc: u32,
+    base: &mut std::mem::MaybeUninit<Bases>,
+    site: u32,
+) -> Transfer {
     if left <= leaf::MAX_LEAF_STEPS + 2 || !run.room() {
         return MISS;
     }
@@ -701,7 +1155,16 @@ pub(super) extern "C" fn invoke(
         return MISS;
     }
     let this = &stack[rp + receiver];
-    let Some(method) = local::load(this, &code.ic[index], false) else {
+    let ic = &code.ic[index];
+    let Some(method) = local::load(this, ic, false).or_else(|| {
+        lookup_data(
+            frame.realm.global_object(),
+            &this.as_object()?,
+            &crate::property::PropertyKey::from(ic.name.clone()),
+            false,
+            Some(ic),
+        )
+    }) else {
         return MISS;
     };
     let next_pc = pc + 3 + argc as u32;
@@ -755,6 +1218,21 @@ fn record_local(method: &JsValue) {
 /// A leaf or branded call pops at least two values and pushes one, so
 /// the base is stable. An ordinary call may move both VM vectors.
 pub(super) extern "C" fn call(
+    run: &mut Run<'_>,
+    argc: u32,
+    left: u32,
+    pc: u32,
+    base: &mut std::mem::MaybeUninit<Bases>,
+    site: u32,
+) -> Transfer {
+    run.publish();
+    let result = call_inner(run, argc, left, pc, base, site);
+    run.refresh();
+    result
+}
+
+#[inline]
+fn call_inner(
     run: &mut Run<'_>,
     argc: u32,
     left: u32,
@@ -835,7 +1313,13 @@ pub(super) extern "C" fn call(
     if ready != Some(true) {
         return MISS;
     }
+    if run.nesting != 0 {
+        return MISS;
+    }
     if !run.stack.is_empty() {
+        if super::STATS.get().is_some() {
+            super::REBUILT.with(|v| v[257].set(v[257].get() + run.stack.len() as u64));
+        }
         run.materialize();
     }
     let vm = &mut *run.vm;

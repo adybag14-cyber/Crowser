@@ -77,6 +77,7 @@ pub(crate) enum BuiltinFastTag {
     None,
     ArrayIsArray,
     ObjectIs,
+    ObjectGetPrototypeOf,
     HasOwnProperty,
     ArrayPush,
     ArrayPop,

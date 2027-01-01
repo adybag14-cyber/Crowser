@@ -103,7 +103,12 @@ impl IntrinsicObject for OrdinaryObject {
             )
             .static_method(Self::create, js_string!("create"), 2)
             .static_method(Self::set_prototype_of, js_string!("setPrototypeOf"), 2)
-            .static_method(Self::get_prototype_of, js_string!("getPrototypeOf"), 1)
+            .tagged_static_method(
+                Self::get_prototype_of,
+                js_string!("getPrototypeOf"),
+                1,
+                crate::native_function::BuiltinFastTag::ObjectGetPrototypeOf,
+            )
             .static_method(Self::define_property, js_string!("defineProperty"), 3)
             .static_method(Self::define_properties, js_string!("defineProperties"), 2)
             .static_method(Self::assign, js_string!("assign"), 2)

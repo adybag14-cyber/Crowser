@@ -897,7 +897,7 @@ impl Drop for NanBoxedValue {
 }
 
 impl NanBoxedValue {
-    #[inline(never)]
+    #[inline]
     fn drop_handle(&mut self) {
         match self.value() & bits::MASK_KIND {
             bits::MASK_OBJECT => {

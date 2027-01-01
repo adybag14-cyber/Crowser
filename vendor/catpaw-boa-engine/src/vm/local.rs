@@ -198,6 +198,20 @@ fn invoke_builtin(
                 .unwrap_or_else(|| Some(false.into()));
         }
         (Tag::ObjectIs, [x, y]) => return Some(JsValue::same_value(x, y).into()),
+        (Tag::ObjectGetPrototypeOf, [arg]) => {
+            return arg.with_object(|obj| {
+                if !obj.ordinary_name_lookup() {
+                    return None;
+                }
+                Some(
+                    obj.try_borrow()
+                        .ok()?
+                        .shape()
+                        .prototype()
+                        .map_or_else(JsValue::null, JsValue::from),
+                )
+            })?;
+        }
         (Tag::HasOwnProperty, [key]) => {
             let key = crate::property::PropertyKey::from(key.as_string()?);
             return this.with_object(|obj| {
@@ -273,6 +287,21 @@ pub(super) fn try_local_call(
             return Some((value, cost + 1));
         }
         let tag = obj.downcast_ref::<NativeFunctionObject>()?.fast_tag;
+        // Only primitive arguments on the exact realm intrinsic. Object
+        // conversion and Symbol descriptive strings use full dispatch.
+        if matches!(tag, BuiltinFastTag::None)
+            && let [arg] = args
+            && obj == &realm.intrinsics().constructors().string().constructor()
+        {
+            let string = if let Some(n) = arg.as_i32() {
+                crate::JsString::from(n)
+            } else if let Some(n) = arg.as_number() {
+                crate::JsString::from(n)
+            } else {
+                arg.as_string()?
+            };
+            return Some((string.into(), 1));
+        }
         invoke_builtin(tag, this, args, realm).map(|v| (v, 1))
     })?
 }

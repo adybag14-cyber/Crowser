@@ -152,6 +152,7 @@ impl Clone for GcErased {
 }
 
 /// A garbage-collected pointer type over an immutable value.
+#[repr(transparent)]
 pub struct Gc<T: Trace + ?Sized + 'static> {
     pub(crate) inner_ptr: NonNull<GcBox<T>>,
     pub(crate) marker: PhantomData<Rc<T>>,
@@ -196,7 +197,7 @@ impl<T: Trace + ?Sized> Gc<T> {
             let Ok(mut gc) = state.try_borrow_mut() else {
                 return false;
             };
-            if !gc.pages.retire(this.as_erased_pointer(), cursor) {
+            if !gc.pages.retire(this.inner_ptr(), cursor) {
                 return false;
             }
             gc.runtime.bytes_allocated -= size_of::<GcBox<T>>();

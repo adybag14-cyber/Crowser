@@ -35,7 +35,7 @@ impl CreateMappedArgumentsObject {
             &code.mapped_arguments_binding_indices,
             args,
             &env,
-            context,
+            &frame.realm,
         );
         context.vm.set_register(value.into(), arguments.into());
     }
@@ -57,8 +57,8 @@ pub(crate) struct CreateUnmappedArgumentsObject;
 impl CreateUnmappedArgumentsObject {
     #[inline(always)]
     pub(super) fn operation(dst: RegisterOperand, context: &mut Context) {
-        let args = context.vm.stack.get_arguments(context.vm.frame()).to_vec();
-        let arguments = UnmappedArguments::new(&args, context);
+        let args = context.vm.stack.get_arguments(context.vm.frame());
+        let arguments = UnmappedArguments::new(args, &context.vm.frame().realm);
         context.vm.set_register(dst.into(), arguments.into());
     }
 }

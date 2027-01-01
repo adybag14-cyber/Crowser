@@ -3,6 +3,7 @@
 //! ebx = stack room for a two-argument leaf. Transfers refresh all bases.
 //! Each side exit names the first uncharged instruction.
 mod inline;
+mod transfer;
 use super::{
     Program,
     helpers::{self, Helper},
@@ -24,6 +25,10 @@ struct Asm {
     exits: Vec<(usize, usize)>,
     pc: usize,
     calls: usize,
+    sites: Box<[super::direct::CallSite]>,
+    key_count: usize,
+    keys: Box<[std::cell::RefCell<super::KeySlot>]>,
+    unwinds: Vec<usize>,
     copy_entry: usize,
     types: Option<Box<[crate::JsValue; 8]>>,
     cold: Vec<(Vec<usize>, usize, usize, Helper, u64)>,
@@ -149,7 +154,22 @@ impl Asm {
     fn constant(&mut self, dst: u8, bits: u64) {
         self.bytes(&[0x48, 0xb8]);
         self.wide(bits);
+        let guards = self.exits.len();
         self.store(dst, false);
+        // Constants can reuse registers holding strings, symbols or
+        // bigints. The common scalar path skips the typed assignment.
+        let done = self.rel(0);
+        for (from, _) in self.exits.split_off(guards) {
+            self.bind(from);
+        }
+        self.bytes(&[
+            0x48, 0x83, 0xec, 16, 0x48, 0x89, 0x04, 0x24, 0x48, 0x89, 0xe6,
+        ]);
+        self.reg_addr(dst, true);
+        self.copy();
+        self.bytes(&[0x48, 0x83, 0xc4, 16]);
+        self.bytes(DEC);
+        self.bind(done);
     }
 
     // Convert the numeric union to xmm0 or xmm1. Negative doubles have
@@ -270,7 +290,7 @@ macro_rules! select {
 
 fn helper(op: O) -> Option<Helper> {
     Some(
-        select!(op; Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
+        select!(op; GetPrivateField,GetNameOrUndefined,CreateMappedArgumentsObject,CreateUnmappedArgumentsObject,In,CopyDataProperties,Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
         LessThan,LessThanOrEq,GreaterThan,GreaterThanOrEq,Eq,NotEq,StrictEq,StrictNotEq,Neg,Inc,Dec,
         CreateForInIterator,IteratorNext,IteratorDone,IteratorValue,IteratorReturn,
         SetAccumulator,SetRegisterFromAccumulator,PushValueToArray,DefVar,
@@ -438,7 +458,65 @@ impl Asm {
                 self.exit(EQ);
                 self.bytes(DEC);
             }
+            O::PushFromRegister | O::TakeToStack | O::PushRegisterPair | O::TakeCallTarget
+                if valid(a) && (fields.len() == 1 || valid(b)) =>
+            {
+                let guards = self.exits.len();
+                self.push_regs(fields, matches!(op, O::TakeToStack | O::TakeCallTarget));
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::Pop | O::PopIntoRegister if op == O::Pop || valid(a) => {
+                let guards = self.exits.len();
+                self.pop_reg((op == O::PopIntoRegister).then_some(a), regs);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::PushScope | O::PopEnvironment => {
+                self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
+                self.imm(if op == O::PushScope {
+                    u32::from(a)
+                } else {
+                    u32::MAX
+                });
+                self.call(helpers::scope as *const () as usize);
+                self.bytes(&[0x48, 0x85, 0xc0]);
+                self.exit(EQ);
+                self.bytes(&[0x49, 0x89, 0xd7]); // r15=updated environment
+                self.bytes(DEC);
+            }
             O::SwitchLiteral if valid(a) => {
+                if let crate::vm::Constant::Cases(table) = code.constants.get(b as usize)?
+                    && !table.integers.is_empty()
+                    && table.integers.len() <= 128
+                {
+                    self.tag(a);
+                    self.bytes(&[0x81, 0xfa, 0xf9, 0x7f, 0, 0]);
+                    let other = self.rel(NE);
+                    self.lhs(a);
+                    self.bytes(DEC);
+                    self.bytes(&[0x2d]);
+                    self.imm(table.start as u32);
+                    self.bytes(&[0x3d]);
+                    self.imm(table.integers.len() as u32);
+                    self.branch(0x83, table.fallback as usize);
+                    // Index a table of signed displacements relative to
+                    // the end of each entry. No writable branch targets.
+                    self.bytes(&[0x48, 0x8d, 0x15]);
+                    let at = self.buf.len();
+                    self.imm(0);
+                    self.bytes(&[
+                        0x48, 0x8d, 0x54, 0x82, 4, 0x48, 0x63, 0x42, 0xfc, 0x48, 0x01, 0xd0, 0x3e,
+                        0xff, 0xe0,
+                    ]);
+                    self.bind(at);
+                    for &pc in &table.integers {
+                        self.branches.push((
+                            self.buf.len(),
+                            if pc == u32::MAX { table.fallback } else { pc } as usize,
+                        ));
+                        self.imm(0);
+                    }
+                    self.bind(other);
+                }
                 self.bytes(&[0x4c, 0x89, 0xe7, 0x48, 0xbe]);
                 self.wide(packed);
                 self.bytes(&[0xba]);
@@ -524,6 +602,16 @@ impl Asm {
                 self.bytes(&[0x83, 0xf8, c]);
                 self.branch(cc ^ u8::from(d == 0), target);
             }
+            O::CopyNamedField if valid(a) && valid(b) => {
+                let guards = self.exits.len();
+                self.copy_named(
+                    a,
+                    b,
+                    code.ic.get(d as usize)?,
+                    code.ic.get(pack[4] as usize)?,
+                );
+                self.slow(guards, helper(op)?, packed);
+            }
             O::GetPropertyByName
             | O::SetPropertyByName
             | O::GetLengthProperty
@@ -552,7 +640,15 @@ impl Asm {
                 if valid(a) && valid(b) && valid(d) && (op != O::SetPropertyByValue || c == d) =>
             {
                 let guards = self.exits.len();
-                self.indexed(a, b, d, op == O::SetPropertyByValue);
+                let mut packed = packed;
+                if op == O::SetPropertyByValue {
+                    self.indexed(a, b, d, true);
+                } else {
+                    let site = self.key_count;
+                    self.key_count += 1;
+                    packed |= (site as u64) << 32;
+                    self.keyed_read(a, b, d, site);
+                }
                 self.slow(guards, helper(op)?, packed);
             }
             O::GetLocator
@@ -585,7 +681,7 @@ impl Asm {
                 self.bytes(&[0x49, 0x89, 0xc5]);
                 self.bytes(DEC);
             }
-            O::GetName | O::SetName if valid(a) => {
+            O::GetName | O::SetName | O::GetNameOrUndefined if valid(a) => {
                 let binding = code.bindings.get(usize::from(b))?;
                 if let boa_ast::scope::BindingLocatorScope::Stack(index) = binding.scope() {
                     let guards = self.exits.len();
@@ -722,6 +818,7 @@ impl Asm {
                 self.bytes(&[0x41, 0x89, 0xc6]);
                 self.bytes(DEC);
             }
+            O::CopyDataProperties if args.get(2..) != Some(&[0; 4][..]) => return None,
             O::New => {
                 self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
                 self.imm(u32::from(a));
@@ -742,6 +839,15 @@ impl Asm {
             O::Call | O::InvokeNamed | O::InvokeNamedArg | O::SetAccumulator | O::CheckReturn => {
                 let invoke = matches!(op, O::InvokeNamed | O::InvokeNamedArg);
                 let call = invoke || op == O::Call;
+                if op == O::Call && a <= 16 {
+                    self.direct_call(a, code.register_count);
+                }
+                if !call
+                    && (op == O::SetAccumulator
+                        || code.bytecode.bytes.get(self.pc + 1) == Some(&(O::Return as u8)))
+                {
+                    self.direct_leave((op == O::SetAccumulator).then_some(a));
+                }
                 // Supply a scratch word for the new base, retaining SysV alignment.
                 self.bytes(&[0x48, 0x83, 0xec, 0x10, 0x49, 0x89, 0xe0]); // sub rsp,16; mov r8,rsp
                 self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
@@ -812,7 +918,20 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
     if !(12..=8192).contains(&bytes.len()) || !code.is_ordinary() {
         return None;
     }
-    let mut asm = Asm::default();
+    let count = InstructionIterator::new(&code.bytecode)
+        .filter(|(_, op, _)| matches!(op, O::Call | O::InvokeNamed | O::InvokeNamedArg))
+        .count();
+    let keys = InstructionIterator::new(&code.bytecode)
+        .filter(|(_, op, _)| matches!(op, O::GetPropertyByValue | O::GetPropertyByValuePush))
+        .map(|_| std::cell::RefCell::default())
+        .collect();
+    let mut asm = Asm {
+        keys,
+        sites: (0..count)
+            .map(|_| super::direct::CallSite::default())
+            .collect(),
+        ..Asm::default()
+    };
     // endbr64; save five callee-saves (rsp is now 16-byte aligned);
     // mov r12,rdi; mov r13,rsi; mov r14d,edx; notrack jmp rcx.
     asm.bytes(&[
@@ -882,6 +1001,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
     for label in returns {
         asm.bind(label);
     }
+    asm.unwind();
     // shl r14,32; or rax,r14; restore r14,r13,r12; ret.
     asm.bytes(&[
         0x49, 0xc1, 0xe6, 0x20, 0x4c, 0x09, 0xf0, 0x5b, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41,
@@ -889,10 +1009,8 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
     ]);
     Some(Program {
         code: Mapping::publish(&asm.buf)?,
-        generation: super::direct::generation(),
-        calls: (0..asm.calls)
-            .map(|_| super::direct::CallSite::default())
-            .collect(),
+        calls: asm.sites,
+        keys: asm.keys,
         _types: asm.types,
         entries: entries.into_boxed_slice(),
     })

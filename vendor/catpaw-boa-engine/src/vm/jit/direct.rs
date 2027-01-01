@@ -1,4 +1,4 @@
-//! Stackless calls between native mappings. The VM value stack owns the
+//! Deferred VM frames for calls between native mappings. The VM value stack owns the
 //! receiver, function, arguments, registers and pending operands throughout.
 //! Only the control state is deferred. A poll or any escape restores the
 //! ordinary frames in caller order before returning control to the VM.
@@ -12,55 +12,77 @@ use arrayvec::ArrayVec;
 use boa_gc::Gc;
 use std::{cell::Cell, ptr};
 
+type Iterators = thin_vec::ThinVec<crate::builtins::iterable::IteratorRecord>;
+
+// The assembler never relies on Vec's unspecified field order. Publish
+// the initialized prefix before handing control to Rust. Every helper
+// that can change the vector refreshes the view before returning.
+#[repr(C)]
 pub(super) struct Run<'a> {
+    pub base: *mut JsValue,
+    pub len: usize,
+    pub cap: usize,
+    pub limit: usize,
+    pub depth_limit: usize,
+    pub acc: *mut JsValue,
+    pub realm: Env,
+    pub global: usize,
+    pub nesting: u32,
+    pub empty: Iterators,
+    pub spare: Iterators,
     pub vm: &'a mut Vm,
     pub stack: ArrayVec<Activation, 16>,
 }
 
+#[repr(C)]
 pub(super) struct Activation {
     pub code: Gc<CodeBlock>,
     pub env: Env,
     pub fp: u32,
     pub rp: u32,
-    pub pc: u32,
+    pub caller_pc: u32,
+    // One pending static locator, encoded as index + 1. Nested or
+    // dynamic lookups resume with the full VM binding stack.
+    pub locator: u32,
     pub loops: u64,
+    pub scope: Option<Box<crate::environments::EnvironmentStack>>,
     // Empty until the first for-in. Move to the real frame if a getter,
     // proxy, interrupt or mutation forces an exit during enumeration.
-    pub iterators: thin_vec::ThinVec<crate::builtins::iterable::IteratorRecord>,
+    pub iterators: Iterators,
+    pub parent_rp: u32,
+    pub native: u32,
 }
 
 // The IC is deliberately non-owning. Function addresses can be recycled.
-// Validate the live code generation AND the live closure's environment on
-// every probe. Only use the live environment pointer for actual loads.
+// Each immutable closure identity belongs to one code, realm and captured
+// environment. The native probe validates the live allocation vtable before
+// reading the identity. Its rooted function slot pins all three.
 #[derive(Clone, Copy, Default, Debug)]
-struct Target {
+#[repr(C)]
+pub(super) struct Target {
+    pub id: u64,
+    pub vtable: usize,
+    pub realm: Env,
+    pub registers: u32,
+    pub reuse: u32,
+    pub sloppy: u32,
     function: usize,
-    generation: u64,
-    env: usize,
-    entry: *const u8,
+    pub env: Env,
+    pub entry: *const u8,
     parameters: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct CallSite {
-    ways: [Cell<Target>; 4],
+    pub ways: [Cell<Target>; 4],
     cursor: Cell<usize>,
-}
-
-thread_local! {
-    static GENERATION: Cell<u64> = const {Cell::new(0)};
-}
-
-pub(super) fn generation() -> u64 {
-    let next = GENERATION.get().saturating_add(1);
-    GENERATION.set(next);
-    next
 }
 
 impl CallSite {
     fn resolve(
         &self,
         fun: &OrdinaryFunction,
+        vtable: usize,
         program: &Program,
         env: Env,
         argc: usize,
@@ -69,9 +91,9 @@ impl CallSite {
         for way in &self.ways {
             let target = way.get();
             if target.function == function
-                && target.generation == program.generation
-                && target.env == env.addr()
-                && program.generation != u64::MAX
+                && target.id == fun.native_id
+                && target.env == env
+                && fun.native_id != u64::MAX
             {
                 if let Some(mut s) = STATS.get() {
                     s.call_hits += 1;
@@ -81,14 +103,14 @@ impl CallSite {
             }
         }
         let code = &fun.code;
-        if code.is_class_constructor()
-            || code.has_function_scope()
-            || code.has_binding_identifier()
-            || code.leaf.get().is_none()
-        {
+        if code.is_class_constructor() || code.leaf.get().is_none() {
             return None;
         }
-        let parameters = opcode::parameter_plan(code, argc);
+        let parameters = if code.has_function_scope() || code.has_binding_identifier() {
+            None
+        } else {
+            opcode::parameter_plan(code, argc)
+        };
         let pc = parameters.map_or(0, |p| p.0);
         let start = *program.entries.get(pc as usize)?;
         if start == 0 || start & super::EXIT != 0 {
@@ -96,8 +118,19 @@ impl CallSite {
         }
         let target = Target {
             function,
-            generation: program.generation,
-            env: env.addr(),
+            id: fun.native_id,
+            vtable,
+            realm: &**fun.realm.environment(),
+            registers: code.register_count,
+            // Default initializers and installed scopes need typed entry.
+            reuse: match parameters {
+                _ if code.has_function_scope() || code.has_binding_identifier() => 2,
+                None => 0,
+                Some((_, 0)) => 1,
+                _ => 2,
+            },
+            sloppy: u32::from(code.this_mode != ThisMode::Lexical && !code.strict()),
+            env,
             entry: program.code.address(start),
             parameters,
         };
@@ -117,12 +150,37 @@ impl Run<'_> {
     }
 
     #[inline]
-    pub(super) fn set_pc(&mut self, pc: u32) {
-        if let Some(top) = self.stack.last_mut() {
-            top.pc = pc;
-        } else {
-            self.vm.frame_mut().pc = pc;
-        }
+    pub(super) fn publish(&mut self) {
+        let values = &mut self.vm.stack.stack;
+        debug_assert_eq!(self.base, values.as_mut_ptr());
+        debug_assert!(self.len <= values.capacity());
+        // SAFETY: native push/return initialize or release complete values
+        // before updating len, with no callouts during a partial operation.
+        unsafe { values.set_len(self.len) };
+    }
+
+    #[inline]
+    pub(super) fn refresh_values(&mut self) {
+        let values = &mut self.vm.stack.stack;
+        self.base = values.as_mut_ptr();
+        self.len = values.len();
+        self.cap = values.capacity();
+    }
+
+    #[inline]
+    pub(super) fn refresh(&mut self) {
+        self.refresh_values();
+        let frame = self.vm.frames.last().expect("running frame");
+        self.realm = &**frame.realm.environment();
+        self.global = ptr::from_ref(&**frame.realm.global_this().inner()).addr()
+            - boa_gc::GcBox::<crate::object::ErasedVTableObject>::VALUE_OFFSET;
+        self.acc = &mut self.vm.return_value;
+        self.depth_limit = self
+            .vm
+            .runtime_limits
+            .recursion_limit()
+            .saturating_sub((self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth))
+            .min(16);
     }
 
     #[inline]
@@ -143,7 +201,7 @@ impl Run<'_> {
             .map_or(&self.vm.frame().code_block, |a| &a.code);
         let site = &compiled(caller)?.calls[site_index];
         let stack = &self.vm.stack.stack;
-        let (target, code, env, global) = stack[fp + 1].with_object(|obj| {
+        let (target, code, mut env, global) = stack[fp + 1].with_object(|obj| {
             let fun = obj.downcast_ref::<OrdinaryFunction>()?;
             let code = &fun.code;
             let program = compiled(code)?;
@@ -152,7 +210,7 @@ impl Run<'_> {
                 return None;
             }
             let env = super::outer(&fun.environments);
-            let target = site.resolve(&fun, program, env, argc)?;
+            let target = site.resolve(&fun, obj.inner().allocation_vtable(), program, env, argc)?;
             let global = if code.this_mode != ThisMode::Lexical && !code.strict() {
                 if stack[fp].is_null_or_undefined() {
                     Some(fun.realm.global_this().clone())
@@ -175,11 +233,39 @@ impl Run<'_> {
         if end > u32::MAX as usize || end > self.vm.runtime_limits.stack_size_limit() {
             return None;
         }
-        self.set_pc(next_pc);
         let stack = &mut self.vm.stack.stack;
         if let Some(global) = global {
             stack[fp] = global.into();
         }
+        // A scope can outlive its callee. Keep its counted root separate
+        // from the caller chain and transfer it intact on materialization.
+        let scope = if code.has_function_scope() || code.has_binding_identifier() {
+            use crate::environments::ThisBindingStatus;
+            let object = stack[fp + 1].as_object().expect("ordinary callee");
+            let mut scopes = Box::new(
+                object
+                    .downcast_ref::<OrdinaryFunction>()
+                    .expect("function")
+                    .environments
+                    .clone(),
+            );
+            let this = if code.this_mode == ThisMode::Lexical {
+                ThisBindingStatus::Lexical
+            } else {
+                ThisBindingStatus::Initialized(stack[fp].clone())
+            };
+            crate::builtins::function::install_scopes(
+                &code,
+                &mut scopes,
+                &self.vm.frames.last().expect("active").realm,
+                &object,
+                this,
+            );
+            env = super::outer(&scopes);
+            Some(scopes)
+        } else {
+            None
+        };
         self.vm.return_value = JsValue::undefined();
         stack.resize_with(end, JsValue::undefined);
         if let Some((_, defaults)) = target.parameters {
@@ -191,8 +277,12 @@ impl Run<'_> {
             env,
             fp: fp as u32,
             rp: rp as u32,
-            pc: 0,
+            caller_pc: next_pc,
+            parent_rp: 0,
+            native: 0,
             loops: 0,
+            locator: 0,
+            scope,
             iterators: thin_vec::ThinVec::new(),
         });
         if let Some(mut s) = STATS.get() {
@@ -208,7 +298,7 @@ impl Run<'_> {
             s.materialized += self.stack.len() as u64;
             STATS.set(Some(s));
         }
-        // Environment and locator stack changes exit first. Preserve the
+        // Restore any installed scopes and pending locator. Preserve the
         // accumulator across push_frame, and restore active enumerations.
         // Parameter reuse never consumes the rooted function slot.
         let value = self.vm.take_return_value();
@@ -233,10 +323,18 @@ impl Run<'_> {
                     .with_argument_count(a.rp - a.fp - CallFrame::FUNCTION_PROLOGUE)
                 })
                 .expect("function slot");
+            if let Some(scope) = a.scope {
+                frame.environments = *scope;
+            }
+            if a.locator != 0 {
+                frame
+                    .binding_stack
+                    .push(frame.code_block.bindings[(a.locator - 1) as usize].clone());
+            }
             frame.iterators = a.iterators;
             frame.fp = a.fp;
             frame.rp = a.rp;
-            frame.pc = a.pc;
+            self.vm.frame_mut().pc = a.caller_pc;
             frame.loop_iteration_count = a.loops;
             self.vm.push_frame(frame);
         }

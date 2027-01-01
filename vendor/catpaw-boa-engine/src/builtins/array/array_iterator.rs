@@ -123,6 +123,34 @@ impl ArrayIterator {
         ))
     }
 
+    /// A hole must not advance the cursor before a getter is consulted.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    pub(crate) fn advance_dense(object: &JsObject) -> Option<Option<JsValue>> {
+        let mut iter = object.downcast_mut::<Self>()?;
+        if iter.done {
+            return Some(None);
+        }
+        if !iter.array.is_array() || matches!(iter.kind, PropertyNameKind::KeyAndValue) {
+            return None;
+        }
+        let array = iter.array.try_borrow().ok()?;
+        let props = array.properties();
+        let length = u64::try_from(props.storage.first()?.as_i32()?).ok()?;
+        if iter.next_index >= length {
+            drop(array);
+            iter.done = true;
+            return Some(None);
+        }
+        let value = if matches!(iter.kind, PropertyNameKind::Key) {
+            iter.next_index.into()
+        } else {
+            props.get_dense_property(iter.next_index as u32)?
+        };
+        drop(array);
+        iter.next_index += 1;
+        Some(Some(value))
+    }
+
     /// Read the next value without creating an observable result object.
     /// A length accessor can run arbitrary JS, as can an indexed getter.
     /// Keep no borrow of the iterator across either operation.
