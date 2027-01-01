@@ -1,0 +1,669 @@
+//! Small SysV x86-64 emitter. r12 = Vm, r13 = register base, r14d =
+//! remaining interpreter fuel. No other registers survive a helper.
+//! Each side exit names the first uncharged instruction.
+use super::{
+    Program,
+    helpers::{self, Helper},
+    memory::Mapping,
+};
+use crate::vm::{CodeBlock, Opcode as O, opcode::InstructionIterator};
+
+const INT: u64 = 0x7ff9_0000_0000_0000;
+const BOOL: u64 = 0x7ffa_0000_0000_0000;
+const NULL: u64 = 0x7ffb_0000_0000_0000;
+const DEC: &[u8] = &[0x41, 0xff, 0xce]; // dec r14d
+const EQ: u8 = 0x84;
+const NE: u8 = 0x85;
+
+#[derive(Default)]
+struct Asm {
+    buf: Vec<u8>,
+    branches: Vec<(usize, usize)>,
+    exits: Vec<(usize, usize)>,
+    pc: usize,
+}
+
+impl Asm {
+    fn bytes(&mut self, b: &[u8]) {
+        self.buf.extend_from_slice(b);
+    }
+    fn imm(&mut self, x: u32) {
+        self.bytes(&x.to_le_bytes());
+    }
+    fn wide(&mut self, x: u64) {
+        self.bytes(&x.to_le_bytes());
+    }
+    fn rel(&mut self, cc: u8) -> usize {
+        if cc == 0 {
+            self.bytes(&[0xe9]);
+        } else {
+            self.bytes(&[0x0f, cc]);
+        }
+        let pos = self.buf.len();
+        self.imm(0);
+        pos
+    }
+    fn patch(&mut self, pos: usize, to: usize) {
+        let off = to as i32 - (pos as i32 + 4);
+        self.buf[pos..pos + 4].copy_from_slice(&off.to_le_bytes());
+    }
+    fn bind(&mut self, pos: usize) {
+        self.patch(pos, self.buf.len());
+    }
+    fn exit(&mut self, cc: u8) {
+        let pos = self.rel(cc);
+        self.exits.push((pos, self.pc));
+    }
+    fn branch(&mut self, cc: u8, target: usize) {
+        let pos = self.rel(cc);
+        self.branches.push((pos, target));
+    }
+    fn helper(&mut self, f: Helper, args: u64, branch: Option<usize>) {
+        self.bytes(&[0x4c, 0x89, 0xe7, 0x48, 0xbe]); // mov rdi,r12; movabs rsi,args
+        self.wide(args);
+        self.bytes(&[0xba]);
+        self.imm(self.pc as u32);
+        self.call(f as usize);
+        self.bytes(&[0x48, 0x85, 0xc0]); // test rax,rax
+        self.exit(EQ);
+        if let Some(target) = branch {
+            self.bytes(DEC);
+            self.bytes(&[0x83, 0xf8, 2]); // 2 = taken, 1 = fallthrough
+            self.branch(EQ, target);
+        } else {
+            self.bytes(&[0x49, 0x89, 0xc5]); // mov r13,rax
+            self.bytes(DEC);
+        }
+    }
+    // Guard misses can still be side-effect-free (mixed numeric tags,
+    // strings, or a destination owning a handle). Try the corresponding
+    // specialized helper before handing a coercion to full dispatch.
+    fn slow(&mut self, guards: usize, f: Helper, packed: u64) {
+        let next = self.rel(0);
+        while self.exits.len() > guards {
+            let (from, _) = self.exits.pop().expect("emitted guard");
+            self.bind(from);
+        }
+        self.helper(f, packed, None);
+        self.bind(next);
+    }
+    fn call(&mut self, addr: usize) {
+        self.bytes(&[0x48, 0xb8]);
+        self.wide(addr as u64);
+        self.bytes(&[0xff, 0xd0]); // call rax
+    }
+    fn tag(&mut self, reg: u8) {
+        self.bytes(&[0x41, 0x0f, 0xb7, 0x95]);
+        self.imm(u32::from(reg) * 8 + 6); // movzx edx,word [r13+...]
+    }
+    fn int(&mut self, reg: u8) {
+        self.bytes(&[0x66, 0x41, 0x81, 0xbd]);
+        self.imm(u32::from(reg) * 8 + 6);
+        self.bytes(&[0xf9, 0x7f]); // cmp word [r13+...],0x7ff9
+        self.exit(NE);
+    }
+    fn lhs(&mut self, r: u8) {
+        self.bytes(&[0x41, 0x8b, 0x85]);
+        self.imm(u32::from(r) * 8); // eax
+    }
+    fn rhs(&mut self, r: u8) {
+        self.bytes(&[0x41, 0x8b, 0x8d]);
+        self.imm(u32::from(r) * 8); // ecx
+    }
+    fn box_int(&mut self, tag: u64) {
+        self.bytes(&[0x48, 0xba]);
+        self.wide(tag);
+        self.bytes(&[0x48, 0x09, 0xd0]); // or rax,rdx
+    }
+    fn store(&mut self, dst: u8, known_number: bool) {
+        if !known_number {
+            // Pointer tags 0x7ffc..=0x7fff own a reference. Leave the
+            // overwrite (including Drop) to the interpreter in that case.
+            self.tag(dst);
+            self.bytes(&[0x81, 0xea, 0xfc, 0x7f, 0, 0, 0x83, 0xfa, 3]);
+            self.exit(0x86); // jbe
+        }
+        self.bytes(&[0x49, 0x89, 0x85]);
+        self.imm(u32::from(dst) * 8);
+        self.bytes(DEC);
+    }
+    fn constant(&mut self, dst: u8, bits: u64) {
+        self.bytes(&[0x48, 0xb8]);
+        self.wide(bits);
+        self.store(dst, false);
+    }
+
+    // Convert the numeric union to xmm0 or xmm1. Negative doubles have
+    // high words above 0x7fff and must not be mistaken for pointer tags.
+    fn double(&mut self, r: u8, second: bool) {
+        self.tag(r);
+        self.bytes(&[0x81, 0xea, 0xf9, 0x7f, 0, 0]); // sub edx,0x7ff9
+        let integer = self.rel(EQ);
+        self.bytes(&[0x83, 0xfa, 6]);
+        self.exit(0x86);
+        let mode = if second { 0x8d } else { 0x85 };
+        self.bytes(&[0xf2, 0x41, 0x0f, 0x10, mode]);
+        self.imm(u32::from(r) * 8);
+        let end = self.rel(0);
+        self.bind(integer);
+        self.bytes(&[0xf2, 0x41, 0x0f, 0x2a, mode]);
+        self.imm(u32::from(r) * 8);
+        self.bind(end);
+    }
+    fn arithmetic(&mut self, op: O, d: u8, a: u8, b: u8) {
+        if matches!(op, O::Add | O::Sub | O::Mul | O::Div) {
+            // Keep integer arithmetic boxed until an overflow. Double
+            // multiply handles the sign of zero, including 0 * -1.
+            let mut floats = Vec::new();
+            let mut done = None;
+            if op != O::Div {
+                for r in [a, b] {
+                    self.tag(r);
+                    self.bytes(&[0x81, 0xfa, 0xf9, 0x7f, 0, 0]);
+                    floats.push(self.rel(NE));
+                }
+                self.lhs(a);
+                self.rhs(b);
+                match op {
+                    O::Add => self.bytes(&[0x01, 0xc8]),
+                    O::Sub => self.bytes(&[0x29, 0xc8]),
+                    _ => self.bytes(&[0x0f, 0xaf, 0xc1]),
+                }
+                floats.push(self.rel(0x80)); // jo
+                if op == O::Mul {
+                    self.bytes(&[0x85, 0xc0]);
+                    floats.push(self.rel(EQ));
+                }
+                self.box_int(INT);
+                done = Some(self.rel(0));
+            }
+            for label in floats {
+                self.bind(label);
+            }
+            self.double(a, false);
+            self.double(b, true);
+            let sse = match op {
+                O::Add => 0x58,
+                O::Sub => 0x5c,
+                O::Mul => 0x59,
+                _ => 0x5e,
+            };
+            self.bytes(&[0xf2, 0x0f, sse, 0xc1, 0x66, 0x0f, 0x2e, 0xc0]); // opSD; ucomisd xmm0,xmm0
+            self.exit(0x8a); // jp: canonicalize NaN through Boa
+            self.bytes(&[0x66, 0x48, 0x0f, 0x7e, 0xc0]); // movq rax,xmm0
+            if let Some(label) = done {
+                self.bind(label);
+            }
+        } else {
+            self.int(a);
+            self.int(b);
+            self.lhs(a);
+            self.rhs(b);
+            let mut tag = INT;
+            match op {
+                O::Mod => {
+                    // Positive dividend and divisor: idiv cannot trap
+                    // and a zero remainder never has a negative sign.
+                    self.bytes(&[0x85, 0xc0]);
+                    self.exit(0x88);
+                    self.bytes(&[0x85, 0xc9]);
+                    self.exit(0x8e);
+                    self.bytes(&[0x31, 0xd2, 0xf7, 0xf1, 0x89, 0xd0]);
+                }
+                O::BitAnd => self.bytes(&[0x21, 0xc8]),
+                O::BitOr => self.bytes(&[0x09, 0xc8]),
+                O::BitXor => self.bytes(&[0x31, 0xc8]),
+                O::ShiftLeft => self.bytes(&[0xd3, 0xe0]),
+                O::ShiftRight => self.bytes(&[0xd3, 0xf8]),
+                O::UnsignedShiftRight => {
+                    self.bytes(&[0xd3, 0xe8, 0x85, 0xc0]);
+                    self.exit(0x88);
+                }
+                _ => {
+                    let set = match op {
+                        O::LessThan => 0x9c,
+                        O::LessThanOrEq => 0x9e,
+                        O::GreaterThan => 0x9f,
+                        O::GreaterThanOrEq => 0x9d,
+                        O::StrictEq | O::Eq => 0x94,
+                        O::NotEq | O::StrictNotEq => 0x95,
+                        _ => unreachable!(),
+                    };
+                    self.bytes(&[0x39, 0xc8, 0x0f, set, 0xc0, 0x0f, 0xb6, 0xc0]); // cmp; setcc al; movzx eax,al
+                    tag = BOOL;
+                }
+            }
+            self.box_int(tag);
+        }
+        self.store(d, d == a || d == b);
+    }
+}
+// Assign each helper its own static entry. Index, tag and register operands
+// are immediates, with no runtime bytecode reads.
+macro_rules! select {
+    ($op:expr; $($name:ident),+ $(,)?) => {
+        match $op {
+            $(O::$name=>helpers::step::<{O::$name as u8}>,)+
+            _=>return None,
+        }
+    }
+}
+
+fn helper(op: O) -> Option<Helper> {
+    Some(
+        select!(op; Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
+        LessThan,LessThanOrEq,GreaterThan,GreaterThanOrEq,Eq,NotEq,StrictEq,StrictNotEq,Neg,Inc,Dec,
+        StoreLiteral,This,GetArgument,GetArgumentPair,GetArgumentRange,
+        GetArgumentDefaults,GetPropertyByName,GetLengthProperty,SetPropertyByName,CopyNamedField,
+        GetPropertyByValue,GetPropertyByValuePush,SetPropertyByValue,GetName,GetNameAndLocator,
+        GetLocator,SetNameByLocator,SetName,DefInitVar,PutLexicalValue,PushBinding,PushFromRegister,
+        TakeToStack,TakeCallTarget,PushRegisterPair,PrepareNamedCall,Pop,PopIntoRegister,
+        StoreRecord,StoreEmptyObject,StoreNewArray,LogicalNot,TypeOf,TestType,BitwiseLiteral,
+        JumpIfTrue,JumpIfFalse,LogicalAnd,LogicalOr,JumpIfType,JumpIfLooseNull,JumpIfNotLooseNull,
+        Case,JumpIfStrictDifferent,JumpIfLooseEqual,JumpIfLooseDifferent),
+    )
+}
+
+impl Asm {
+    fn instruction(&mut self, op: O, args: &[u8], code: &CodeBlock) -> Option<()> {
+        let regs = code.register_count;
+        let branch = matches!(
+            op,
+            O::Jump
+                | O::JumpIfTrue
+                | O::JumpIfFalse
+                | O::LogicalAnd
+                | O::LogicalOr
+                | O::JumpIfType
+                | O::JumpIfLooseNull
+                | O::JumpIfNotLooseNull
+                | O::Case
+                | O::JumpIfStrictDifferent
+                | O::JumpIfLooseEqual
+                | O::JumpIfLooseDifferent
+                | O::JumpIfNull
+                | O::JumpIfNotNull
+                | O::JumpIfNotUndefined
+                | O::JumpIfNullOrUndefined
+                | O::Coalesce
+                | O::JumpIfMask
+                | O::JumpIfInteger
+                | O::JumpIfNotLessThan
+                | O::JumpIfNotGreaterThan
+                | O::JumpIfNotLessThanOrEqual
+                | O::JumpIfNotGreaterThanOrEqual
+        );
+        let (target, fields) = if branch {
+            (
+                u32::from_le_bytes(*args.first_chunk()?) as usize,
+                &args[4..],
+            )
+        } else {
+            (0, args)
+        };
+        if fields.len() > 8 {
+            return None;
+        }
+        let mut pack = [0; 8];
+        pack[..fields.len()].copy_from_slice(fields);
+        let [a, b, c, d, ..] = pack;
+        let packed = u64::from_le_bytes(pack);
+        // A wide index starts with 254 or 255. The other bytes in a
+        // fixed-width literal are never register or cache indices.
+        let narrow = match op {
+            O::StoreInt8
+            | O::StoreInt16
+            | O::StoreInt32
+            | O::StoreFloat
+            | O::JumpIfMask
+            | O::JumpIfInteger => 1,
+            O::BitwiseLiteral | O::GetArgumentDefaults => 2,
+            _ => fields.len(),
+        };
+        if fields.get(..narrow)?.iter().any(|x| *x >= 254) {
+            return None;
+        }
+        let valid = |r: u8| u32::from(r) < regs;
+        self.bytes(&[0x45, 0x85, 0xf6]); // test r14d,r14d
+        self.exit(EQ);
+        match op {
+            O::StoreUndefined
+            | O::StoreNull
+            | O::StoreTrue
+            | O::StoreFalse
+            | O::StoreZero
+            | O::StoreOne
+            | O::StoreInt8
+            | O::StoreInt16
+            | O::StoreInt32
+            | O::StoreFloat
+                if valid(a) =>
+            {
+                let int = |v: i32| INT | u64::from(v as u32);
+                let bits = match op {
+                    O::StoreUndefined => NULL | 1,
+                    O::StoreNull => NULL,
+                    O::StoreTrue => BOOL | 1,
+                    O::StoreFalse => BOOL,
+                    O::StoreZero => INT,
+                    O::StoreOne => INT | 1,
+                    O::StoreInt8 => int(i32::from(b as i8)),
+                    O::StoreInt16 => int(i32::from(i16::from_le_bytes([b, c]))),
+                    O::StoreInt32 => int((packed >> 8) as i32),
+                    _ => canonical(f64::from(f32::from_bits((packed >> 8) as u32))),
+                };
+                self.constant(a, bits);
+            }
+            O::Add
+            | O::Sub
+            | O::Mul
+            | O::Div
+            | O::Mod
+            | O::BitAnd
+            | O::BitOr
+            | O::BitXor
+            | O::ShiftLeft
+            | O::ShiftRight
+            | O::UnsignedShiftRight
+            | O::LessThan
+            | O::LessThanOrEq
+            | O::GreaterThan
+            | O::GreaterThanOrEq
+            | O::Eq
+            | O::StrictEq
+            | O::NotEq
+            | O::StrictNotEq
+                if valid(a) && valid(b) && valid(c) =>
+            {
+                let guards = self.exits.len();
+                self.arithmetic(op, a, b, c);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::Inc | O::Dec | O::Neg if valid(a) && valid(b) => {
+                let guards = self.exits.len();
+                let src = if op == O::Neg { a } else { b };
+                self.int(src);
+                self.lhs(src);
+                match op {
+                    O::Inc => self.bytes(&[0xff, 0xc0]),
+                    O::Dec => self.bytes(&[0xff, 0xc8]),
+                    _ => {
+                        self.bytes(&[0xf7, 0xd8]);
+                        self.exit(EQ);
+                    } // -0
+                }
+                self.exit(0x80);
+                self.box_int(INT);
+                self.store(a, a == src);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::Jump => {
+                self.bytes(DEC);
+                self.branch(0, target);
+            }
+            O::JumpIfNotLessThan
+            | O::JumpIfNotGreaterThan
+            | O::JumpIfNotLessThanOrEqual
+            | O::JumpIfNotGreaterThanOrEqual
+                if valid(a) && valid(b) =>
+            {
+                self.int(a);
+                self.int(b);
+                self.lhs(a);
+                self.rhs(b);
+                self.bytes(DEC);
+                self.bytes(&[0x39, 0xc8]);
+                self.branch(
+                    match op {
+                        O::JumpIfNotLessThan => 0x8d,
+                        O::JumpIfNotGreaterThan => 0x8e,
+                        O::JumpIfNotLessThanOrEqual => 0x8f,
+                        _ => 0x8c,
+                    },
+                    target,
+                );
+            }
+            O::JumpIfNull
+            | O::JumpIfNotNull
+            | O::JumpIfNotUndefined
+            | O::JumpIfNullOrUndefined
+            | O::Coalesce
+                if valid(a) =>
+            {
+                self.bytes(DEC);
+                if matches!(op, O::Coalesce | O::JumpIfNullOrUndefined) {
+                    self.tag(a);
+                    self.bytes(&[0x81, 0xfa, 0xfb, 0x7f, 0, 0]);
+                } else {
+                    self.bytes(&[0x48, 0xb8]);
+                    self.wide(NULL | u64::from(op == O::JumpIfNotUndefined));
+                    self.bytes(&[0x49, 0x39, 0x85]);
+                    self.imm(u32::from(a) * 8);
+                }
+                self.branch(
+                    if matches!(op, O::JumpIfNull | O::JumpIfNullOrUndefined) {
+                        EQ
+                    } else {
+                        NE
+                    },
+                    target,
+                );
+            }
+            O::JumpIfMask if valid(a) => {
+                self.int(a);
+                self.lhs(a);
+                self.bytes(DEC);
+                self.bytes(&[0xa9]);
+                self.imm((packed >> 8) as u32);
+                self.branch(if pack[5] != 0 { NE } else { EQ }, target);
+            }
+            O::JumpIfInteger if valid(a) => {
+                let cc = match O::decode(b) {
+                    O::Eq | O::StrictEq => EQ,
+                    O::LessThan => 0x8c,
+                    O::LessThanOrEq => 0x8e,
+                    O::GreaterThan => 0x8f,
+                    O::GreaterThanOrEq => 0x8d,
+                    _ => return None,
+                };
+                self.int(a);
+                self.lhs(a);
+                self.bytes(DEC);
+                self.bytes(&[0x83, 0xf8, c]);
+                self.branch(cc ^ u8::from(d == 0), target);
+            }
+            O::GetPropertyByName | O::SetPropertyByName => {
+                let site = code.ic.get(usize::from(c))?;
+                let mut args = packed;
+                if let Some((layout, index)) = site.primary_slot(op == O::SetPropertyByName) {
+                    args |= u64::from(index) << 24 | u64::from(layout) << 32;
+                }
+                self.helper(helper(op)?, args, None);
+            }
+            O::Move if valid(a) && valid(b) => {
+                if a == b {
+                    self.bytes(DEC);
+                } else {
+                    // Both indices are valid and distinct. The typed
+                    // assignment handles references and has no VM or GC
+                    // callout, so r13 remains valid across the call.
+                    self.bytes(&[0x49, 0x8d, 0xbd]); // lea rdi,[r13+dst]
+                    self.imm(u32::from(a) * 8);
+                    self.bytes(&[0x49, 0x8d, 0xb5]); // lea rsi,[r13+src]
+                    self.imm(u32::from(b) * 8);
+                    self.call(helpers::assign as *const () as usize);
+                    self.bytes(DEC);
+                }
+            }
+            O::JumpIfTrue | O::JumpIfFalse | O::LogicalAnd | O::LogicalOr if valid(a) => {
+                // Boolean and i32 share a low-word truth test. Objects,
+                // floats and other tags need the full ToBoolean operation.
+                self.tag(a);
+                self.bytes(&[0x81, 0xea, 0xf9, 0x7f, 0, 0, 0x83, 0xfa, 1]);
+                let other = self.rel(0x87);
+                self.bytes(DEC);
+                self.lhs(a);
+                self.bytes(&[0x85, 0xc0]);
+                self.branch(
+                    if matches!(op, O::JumpIfTrue | O::LogicalOr) {
+                        NE
+                    } else {
+                        EQ
+                    },
+                    target,
+                );
+                let done = self.rel(0);
+                self.bind(other);
+                self.helper(helper(op)?, packed, Some(target));
+                self.bind(done);
+            }
+            O::IncrementLoopIteration => {
+                // The reducer can execute hundreds of iterations within a
+                // single poll budget. Yield at its entry even when the poll
+                // interrupted the preceding iteration midway through.
+                if let Some(&[step, dst, src, cmp, _, _, _, _, lhs, bound, body]) =
+                    code.bytecode.bytes.get(self.pc + 1..)?.first_chunk::<11>()
+                    && dst == src
+                    && src == lhs
+                    && dst < 254
+                    && bound < 254
+                    && ((step == O::Inc as u8 && cmp == O::JumpIfNotLessThan as u8)
+                        || (step == O::Dec as u8 && cmp == O::JumpIfNotGreaterThan as u8))
+                    && matches!(
+                        O::decode(body),
+                        O::PrepareNamedCall | O::PushFromRegister | O::Move | O::Add
+                    )
+                {
+                    return None;
+                }
+                self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
+                self.imm(self.pc as u32);
+                self.bytes(&[0x44, 0x89, 0xf2]); // mov edx,r14d
+                self.call(helpers::advance as *const () as usize);
+                self.bytes(&[0x85, 0xc0]);
+                self.exit(EQ);
+                self.bytes(&[0x41, 0x89, 0xc6]);
+                self.bytes(DEC);
+            }
+            O::Call | O::SetAccumulator | O::CheckReturn => {
+                let call = op == O::Call;
+                // Supply a scratch word for the new base, retaining SysV alignment.
+                self.bytes(&[0x48, 0x83, 0xec, 0x10, 0x49, 0x89, 0xe0]); // sub rsp,16; mov r8,rsp
+                self.bytes(&[0x4c, 0x89, 0xe7, 0xbe]);
+                self.imm(if call {
+                    u32::from(a)
+                } else {
+                    u32::from(op == O::SetAccumulator)
+                });
+                self.bytes(&[0x44, 0x89, 0xf2, 0xb9]);
+                self.imm(self.pc as u32);
+                self.call(if call {
+                    helpers::call as *const () as usize
+                } else {
+                    helpers::leave as *const () as usize
+                });
+                self.bytes(&[0x48, 0x83, 0xc4, 0x10, 0x48, 0x85, 0xd2]); // add rsp,16; test rdx,rdx
+                let local = self.rel(EQ);
+                self.bytes(&[
+                    0x4c, 0x8b, 0x6c, 0x24, 0xf0, 0x41, 0x89, 0xc6, 0x3e, 0xff, 0xe2,
+                ]); // mov r13,[rsp-16]; mov r14d,eax; notrack jmp rdx
+                self.bind(local);
+                self.bytes(&[0x85, 0xc0]);
+                self.exit(EQ);
+                self.bytes(&[0x41, 0x89, 0xc6]);
+            }
+            _ => self.helper(helper(op)?, packed, branch.then_some(target)),
+        }
+        Some(())
+    }
+}
+
+fn canonical(x: f64) -> u64 {
+    if x.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        x.to_bits()
+    }
+}
+
+pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
+    let bytes = &code.bytecode.bytes;
+    if !(12..=8192).contains(&bytes.len()) || !code.is_ordinary() {
+        return None;
+    }
+    let mut asm = Asm::default();
+    // endbr64; save three callee-saves (rsp is now 16-byte aligned);
+    // mov r12,rdi; mov r13,rsi; mov r14d,edx; notrack jmp rcx.
+    asm.bytes(&[
+        0xf3, 0x0f, 0x1e, 0xfa, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x49, 0x89, 0xfc, 0x49, 0x89,
+        0xf5, 0x41, 0x89, 0xd6, 0x3e, 0xff, 0xe1,
+    ]);
+    let mut labels = vec![0; bytes.len() + 1];
+    let mut entries = vec![0; bytes.len() + 1];
+    let mut instructions = InstructionIterator::new(&code.bytecode);
+    while let Some((pc, op, _)) = instructions.next() {
+        let args = &bytes[pc + 1..instructions.pc()];
+        let start = asm.buf.len();
+        labels[pc] = start;
+        asm.pc = pc;
+        let exits = asm.exits.len();
+        let supported = if let (O::StoreDouble, [dst, rest @ ..]) = (op, args)
+            && rest.len() == 8
+            && u32::from(*dst) < code.register_count
+        {
+            asm.bytes(&[0x45, 0x85, 0xf6]);
+            asm.exit(EQ);
+            asm.constant(*dst, canonical(f64::from_le_bytes(*rest.first_chunk()?)));
+            true
+        } else {
+            asm.instruction(op, args, code).is_some()
+        };
+        if supported {
+            entries[pc] = start as u32;
+        } else {
+            entries[pc] = super::EXIT | start as u32;
+            asm.buf.truncate(start);
+            asm.exits.truncate(exits);
+            asm.exit(0);
+        }
+    }
+    labels[bytes.len()] = asm.buf.len();
+    entries[bytes.len()] = super::EXIT | asm.buf.len() as u32;
+    asm.pc = bytes.len();
+    asm.exit(0);
+    for (from, target) in std::mem::take(&mut asm.branches) {
+        let offset = *labels.get(target)?;
+        if offset == 0 {
+            return None;
+        }
+        asm.patch(from, offset);
+    }
+    // Share the epilogue and each instruction's cold side exits.
+    let mut returns = Vec::new();
+    let mut last = None;
+    for (from, pc) in std::mem::take(&mut asm.exits) {
+        let at = match last {
+            Some((prev, label)) if prev == pc => label,
+            _ => {
+                let at = asm.buf.len();
+                asm.bytes(&[0xb8]);
+                asm.imm(pc as u32);
+                returns.push(asm.rel(0));
+                last = Some((pc, at));
+                at
+            }
+        };
+        asm.patch(from, at);
+    }
+    for label in returns {
+        asm.bind(label);
+    }
+    // shl r14,32; or rax,r14; restore r14,r13,r12; ret.
+    asm.bytes(&[
+        0x49, 0xc1, 0xe6, 0x20, 0x4c, 0x09, 0xf0, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0xc3,
+    ]);
+    Some(Program {
+        code: Mapping::publish(&asm.buf)?,
+        entries: entries.into_boxed_slice(),
+    })
+}

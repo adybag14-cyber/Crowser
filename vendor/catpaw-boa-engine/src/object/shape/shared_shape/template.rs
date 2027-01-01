@@ -117,6 +117,7 @@ impl ObjectTemplate {
         let object = Object {
             data: ObjectData::new(data),
             extensible: true,
+            pending_intrinsic: false,
             properties: PropertyMap {
                 indexed_properties: IndexedProperties::default(),
                 shape: self.shape.clone().into(),
@@ -143,6 +144,7 @@ impl ObjectTemplate {
         let object = Object {
             data: ObjectData::new(data),
             extensible: true,
+            pending_intrinsic: false,
             properties: PropertyMap {
                 indexed_properties,
                 shape: self.shape.clone().into(),

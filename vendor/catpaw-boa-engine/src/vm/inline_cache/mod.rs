@@ -662,6 +662,33 @@ impl InlineCache {
         })
     }
 
+    /// Snapshot an immutable own-data slot for generated code. Layout
+    /// stamps never recycle; embedding one cannot keep its shape alive.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(any(
+            feature = "jsvalue-enum",
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace",
+            miri
+        ))
+    ))]
+    pub(super) fn primary_slot(&self, write: bool) -> Option<(u32, u8)> {
+        let primary = self.data[0].get();
+        let slot = primary.unpack();
+        if primary.layout == 0
+            || slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            || slot.attributes.is_accessor_descriptor()
+            || (write && !slot.attributes.contains(SlotAttributes::WRITABLE))
+        {
+            return None;
+        }
+        Some((primary.layout, u8::try_from(slot.index).ok()?))
+    }
+
     /// The zero ID denotes unversioned layouts, never a hit.
     #[inline(always)]
     pub(crate) fn own_data(&self, shape: &Shape) -> Option<Slot> {

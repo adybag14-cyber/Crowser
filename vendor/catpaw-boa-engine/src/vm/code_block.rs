@@ -148,6 +148,21 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) bytecode: Bytecode,
 
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        target_pointer_width = "64",
+        not(any(
+            feature = "jsvalue-enum",
+            feature = "trace",
+            feature = "fuzz",
+            feature = "native-backtrace",
+            miri
+        ))
+    ))]
+    #[unsafe_ignore_trace]
+    pub(crate) native: super::jit::Tier,
+
     /// Decoded scalar operations for short synchronous callbacks.
     #[unsafe_ignore_trace]
     pub(crate) leaf: std::cell::OnceCell<Option<super::leaf::Program>>,
@@ -192,6 +207,19 @@ impl CodeBlock {
         flags.set(CodeBlockFlags::STRICT, strict);
         Self {
             bytecode: Bytecode::default(),
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_pointer_width = "64",
+                not(any(
+                    feature = "jsvalue-enum",
+                    feature = "trace",
+                    feature = "fuzz",
+                    feature = "native-backtrace",
+                    miri
+                ))
+            ))]
+            native: Default::default(),
             leaf: std::cell::OnceCell::new(),
             initializers: std::cell::OnceCell::new(),
             constants: ThinVec::default(),

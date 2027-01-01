@@ -48,6 +48,19 @@ mod completion_record;
 /// Function-level counters and debugger source metadata.
 pub mod coverage;
 mod inline_cache;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_pointer_width = "64",
+    not(any(
+        feature = "jsvalue-enum",
+        feature = "trace",
+        feature = "fuzz",
+        feature = "native-backtrace",
+        miri
+    ))
+))]
+pub(crate) mod jit;
 mod leaf;
 #[cfg(not(any(feature = "trace", feature = "fuzz")))]
 mod local;

@@ -111,6 +111,17 @@ pub(super) fn run(
     remaining: i64,
     budget: u32,
 ) -> Option<(u32, u64)> {
+    if body.len() >= 5 && body[body.len() - 5] == O::Call as u8 {
+        return factory(
+            frame,
+            body,
+            regs,
+            [counter, bound],
+            delta,
+            remaining,
+            budget,
+        );
+    }
     let &[
         prep,
         array,
@@ -238,4 +249,128 @@ pub(super) fn run(
         writes &= writes - 1;
     }
     Some((cost * done, u64::from(done)))
+}
+
+// Batch push(f(i + offset)) when f is a fully decoded scalar leaf
+// returning one fresh record. The caller's receiver, method and binding
+// must all stay invariant; no coercions, accessors or JS are allowed.
+fn factory(
+    frame: &CallFrame,
+    body: &[u8],
+    regs: &mut [JsValue],
+    [counter, bound]: [u8; 2],
+    delta: i64,
+    remaining: i64,
+    budget: u32,
+) -> Option<(u32, u64)> {
+    use crate::{Context, builtins::function::OrdinaryFunction};
+    let &[
+        prep,
+        array,
+        ic,
+        ref callee @ ..,
+        add,
+        tmp,
+        lhs,
+        rhs,
+        take,
+        arg,
+        call,
+        1,
+        push,
+        1,
+        pop,
+    ] = body
+    else {
+        return None;
+    };
+    if prep != O::PrepareNamedCall as u8
+        || add != O::Add as u8
+        || lhs != counter
+        || take != O::TakeToStack as u8
+        || arg != tmp
+        || call != O::Call as u8
+        || push != call
+        || pop != O::Pop as u8
+        || [counter, bound, array, ic, rhs, tmp]
+            .iter()
+            .any(|&r| r >= 254)
+        || [0, counter, bound, array, rhs].contains(&tmp)
+        || [array, rhs].contains(&counter)
+    {
+        return None;
+    }
+    let (func, cost) = match *callee {
+        [op, index, 1] if op == O::PushBinding as u8 && index < 254 => (
+            Context::frame_binding(frame, frame.code_block.bindings.get(usize::from(index))?)?,
+            11,
+        ),
+        [a, 0, b, index]
+            if a == O::PushFromRegister as u8
+                && b == a
+                && index < 254
+                && index != tmp
+                && index != counter =>
+        {
+            (regs.get(usize::from(index))?.clone(), 12)
+        }
+        _ => return None,
+    };
+    let func = func.as_object()?;
+    let func = func.downcast_ref::<OrdinaryFunction>()?;
+    let code = func.codeblock();
+    let program = code.leaf.get()?.as_ref()?;
+    let plan = program.record_factory(code)?;
+    let cost = cost + plan.cost();
+    let prototype = func
+        .realm()
+        .intrinsics()
+        .constructors()
+        .object()
+        .prototype_ref();
+    let count = (remaining as usize)
+        .min((budget / cost) as usize)
+        .min(boa_gc::allocation_budget::<VTableObject<OrdinaryObject>>());
+    if count < 2 {
+        return None;
+    }
+    let offset = regs.get(usize::from(rhs))?.as_i32()?;
+    let receiver = regs.get(usize::from(array))?;
+    let method = super::load(receiver, frame.code_block.ic.get(usize::from(ic))?, false)?;
+    if method.with_object(|o| o.downcast_ref::<NativeFunctionObject>().map(|f| f.fast_tag))??
+        != super::BuiltinFastTag::ArrayPush
+    {
+        return None;
+    }
+    let obj = receiver.as_object()?;
+    let (mut array, len) = opcode::dense_append_target(&obj, None, &frame.realm)?;
+    let props = array.properties_mut();
+    let IndexedProperties::DenseElement(elements) = &mut props.indexed_properties else {
+        return None;
+    };
+    if elements.len() != len as usize || len as usize + count > i32::MAX as usize {
+        return None;
+    }
+    let index = usize::from(counter);
+    let mut current = regs[index].as_i32()?;
+    let mut done = 0;
+    for _ in 0..count {
+        let next = current + delta as i32;
+        let Some(value) = next.checked_add(offset) else {
+            break;
+        };
+        let Some(record) = plan.create(prototype, value) else {
+            break;
+        };
+        elements.push(record.into());
+        current = next;
+        done += 1;
+    }
+    if done == 0 {
+        return None;
+    }
+    props.storage[0] = ((len + done) as i32).into();
+    regs[index] = current.into();
+    regs[usize::from(tmp)] = JsValue::undefined();
+    Some((done * cost, u64::from(done)))
 }

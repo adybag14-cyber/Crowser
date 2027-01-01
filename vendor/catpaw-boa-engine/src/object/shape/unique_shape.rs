@@ -25,6 +25,7 @@ struct Inner {
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
+    pending: GcRefCell<Option<Gc<GcRefCell<Option<Initializer>>>>>,
 }
 
 /// Represents a [`Shape`] that is not shared with any other object.
@@ -38,7 +39,23 @@ pub(crate) struct UniqueShape {
     inner: Gc<Inner>,
 }
 
+#[derive(Debug, Trace, Finalize)]
+pub(crate) struct Initializer {
+    pub(crate) realm: crate::realm::Realm,
+    #[unsafe_ignore_trace]
+    pub(crate) init: fn(&crate::realm::Realm),
+}
+
 impl UniqueShape {
+    pub(crate) fn defer(&self, pending: Gc<GcRefCell<Option<Initializer>>>) {
+        *self.inner.pending.borrow_mut() = Some(pending);
+    }
+
+    pub(crate) fn take_initializer(&self) -> Option<Initializer> {
+        let shared = self.inner.pending.borrow_mut().take()?;
+        shared.borrow_mut().take()
+    }
+
     /// Create a new [`UniqueShape`].
     pub(crate) fn new(prototype: JsPrototype, property_table: PropertyTableInner) -> Self {
         Self {
@@ -46,6 +63,7 @@ impl UniqueShape {
                 property_table: RefCell::new(property_table),
                 layout_id: std::cell::Cell::new(0),
                 prototype: GcRefCell::new(prototype),
+                pending: GcRefCell::default(),
             }),
         }
     }

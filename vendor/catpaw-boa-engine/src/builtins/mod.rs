@@ -242,6 +242,12 @@ pub(crate) fn canonicalize_keyed_collection_key(value: JsValue) -> JsValue {
 }
 
 impl Realm {
+    fn defer_constructor<B: BuiltInConstructor>(&self) {
+        let pair = B::STANDARD_CONSTRUCTOR(self.intrinsics().constructors());
+        pair.constructor()
+            .defer_intrinsic(self, B::init, Some(pair.prototype_ref()));
+    }
+
     /// Abstract operation [`CreateIntrinsics ( realmRec )`][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-createintrinsics
@@ -254,45 +260,45 @@ impl Realm {
         IteratorConstructor::init(self);
         WrapForValidIterator::init(self);
         IteratorHelper::init(self);
-        Math::init(self);
-        Json::init(self);
+        Math::get(self.intrinsics()).defer_intrinsic(self, Math::init, None);
+        Json::get(self.intrinsics()).defer_intrinsic(self, Json::init, None);
         Array::init(self);
         ArrayIterator::init(self);
         Proxy::init(self);
-        ArrayBuffer::init(self);
-        SharedArrayBuffer::init(self);
-        BigInt::init(self);
-        Boolean::init(self);
-        Date::init(self);
-        DataView::init(self);
-        Map::init(self);
+        self.defer_constructor::<ArrayBuffer>();
+        self.defer_constructor::<SharedArrayBuffer>();
+        self.defer_constructor::<BigInt>();
+        self.defer_constructor::<Boolean>();
+        self.defer_constructor::<Date>();
+        self.defer_constructor::<DataView>();
+        self.defer_constructor::<Map>();
         MapIterator::init(self);
         IsFinite::init(self);
         IsNaN::init(self);
         ParseInt::init(self);
         ParseFloat::init(self);
-        Number::init(self);
+        self.defer_constructor::<Number>();
         Eval::init(self);
-        Set::init(self);
+        self.defer_constructor::<Set>();
         SetIterator::init(self);
-        String::init(self);
+        self.defer_constructor::<String>();
         StringIterator::init(self);
-        RegExp::init(self);
+        self.defer_constructor::<RegExp>();
         RegExpStringIterator::init(self);
-        BuiltinTypedArray::init(self);
-        Int8Array::init(self);
-        Uint8Array::init(self);
-        Uint8ClampedArray::init(self);
-        Int16Array::init(self);
-        Uint16Array::init(self);
-        Int32Array::init(self);
-        Uint32Array::init(self);
-        BigInt64Array::init(self);
-        BigUint64Array::init(self);
+        self.defer_constructor::<BuiltinTypedArray>();
+        self.defer_constructor::<Int8Array>();
+        self.defer_constructor::<Uint8Array>();
+        self.defer_constructor::<Uint8ClampedArray>();
+        self.defer_constructor::<Int16Array>();
+        self.defer_constructor::<Uint16Array>();
+        self.defer_constructor::<Int32Array>();
+        self.defer_constructor::<Uint32Array>();
+        self.defer_constructor::<BigInt64Array>();
+        self.defer_constructor::<BigUint64Array>();
         #[cfg(feature = "float16")]
         typed_array::Float16Array::init(self);
-        Float32Array::init(self);
-        Float64Array::init(self);
+        self.defer_constructor::<Float32Array>();
+        self.defer_constructor::<Float64Array>();
         Symbol::init(self);
         Error::init(self);
         RangeError::init(self);
@@ -306,10 +312,14 @@ impl Realm {
         SuppressedError::init(self);
         DisposableStack::init(self);
         AsyncDisposableStack::init(self);
-        Reflect::init(self);
+        <Reflect as IntrinsicObject>::get(self.intrinsics()).defer_intrinsic(
+            self,
+            Reflect::init,
+            None,
+        );
         Generator::init(self);
         GeneratorFunction::init(self);
-        Promise::init(self);
+        self.defer_constructor::<Promise>();
         AsyncFunction::init(self);
         AsyncGenerator::init(self);
         AsyncGeneratorFunction::init(self);
@@ -318,9 +328,9 @@ impl Realm {
         DecodeUri::init(self);
         DecodeUriComponent::init(self);
         WeakRef::init(self);
-        WeakMap::init(self);
-        WeakSet::init(self);
-        Atomics::init(self);
+        self.defer_constructor::<WeakMap>();
+        self.defer_constructor::<WeakSet>();
+        Atomics::get(self.intrinsics()).defer_intrinsic(self, Atomics::init, None);
         FinalizationRegistry::init(self);
 
         #[cfg(feature = "annex-b")]

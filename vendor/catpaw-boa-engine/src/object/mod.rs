@@ -288,6 +288,9 @@ pub struct Object<T: ?Sized> {
     pub(crate) properties: PropertyMap,
     /// Whether it can have new properties added to it.
     pub(crate) extensible: bool,
+    // Fits next to extensible in the repr(C) padding. Only intrinsic
+    // placeholders with a private unique shape can have this flag.
+    pending_intrinsic: bool,
     /// The `[[PrivateElements]]` internal slot.
     private_elements: ThinVec<(PrivateName, PrivateElement)>,
     /// The inner object data
@@ -299,6 +302,7 @@ impl<T: Default> Default for Object<T> {
         Self {
             properties: PropertyMap::default(),
             extensible: true,
+            pending_intrinsic: false,
             private_elements: ThinVec::new(),
             data: ObjectData::default(),
         }
@@ -746,12 +750,14 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 data: ObjectData::new(OrdinaryObject),
                 properties: PropertyMap::default(),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             },
             prototype: Object {
                 data: ObjectData::new(OrdinaryObject),
                 properties: PropertyMap::default(),
                 extensible: true,
+                pending_intrinsic: false,
                 private_elements: ThinVec::new(),
             },
             length: 0,
@@ -1019,6 +1025,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
             let mut constructor = Object {
                 properties: self.constructor_object.properties,
                 extensible: self.constructor_object.extensible,
+                pending_intrinsic: false,
                 private_elements: self.constructor_object.private_elements,
                 data: ObjectData::new(data),
             };

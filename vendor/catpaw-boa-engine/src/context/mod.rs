@@ -171,6 +171,19 @@ impl std::fmt::Debug for Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_os = "linux",
+            target_pointer_width = "64",
+            not(any(
+                feature = "jsvalue-enum",
+                feature = "trace",
+                feature = "fuzz",
+                feature = "native-backtrace",
+                miri
+            ))
+        ))]
+        crate::vm::jit::report();
         if !self.can_block {
             CANNOT_BLOCK_COUNTER.set(CANNOT_BLOCK_COUNTER.get() - 1);
         }

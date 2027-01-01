@@ -191,6 +191,9 @@ impl<T: ?Sized> GcRefCell<T> {
         if self.borrow.get().borrowed() != BorrowState::Unused {
             return Err(BorrowMutError);
         }
+        // Ordinary writes are remembered by the target's handle count.
+        // During finalization a move can invalidate counts already sampled.
+        crate::MUTATED.set(true);
         self.borrow.set(self.borrow.get().set_writing());
 
         // SAFETY: This is safe as the value is rooted if it was not previously rooted,

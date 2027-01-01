@@ -42,35 +42,34 @@ type GcErasedPointer = NonNull<GcBox<NonTraceable>>;
 type EphemeronPointer = NonNull<dyn ErasedEphemeronBox>;
 type ErasedWeakMapBoxPointer = NonNull<dyn ErasedWeakMapBox>;
 
+thread_local!(static MUTATED: Cell<bool> = const { Cell::new(false) });
 thread_local!(static GC_DROPPING: Cell<bool> = const { Cell::new(false) });
 thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     config: GcConfig::default(),
     runtime: GcRuntimeData::default(),
+    promoted: 0,
     strongs: Vec::default(),
     pages: slab::Pages::default(),
     weaks: Vec::default(),
     weak_maps: Vec::default(),
 }));
 
+// The allocation trigger is absolute, so even the batched record allocator
+// has a precise budget. Limit promotion debt independently of the nursery.
+const NURSERY: usize = 16 * 1024 * 1024;
+const MAJOR_FLOOR: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy)]
 struct GcConfig {
-    /// The threshold at which the garbage collector will trigger a collection.
     threshold: usize,
-    /// The percentage of used space at which the garbage collector will trigger a collection.
-    used_space_percentage: usize,
+    major: usize,
 }
 
-// Setting the defaults to an arbitrary value currently.
-//
-// TODO: Add a configure later
 impl Default for GcConfig {
     fn default() -> Self {
         Self {
-            // Start at 32MB nursery to prevent mid-render stop-the-world GC pauses
-            // during heavy SPA/component workloads; quiescent/discarded tabs still
-            // reclaim immediately via explicit force_collect().
-            threshold: 32 * 1024 * 1024,
-            used_space_percentage: 50,
+            threshold: NURSERY,
+            major: MAJOR_FLOOR,
         }
     }
 }
@@ -85,6 +84,8 @@ struct GcRuntimeData {
 struct BoaGc {
     config: GcConfig,
     runtime: GcRuntimeData,
+    // The promoted prefix stays marked between major collections.
+    promoted: usize,
     strongs: Vec<GcErasedPointer>,
     pages: slab::Pages,
     weaks: Vec<EphemeronPointer>,
@@ -92,8 +93,11 @@ struct BoaGc {
 }
 
 impl BoaGc {
-    fn nodes(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
-        self.strongs.iter().copied().chain(self.pages.nodes())
+    fn nursery(&self) -> impl Iterator<Item = GcErasedPointer> + '_ {
+        self.strongs[self.promoted..]
+            .iter()
+            .copied()
+            .chain(self.pages.nursery())
     }
 }
 
@@ -204,15 +208,10 @@ impl Allocator {
 
     fn manage_state(gc: &mut BoaGc) {
         if gc.runtime.bytes_allocated > gc.config.threshold {
-            Collector::collect(gc);
-
-            // Post collection check
-            // If the allocated bytes are still above the threshold, increase the threshold.
-            if gc.runtime.bytes_allocated
-                > gc.config.threshold / 100 * gc.config.used_space_percentage
-            {
-                gc.config.threshold =
-                    gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
+            if gc.config.threshold.saturating_sub(NURSERY) >= gc.config.major {
+                Collector::collect(gc);
+            } else {
+                Collector::minor(gc);
             }
         }
     }
@@ -241,21 +240,63 @@ struct Collector;
 impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
+        for node in &gc.strongs[..gc.promoted] {
+            // SAFETY: these are the survivors of the previous sweep.
+            unsafe { node.as_ref() }.header.unmark();
+        }
+        gc.promoted = 0;
+        gc.pages.demote();
+        Self::minor(gc);
+        gc.config.major = MAJOR_FLOOR.max(gc.runtime.bytes_allocated.saturating_mul(2));
+    }
+
+    /// A counted incoming edge is the write barrier. Subtract only handles
+    /// inside nursery nodes and ephemeron values. A young target with any
+    /// residual handle is reachable from Rust or an old container. This
+    /// handles moves as well as clones, including writes through already
+    /// open GcRefMut guards, without knowing which allocation owns a cell.
+    /// Old nodes remain black, so the tracer stops at the nursery boundary.
+    /// All ephemerons participate: a dead young key must clear even an old
+    /// observer, and values conditional on old keys must remain reachable.
+    fn minor(gc: &mut BoaGc) {
         gc.runtime.collections += 1;
 
         Self::trace_non_roots(gc);
 
         let mut tracer = Tracer::new();
 
-        let unreachables = Self::mark_heap(&mut tracer, gc.nodes(), &gc.weaks, &gc.weak_maps);
+        let unreachables = Self::mark_heap(&mut tracer, gc.nursery(), &gc.weaks, &gc.weak_maps);
 
         assert!(tracer.is_empty(), "The queue should be empty");
 
         // Only finalize if there are any unreachable nodes.
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
+            MUTATED.set(false);
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
             unsafe { Self::finalize(&unreachables) };
+
+            // A finalizer can move (not clone) a handle out of a dead
+            // cell. In this rare case, recount nursery edges and revisit
+            // live sources whose outgoing edges may also have changed.
+            if MUTATED.get() || !unreachables.weak.is_empty() {
+                for ptr in gc.nursery() {
+                    // SAFETY: sweep has not started, all boxes are live.
+                    let node = unsafe { ptr.as_ref() };
+                    node.reset_non_root_count();
+                    if node.is_marked() {
+                        // SAFETY: ptr owns this vtable and is still live.
+                        unsafe { node.trace_fn()(ptr, &mut tracer) };
+                    }
+                }
+                for ptr in &gc.weaks {
+                    // SAFETY: ephemerons are retained until sweep.
+                    unsafe { ptr.as_ref() }.header().reset_non_root_count();
+                }
+                Self::trace_non_roots(gc);
+                // SAFETY: all queued edges point into the intact heap.
+                unsafe { tracer.trace_until_empty() };
+            }
 
             // Mark bits only accumulate until sweep, and the collector's
             // exclusive borrow prevents new allocations. Only the original
@@ -266,12 +307,27 @@ impl Collector {
                 &gc.weaks,
                 &gc.weak_maps,
             );
+
+            // Gc::run_finalizer cannot release incoming handles: a user
+            // finalizer can resurrect a cycle including its outgoing edges.
+            // Visit exactly the remaining dead edges before freeing *any*
+            // target. Under DropGuard their later destructors are inert.
+            let mut release = Tracer::release_edges();
+            for &ptr in &unreachables.strong {
+                // SAFETY: all candidates remain allocated through this pass.
+                let node = unsafe { ptr.as_ref() };
+                if !node.is_marked() {
+                    // SAFETY: the vtable belongs to this live allocation.
+                    unsafe { node.trace_fn()(ptr, &mut release) };
+                }
+            }
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
         unsafe {
             Self::sweep(
                 &mut gc.strongs,
+                gc.promoted,
                 &mut gc.weaks,
                 &mut gc.runtime.bytes_allocated,
             );
@@ -303,8 +359,9 @@ impl Collector {
             }
         });
 
-        gc.strongs
-            .shrink_to(gc.strongs.len().saturating_mul(2).max(16_384));
+        gc.promoted = gc.strongs.len();
+        gc.config.threshold = gc.runtime.bytes_allocated.saturating_add(NURSERY);
+        gc.strongs.shrink_to(gc.promoted.saturating_mul(2));
         gc.weaks.shrink_to(gc.weaks.len().saturating_mul(2));
         gc.weak_maps.shrink_to(gc.weak_maps.len().saturating_mul(2));
     }
@@ -312,7 +369,7 @@ impl Collector {
     fn trace_non_roots(gc: &BoaGc) {
         // Count all the handles located in GC heap.
         // Then, we can find whether there is a reference from other places, and they are the roots.
-        for node in gc.nodes() {
+        for node in gc.nursery() {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
 
@@ -536,34 +593,35 @@ impl Collector {
     ///   will result in Undefined Behaviour.
     unsafe fn sweep(
         strong: &mut Vec<GcErasedPointer>,
+        promoted: usize,
         weak: &mut Vec<EphemeronPointer>,
         total_allocated: &mut usize,
     ) {
         let _guard = DropGuard::new();
 
-        strong.retain(|node| {
-            // SAFETY: The caller must ensure the validity of every node of `heap_start`.
-            let node_ref = unsafe { node.as_ref() };
-            if node_ref.is_marked() {
-                node_ref.header.unmark();
-                node_ref.reset_non_root_count();
+        strong
+            .extract_if(promoted.., |node| {
+                // SAFETY: The caller must ensure the validity of every node of `heap_start`.
+                let node_ref = unsafe { node.as_ref() };
+                if node_ref.is_marked() {
+                    node_ref.reset_non_root_count();
+                    false
+                } else {
+                    // SAFETY: The algorithm ensures only unmarked/unreachable pointers are dropped.
+                    // The caller must ensure all pointers were allocated by `Box::into_raw(Box::new(..))`.
+                    let drop_fn = node_ref.drop_fn();
+                    let size = node_ref.size();
+                    *total_allocated -= size;
 
-                true
-            } else {
-                // SAFETY: The algorithm ensures only unmarked/unreachable pointers are dropped.
-                // The caller must ensure all pointers were allocated by `Box::into_raw(Box::new(..))`.
-                let drop_fn = node_ref.drop_fn();
-                let size = node_ref.size();
-                *total_allocated -= size;
+                    // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
+                    unsafe {
+                        drop_fn(*node);
+                    }
 
-                // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
-                unsafe {
-                    drop_fn(*node);
+                    true
                 }
-
-                false
-            }
-        });
+            })
+            .for_each(drop);
 
         weak.retain(|eph| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
@@ -666,9 +724,6 @@ pub fn collect_after_discard() {
             return;
         }
         Collector::collect(&mut gc);
-        let live = gc.runtime.bytes_allocated;
-        let headroom = live.saturating_mul(100) / gc.config.used_space_percentage;
-        gc.config.threshold = GcConfig::default().threshold.max(headroom);
     });
 }
 

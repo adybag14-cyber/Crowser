@@ -692,6 +692,20 @@ impl NanBoxedValue {
         }
     }
 
+    /// Replace the value with undefined and transfer the counted handle.
+    #[inline]
+    pub(crate) fn take_object(&mut self) -> Option<JsObject> {
+        if !self.is_object() {
+            return None;
+        }
+        let old = ManuallyDrop::new(mem::replace(self, Self::undefined()));
+        // SAFETY: the original tag was checked. The replaced value will
+        // never drop this handle, and the caller becomes its sole owner.
+        Some(ManuallyDrop::into_inner(unsafe {
+            old.as_object_unchecked()
+        }))
+    }
+
     /// Borrow the object as long as this value is rooted. The result
     /// cannot contain a reference into the temporary handle.
     #[inline(always)]
@@ -879,7 +893,14 @@ impl NanBoxedValue {
     fn drop_handle(&mut self) {
         match self.value() & bits::MASK_KIND {
             bits::MASK_OBJECT => {
-                unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };
+                let obj = unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };
+                // A sweep may already have freed this handle's target.
+                if boa_gc::finalizer_safe()
+                    && boa_gc::Gc::only_unobserved_handle(obj.inner())
+                    && obj.is_array()
+                {
+                    obj.retire_records();
+                }
             }
             bits::MASK_STRING => {
                 unsafe { ManuallyDrop::into_inner(self.as_string_unchecked()) };

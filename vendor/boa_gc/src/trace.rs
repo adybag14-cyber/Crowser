@@ -22,12 +22,21 @@ use crate::GcErasedPointer;
 #[allow(missing_debug_implementations)]
 pub struct Tracer {
     queue: VecDeque<GcErasedPointer>,
+    pub(crate) releasing: bool,
 }
 
 impl Tracer {
     pub(crate) fn new() -> Self {
         Self {
             queue: VecDeque::default(),
+            releasing: false,
+        }
+    }
+
+    pub(crate) fn release_edges() -> Self {
+        Self {
+            releasing: true,
+            ..Self::new()
         }
     }
 

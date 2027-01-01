@@ -24,7 +24,10 @@ impl Harness {
     fn assert_empty_gc() {
         let (is_empty, bytes_allocated) = BOA_GC.with(|current| {
             let gc = current.borrow();
-            (gc.nodes().next().is_none(), gc.runtime.bytes_allocated)
+            (
+                gc.promoted == 0 && gc.nursery().next().is_none(),
+                gc.runtime.bytes_allocated,
+            )
         });
 
         assert!(is_empty);
@@ -56,3 +59,4 @@ fn run_test(test: impl FnOnce() + Send + 'static) {
     let handle = std::thread::spawn(test);
     handle.join().unwrap();
 }
+mod generations;

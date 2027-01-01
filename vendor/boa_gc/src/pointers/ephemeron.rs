@@ -128,7 +128,11 @@ impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {
 // SAFETY: `Ephemeron`s trace implementation only marks its inner box because we want to stop
 // tracing through weakly held pointers.
 unsafe impl<K: Trace + ?Sized, V: Trace> Trace for Ephemeron<K, V> {
-    unsafe fn trace(&self, _tracer: &mut Tracer) {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        if tracer.releasing {
+            self.inner().dec_ref_count();
+            return;
+        }
         // SAFETY: We need to mark the inner box of the `Ephemeron` since it is reachable
         // from a root and this means it cannot be dropped.
         unsafe {
@@ -140,9 +144,8 @@ unsafe impl<K: Trace + ?Sized, V: Trace> Trace for Ephemeron<K, V> {
         self.inner().inc_non_root_count();
     }
 
-    fn run_finalizer(&self) {
-        Finalize::finalize(self);
-    }
+    // Release this handle only if the owning node actually dies.
+    fn run_finalizer(&self) {}
 }
 
 impl<K: Trace + ?Sized, V: Trace> Clone for Ephemeron<K, V> {
