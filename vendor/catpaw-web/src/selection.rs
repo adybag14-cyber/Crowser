@@ -61,6 +61,7 @@ pub fn text_selection_changed(cx: &Cx<'_>, node: NodeId, selected: bool) {
 pub struct SelectionObject {
     document: NodeId,
     change_pending: bool,
+    editor_initialized: bool,
     /// The one range, pinned while selected.
     pub(crate) range: Option<ObjectId>,
     backwards: bool,
@@ -76,6 +77,7 @@ pub(crate) fn selection(cx: &mut Cx<'_>) -> ObjectId {
             page.alloc(SelectionObject {
                 document: page.document(),
                 change_pending: false,
+                editor_initialized: false,
                 range: None,
                 backwards: false,
             })
@@ -110,6 +112,7 @@ pub(crate) fn for_document(cx: &mut Cx<'_>, document: NodeId) -> Option<ObjectId
     let id = cx.page.alloc(SelectionObject {
         document,
         change_pending: false,
+        editor_initialized: false,
         range: None,
         backwards: false,
     });
@@ -172,6 +175,28 @@ fn set_range(
     }
     if let Some(id) = old {
         cx.unpin(id);
+    }
+
+    // Document editing commands are materialized lazily by the bindings.
+    // Keyboard edits also need the input controller when a selection first
+    // enters a contenteditable host without a preceding execCommand.
+    if let Some(id) = range
+        && !with(cx, this, |s| s.editor_initialized)?
+        && let (start, _) = range::bounds_of(cx, id)?
+        && {
+            let dom = cx.dom();
+            std::iter::once(start.node)
+                .chain(dom.ancestors(start.node))
+                .find_map(|node| dom.attr(node, "contenteditable"))
+                .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        }
+    {
+        with(cx, this, |s| s.editor_initialized = true)?;
+        let _ = cx.script.eval_script(
+            "Document.prototype.queryCommandSupported.call(document, 'delete')",
+            "crowser:editing",
+            1,
+        );
     }
     Ok(())
 }

@@ -9,6 +9,7 @@
 //! promise at once; the spec's asynchrony is only in the promise.
 
 mod aead;
+mod argon2;
 mod keccak;
 mod kem;
 mod mldsa;
@@ -1516,6 +1517,9 @@ fn canonical(name: &str) -> String {
     match upper.as_str() {
         "RSASSA-PKCS1-V1_5" => "RSASSA-PKCS1-v1_5".to_string(),
         "CHACHA20-POLY1305" => "ChaCha20-Poly1305".into(),
+        "ARGON2D" => "Argon2d".into(),
+        "ARGON2I" => "Argon2i".into(),
+        "ARGON2ID" => "Argon2id".into(),
         "ED25519" => "Ed25519".to_string(),
         other => other.to_string(),
     }
@@ -1999,8 +2003,13 @@ fn import_key(
                 )
             }
         }
-        "PBKDF2" | "HKDF" => {
-            if format != "raw" {
+        "PBKDF2" | "HKDF" | "Argon2d" | "Argon2i" | "Argon2id" => {
+            let required = if name.starts_with("Argon2") {
+                "raw-secret"
+            } else {
+                "raw"
+            };
+            if format != required {
                 return Err(unsupported());
             }
             if extractable {
@@ -2253,7 +2262,10 @@ fn jwk_common(key: &KeySnapshot, mut fields: Vec<(&'static str, Value)>) -> Valu
 }
 
 fn export_key(format: &str, key: &KeySnapshot) -> Result<Value> {
-    if matches!(key.algorithm.name.as_str(), "HKDF" | "PBKDF2") {
+    if matches!(
+        key.algorithm.name.as_str(),
+        "HKDF" | "PBKDF2" | "Argon2d" | "Argon2i" | "Argon2id"
+    ) {
         return Err(not_supported("derivation keys cannot be exported"));
     }
     let format = raw_format(format, &key.algorithm.name);
@@ -2734,12 +2746,45 @@ fn derive_bits(
     length: Option<u32>,
 ) -> Result<Vec<u8>> {
     let name = canonical(&params.name);
-    if !matches!(name.as_str(), "ECDH" | "X25519" | "HKDF" | "PBKDF2") {
+    if !matches!(
+        name.as_str(),
+        "ECDH" | "X25519" | "HKDF" | "PBKDF2" | "Argon2d" | "Argon2i" | "Argon2id"
+    ) {
         return Err(not_supported("unsupported derivation"));
     }
     key.require_algorithm(&name)?;
 
     match (name.as_str(), &key.material) {
+        ("Argon2d" | "Argon2i" | "Argon2id", Material::Secret(password)) => {
+            let ad = params
+                .optional_bytes(cx, "associatedData")?
+                .unwrap_or_default();
+            let memory = params.required_uint(cx, "memory", u32::MAX)?;
+            let nonce = params.required_bytes(cx, "nonce")?;
+            let lanes = params.required_uint(cx, "parallelism", u32::MAX)?;
+            let passes = params.required_uint(cx, "passes", u32::MAX)?;
+            let secret = params
+                .optional_bytes(cx, "secretValue")?
+                .unwrap_or_default();
+            let version = params.uint(cx, "version", 255)?.unwrap_or(19);
+            let bits = length.unwrap_or(0);
+            if version != 19 || bits < 32 || !bits.is_multiple_of(8) {
+                return Err(operation("invalid Argon2 version or tag length"));
+            }
+            let kind = match name.as_str() {
+                "Argon2d" => 0,
+                "Argon2i" => 1,
+                _ => 2,
+            };
+            argon2::Config {
+                kind,
+                memory,
+                passes,
+                lanes,
+            }
+            .derive([password, &nonce, &secret, &ad], output_bytes(bits)?)
+            .ok_or_else(|| operation("invalid Argon2 parameters or resource limit exceeded"))
+        }
         ("PBKDF2", Material::Secret(password)) => {
             let length = length.ok_or_else(|| operation("PBKDF2 needs a length"))?;
             let hash = params.required_hash(cx)?;
@@ -2847,7 +2892,7 @@ fn derived_length(cx: &mut Cx<'_>, params: &Params) -> Result<Option<u32>> {
             }
             bits
         }
-        "HKDF" | "PBKDF2" => return Ok(None),
+        "HKDF" | "PBKDF2" | "Argon2d" | "Argon2i" | "Argon2id" => return Ok(None),
         other => return Err(not_supported(format!("{other} keys cannot be derived"))),
     };
     Ok(Some(bits))
@@ -2868,6 +2913,14 @@ impl web::SubtleCryptoImpl for Web {
                 "SHA3-256" => keccak::sha3(&data, 32),
                 "SHA3-384" => keccak::sha3(&data, 48),
                 "SHA3-512" => keccak::sha3(&data, 64),
+                "KT128" | "KT256" => {
+                    let rate = if name == "KT128" { 168 } else { 136 };
+                    let custom = params
+                        .optional_bytes(cx, "customization")?
+                        .unwrap_or_default();
+                    let size = params.output_length(cx)?;
+                    keccak::kangaroo(rate, &data, &custom, size)
+                }
                 "CSHAKE128" | "CSHAKE256" | "TURBOSHAKE128" | "TURBOSHAKE256" => {
                     let rate = if name.ends_with("128") { 168 } else { 136 };
                     if name.starts_with("TURBO") {

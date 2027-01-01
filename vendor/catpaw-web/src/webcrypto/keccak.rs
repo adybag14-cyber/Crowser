@@ -153,6 +153,45 @@ pub(super) fn xof(
     sponge.output(domain, size)
 }
 
+/// RFC 9861 §3. The first chunk is absorbed directly into the final node.
+/// Later chunks contribute one chaining value each. Keep at most one
+/// partial chunk when crossing from the message to the customization.
+pub(super) fn kangaroo(rate: usize, data: &[u8], custom: &[u8], size: usize) -> Vec<u8> {
+    const CHUNK: usize = 8192;
+    let mut root = Sponge::new(rate);
+    root.rounds = 12;
+    // length_encode(0) is just 00, unlike SP 800-185 right_encode(0).
+    let count = (usize::BITS - custom.len().leading_zeros()).div_ceil(8) as usize;
+    let len = custom.len().to_be_bytes();
+    let mut buf = Vec::with_capacity(CHUNK);
+    let mut nodes = 0;
+    for mut input in [data, custom, &len[len.len() - count..], &[count as u8]] {
+        while !input.is_empty() {
+            if buf.len() == CHUNK {
+                if nodes == 0 {
+                    root.absorb(&buf);
+                    root.absorb(&[3, 0, 0, 0, 0, 0, 0, 0]);
+                } else {
+                    root.absorb(&xof(rate, &buf, 200 - rate, &[], &[], Some(11)));
+                }
+                nodes += 1;
+                buf.clear();
+            }
+            let (part, rest) = input.split_at(input.len().min(CHUNK - buf.len()));
+            buf.extend_from_slice(part);
+            input = rest;
+        }
+    }
+    if nodes == 0 {
+        root.absorb(&buf);
+        return root.output(7, size);
+    }
+    root.absorb(&xof(rate, &buf, 200 - rate, &[], &[], Some(11)));
+    root.encode(nodes, true);
+    root.absorb(&[0xff, 0xff]);
+    root.output(6, size)
+}
+
 pub(super) fn kmac(rate: usize, key: &[u8], data: &[u8], size: usize, custom: &[u8]) -> Vec<u8> {
     let mut sponge = Sponge::new(rate);
     sponge.bytepad(&[b"KMAC", custom]);

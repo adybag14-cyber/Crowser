@@ -1,7 +1,7 @@
 (WeakSet, String, WeakMap) => {
   "use strict";
   const design = new WeakSet(), busy = new WeakSet(), settings = new WeakMap();
-  const marks = {__proto__:null, bold:"b",italic:"i",underline:"u",strikethrough:"s",
+  const marks = {__proto__:null, bold:"b",italic:"i",underline:"u",strikethrough:"strike",
     subscript:"sub",superscript:"sup"};
   const values = {__proto__:null,forecolor:"color",hilitecolor:"backgroundColor",
     backcolor:"backgroundColor",fontname:"fontFamily",fontsize:"fontSize"};
@@ -116,7 +116,11 @@
       if(selected&&!exclude){
         if(n.nodeType===3){
           const from=n===start?range.startOffset:0,to=n===end?range.endOffset:n.length;
-          if(from<to)runs.push({node:n,from,to});
+          // Collapsed whitespace between two block boxes is not a
+          // formattable run. Wrapping it creates a visible anonymous line.
+          const gap=/^[\t\n\r ]+$/.test(n.data)&&containers.test(n.previousSibling?.localName)&&
+            containers.test(n.nextSibling?.localName)&&!preservesLines(n);
+          if(from<to&&!gap)runs.push({node:n,from,to});
         }else if(n.nodeType===1&&/^(img|br)$/.test(n.localName)){
           runs.push({node:n,from:0,to:1});
         }else if(n.firstChild){
@@ -261,7 +265,7 @@
       const parent=at.parentElement, name=at.localName;
       const remove=(key==="removeformat"&&name!=="a")||(key==="unlink"&&name==="a")||
         name===marks[key]||(key==="bold"&&name==="strong")||(key==="italic"&&name==="em")||
-        (key==="strikethrough"&&name==="strike");
+        (key==="strikethrough"&&name==="s");
       let attr;
       if(key==="bold")attr="font-weight";
       if(key==="italic")attr="font-style";
@@ -303,6 +307,10 @@
       return;
     }
     if(!css&&["forecolor","fontname","fontsize"].includes(key)){
+      if(key==="forecolor"){
+        const rgb=/^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+        if(rgb)value="#"+rgb.slice(1).map(v=>Number(v).toString(16).padStart(2,"0")).join("");
+      }
       wrap(doc,node,"font").setAttribute(key==="fontname"?"face":key==="fontsize"?"size":"color",value);
       return;
     }
@@ -350,15 +358,20 @@
     emit(root,type,key==="createlink"?value:null);
     return true;
   }
-  function collectBlock(doc,node,root,tag){
+  function separatesLines(node){
+    return containers.test(node?.localName)||/^(ul|ol|dl|table|hr)$/.test(node?.localName);
+  }
+  function collectBlock(doc,node,root,tag,oneLine){
     let item=node;
     while(item&&item!==root&&item.parentNode!==root)item=item.parentNode;
     const block=doc.createElement(tag);
     if(!item||item===root){root.appendChild(block);block.appendChild(doc.createElement("br"));return block}
-    const isInline=n=>n&&!(n.nodeType===1&&containers.test(n.localName));
+    const isInline=n=>n&&!separatesLines(n)&&(!oneLine||n.localName!=="br");
     while(isInline(item.previousSibling))item=item.previousSibling;
     root.insertBefore(block,item);
+    if(oneLine&&block.previousSibling?.localName==="br")block.previousSibling.remove();
     while(isInline(item)){const next=item.nextSibling;block.appendChild(item);item=next}
+    if(oneLine&&item?.localName==="br")item.remove();
     return block;
   }
   function rename(doc,node,tag){
@@ -377,28 +390,43 @@
     }
     const start=r.startContainer,so=r.startOffset,end=r.endContainer,eo=r.endOffset;
     const runs=nodesIn(r,root);
-    const points=runs.length?runs.map(run=>run.node):[start];
-    const selected=[];
+    let caret=start;
+    if(r.collapsed&&start===root){
+      const right=root.childNodes[so],left=so?root.childNodes[so-1]:null;
+      if(right&&!containers.test(right.localName))caret=right;
+      else if(left&&!containers.test(left.localName))caret=left;
+    }
+    const points=runs.length?runs.map(run=>run.node):[caret];
+    const selected=[],generated=new Set();
     for(const point of points){
+      if(!root.contains(point))continue;
       let block=blockOf(point,root);
       if(!block){
         if(key==="outdent")continue;
         if(alignment[key]&&effective(element(point),key,root)===alignment[key])continue;
-        block=collectBlock(doc,point,root,config(doc).paragraph);
+        block=collectBlock(doc,point,root,config(doc).paragraph,!!lists[key]);
+        generated.add(block);
       }
       if(!selected.includes(block))selected.push(block);
     }
-    let previousList=null;
+    let previousList=null,previousQuote=null;
+    const turnOff=lists[key]&&selected.every(node=>node.localName==="li"&&
+      listOf(node,root)?.localName===lists[key]);
     for(let block of selected){
       if(!root.contains(block))continue;
       if(lists[key]){
         const list=listOf(block,root);
-        if(list&&list.localName===lists[key]&&block.localName==="li"){
+        if(list&&turnOff){
           splitAt(block,list);
           unwrap(list);
           rename(doc,block,config(doc).paragraph);
         }else if(list){
-          rename(doc,list,lists[key]);
+          if(block.localName==="li"&&list.localName!==lists[key])splitAt(block,list);
+          const converted=rename(doc,list,lists[key]);
+          if(previousList&&previousList.nextSibling===converted){
+            while(converted.firstChild)previousList.appendChild(converted.firstChild);
+            converted.remove();
+          }else previousList=converted;
         }else{
           if(!previousList||previousList.nextSibling!==block){
             previousList=doc.createElement(lists[key]);
@@ -413,43 +441,102 @@
           block.appendChild(inner);
         }else rename(doc,block,value);
       }else if(key==="indent"){
-        wrap(doc,block,"blockquote");
+        if(previousQuote&&previousQuote.nextSibling===block)previousQuote.appendChild(block);
+        else previousQuote=wrap(doc,block,"blockquote");
+        if(generated.has(block))unwrap(block);
       }else if(key==="outdent"){
         const quote=block.closest("blockquote");
-        if(quote&&quote!==root&&root.contains(quote))unwrap(quote);
+        if(quote&&quote!==root&&root.contains(quote)){
+          if(quote!==block&&Array.from(quote.childNodes).some(node=>
+              !node.contains(block)&&(node.nodeType===1||node.textContent.trim())))splitAt(block,quote);
+          unwrap(quote);
+        }
         else block.style.removeProperty("margin-inline-start");
       }else if(alignment[key]){
-        if(config(doc).css)block.style.textAlign=alignment[key];
-        else block.setAttribute("align",alignment[key]);
+        block.removeAttribute("align");
+        block.style.textAlign=alignment[key];
       }
     }
     if(root.contains(start)&&root.contains(end)&&start.nodeType===3&&end.nodeType===3)
       s.setBaseAndExtent(start,so,end,eo);
+    else if(caret!==start&&root.contains(caret))
+      s.collapse(caret.parentNode,Array.prototype.indexOf.call(caret.parentNode.childNodes,caret));
     emit(root,"format"+key[0].toUpperCase()+key.slice(1));
     return true;
   }
-  function paragraph(doc,r,s,root){
+  function preservesLines(node){
+    return /^(pre|pre-wrap|pre-line|break-spaces)$/.test(style(element(node)).whiteSpace);
+  }
+  function keepTypingStyle(doc,s,pending){
+    if(pending)config(doc).pending={node:s.focusNode,offset:s.focusOffset,styles:pending};
+  }
+  function lineBreak(doc,r,s,root){
+    const pending=current(doc,s);
     r.deleteContents();
+    const parent=element(r.startContainer);
+    const newline=preservesLines(parent);
+    const br=()=>doc.createElement("br");
+    const item=newline?doc.createTextNode("\n"):br();
+    r.insertNode(item);
+    // A terminal break needs a second, invisible line box for the caret.
+    const block=blockOf(parent,root)||root;
+    let end=true;
+    for(let n=item;n!==block&&n;n=n.parentNode){
+      for(let next=n.nextSibling;next;next=next.nextSibling){
+        if(next.nodeType===1||next.data?.length){end=false;break;}
+      }
+      if(!end)break;
+    }
+    if(end)item.after(br());
+    r.setStartAfter(item);
+    s.collapse(r.startContainer,r.startOffset);
+    keepTypingStyle(doc,s,pending);
+    emit(root,"insertLineBreak");
+    return true;
+  }
+  function paragraph(doc,r,s,root){
+    const pending=current(doc,s);
     const block=blockOf(r.startContainer,root);
+    const split=block&&/^(p|div|li|dd|dt|h[1-6])$/.test(block.localName);
+    if(!split&&style(root).display.startsWith("inline"))return lineBreak(doc,r,s,root);
+    r.deleteContents();
     const source=block||root;
     const tail=doc.createRange();
     tail.setStart(r.startContainer,r.startOffset);
     tail.setEnd(source,source.childNodes.length);
-    const rest=tail.extractContents();
-    const tag=block&&/^(p|div|li|h[1-6])$/.test(block.localName)?block.localName:config(doc).paragraph;
-    const next=doc.createElement(tag);
-    next.appendChild(rest);
-    if(!next.firstChild||(!next.textContent&&!next.querySelector("br,img")))next.appendChild(doc.createElement("br"));
-    if(block&&/^(p|div|li|h[1-6])$/.test(block.localName)){
-      if(!block.textContent&&!block.querySelector("br,img"))block.appendChild(doc.createElement("br"));
+    const tag=config(doc).paragraph;
+    const next=split?source.cloneNode(false):doc.createElement(tag);
+    next.removeAttribute("id");
+    // extractContents clones every partially selected ancestor. Keep IDs
+    // on the existing elements, including IDs of wholly moved descendants.
+    const splitIds=new Set();
+    for(let n=element(r.startContainer);n&&n!==source;n=n.parentElement)
+      if(n.id)splitIds.add(n.id);
+    next.appendChild(tail.extractContents());
+    if(splitIds.size)for(const n of next.querySelectorAll("[id]"))
+      if(splitIds.has(n.id))n.removeAttribute("id");
+    const empty=node=>!node.textContent&&!node.querySelector("br,img");
+    let caret=next;
+    while(caret.firstElementChild&&inlineTags.test(caret.firstElementChild.localName))
+      caret=caret.firstElementChild;
+    if(empty(next)){
+      caret.replaceChildren(doc.createElement("br"));
+    }
+    if(split){
+      if(empty(block))block.appendChild(doc.createElement("br"));
       block.after(next);
+      if(style(block).display.startsWith("inline")){
+        wrap(doc,block,"div");
+        wrap(doc,next,"div");
+      }
     }else{
-      if(!source.textContent&&!source.querySelector("br,img")){
+      if(empty(source)){
         const first=doc.createElement(tag);first.appendChild(doc.createElement("br"));source.appendChild(first);
       }
       source.appendChild(next);
     }
-    s.collapse(next,0);
+    s.collapse(caret,0);
+    keepTypingStyle(doc,s,pending);
     emit(root,"insertParagraph");
     return true;
   }
@@ -514,11 +601,11 @@
 
   // Keep the run at the deletion point visible under CSS space collapsing.
   // Interior ordinary spaces allow line breaks. Line edges need a NBSP.
-  function rebalance(s){
-    const text=s.focusNode;
+  function rebalance(s,inserting=false,text=s.focusNode,offset=s.focusOffset){
     if(!s.isCollapsed||text?.nodeType!==3||!text.parentElement)return;
-    const data=text.data,offset=s.focusOffset;
+    const data=text.data;
     if(!data.length){
+      if(inserting)return;
       const parent=text.parentNode,index=Array.prototype.indexOf.call(parent.childNodes,text);
       text.remove();
       s.collapse(parent,index);
@@ -530,7 +617,7 @@
     if(start===end)return;
     // A run that crosses a text or formatting boundary cannot be
     // normalized in isolation without changing the adjacent inline box.
-    for(let node=text;node;node=node.parentElement){
+    for(let node=text;!inserting&&node;node=node.parentElement){
       if((start===0&&node.previousSibling&&node.previousSibling.localName!=="br")||
          (end===data.length&&node.nextSibling&&node.nextSibling.localName!=="br"))return;
       if(node.parentElement===null||node.parentElement.hasAttribute("contenteditable")||
@@ -538,18 +625,271 @@
     }
     const style=getComputedStyle(text.parentElement);
     if(["pre","pre-wrap","break-spaces"].includes(style.whiteSpace))return;
-    const left=start===0&&(!text.previousSibling||text.previousSibling.localName==="br");
-    const right=end===data.length&&(!text.nextSibling||text.nextSibling.localName==="br");
+    const left=start===0&&(inserting||!text.previousSibling||text.previousSibling.localName==="br");
+    const right=end===data.length&&(inserting||!text.nextSibling||text.nextSibling.localName==="br");
     let run="";
     for(let i=start;i<end;i++){
       const hard=(i===start&&left)||(i===end-1&&right)||(end-start>1&&(i-start)%2===0);
       run+=hard?"\u00a0":" ";
     }
     if(run!==data.slice(start,end)){
+      const focus=s.focusNode,caret=s.focusOffset;
       text.replaceData(start,end-start,run);
-      s.collapse(text,offset);
+      s.collapse(focus,caret);
     }
   }
+
+  // Find the adjacent editable leaf without crossing an editing host, a
+  // replaced element, or a hard break. Ignore formatting whitespace between
+  // blocks, but retain significant whitespace inside a line.
+  function neighbor(node,root,back){
+    const side=back?"previousSibling":"nextSibling",child=back?"lastChild":"firstChild";
+    while(node&&node!==root){
+      if(!node[side]){node=node.parentNode;continue;}
+      node=node[side];
+      while(node.nodeType===1){
+        if(editorFor(root.ownerDocument,node)!==root||!node[child])return null;
+        node=node[child];
+      }
+      if(node.nodeType!==3||!node.length)continue;
+      if(!/^[\t\n\r ]+$/.test(node.data)||preservesLines(node))return node;
+      if(!containers.test(node.previousSibling?.localName)&&
+          !containers.test(node.nextSibling?.localName))return node;
+    }
+    return null;
+  }
+  function lineBlock(node,root){
+    for(let el=element(node);el&&el!==root;el=el.parentElement){
+      if(containers.test(el.localName)&&style(el).display!=="inline")return el;
+    }
+    return root;
+  }
+  function deletionRange(s,root,back){
+    const r=s.getRangeAt(0).cloneRange();
+    if(!r.collapsed)return r;
+    const node=r.startContainer,offset=r.startOffset;
+    if(node.nodeType!==3)return r;
+    if(back&&offset){
+      r.setStart(node,offset-(offset>1&&node.data.codePointAt(offset-2)>65535?2:1));
+    }else if(!back&&offset<node.length){
+      r.setEnd(node,offset+(node.data.codePointAt(offset)>65535?2:1));
+    }else{
+      const other=neighbor(node,root,back);
+      if(other&&lineBlock(other,root)!==lineBlock(node,root)){
+        if(back)r.setStart(other,other.length);
+        else r.setEnd(other,0);
+      }
+    }
+    return r;
+  }
+
+  // Move a single visual line, splitting inline ancestors at the break.
+  // Leave the rest of the paragraph and any following blocks in place.
+  function moveLine(doc,first,destination,depth=0){
+    if(depth>100)return true;
+    for(let node=first;node;){
+      const next=node.nextSibling;
+      if(node.nodeType===3){
+        const at=preservesLines(node)?node.data.indexOf("\n"):-1;
+        if(at>=0){
+          if(at)destination.appendChild(doc.createTextNode(node.data.slice(0,at)));
+          node.deleteData(0,at+1);
+          if(!node.length)node.remove();
+          return true;
+        }
+      }else if(node.localName==="br"){
+        node.remove();
+        return true;
+      }else if(containers.test(node.localName)||node.getAttribute?.("contenteditable")==="false"){
+        return true;
+      }else if(node.firstChild&&(node.textContent.includes("\n")||
+               node.querySelector("br,p,div,li,dt,dd,[contenteditable=false]"))){
+        const part=node.cloneNode(false);
+        const stop=moveLine(doc,node.firstChild,part,depth+1);
+        if(!node.firstChild)node.remove();
+        else part.removeAttribute("id");
+        if(part.firstChild)destination.appendChild(part);
+        if(stop)return true;
+        node=next;
+        continue;
+      }
+      destination.appendChild(node);
+      node=next;
+    }
+    return false;
+  }
+  function outerChild(node,parent){
+    while(node&&node.parentNode!==parent)node=node.parentNode;
+    return node;
+  }
+  function removeEmpty(node,root){
+    while(node&&node!==root&&!node.textContent&&!node.querySelector("br,img,hr,input,video")){
+      const parent=node.parentElement;
+      node.remove();
+      node=parent;
+    }
+  }
+  // The default white-space of <pre> belongs to its box. Only carry
+  // author formatting across the boundary when moving the children.
+  function authorWhiteSpace(node,root){
+    const doc=root.ownerDocument;
+    for(let el=element(node);el&&el!==root;el=el.parentElement){
+      if(el.style.whiteSpace)return true;
+      for(const sheet of Array.from(doc.styleSheets)){
+        try{
+          if(sheet.disabled)continue;
+          for(const rule of Array.from(sheet.cssRules)){
+            if(rule.style?.whiteSpace&&rule.selectorText&&el.matches(rule.selectorText))return true;
+          }
+        }catch{} // A cross-origin stylesheet may be opaque.
+      }
+    }
+    return false;
+  }
+  function joinBlocks(doc,s,r,root){
+    const start=r.startContainer,end=r.endContainer;
+    const left=lineBlock(start,root),right=lineBlock(end,root);
+    if(left===right||/^(td|th)$/.test(left.localName)||/^(td|th)$/.test(right.localName))return false;
+    // No preceding line remains if the selected range starts before
+    // the first character of a line that is directly inside the host.
+    if(left===root&&start.nodeType===3&&r.startOffset===0&&
+       (!start.previousSibling||separatesLines(start.previousSibling)))return false;
+    if(left!==root&&right!==root&&(left.contains(right)||right.contains(left)))return false;
+    const before=outerChild(start,root),after=outerChild(end,root);
+    if(!before||!after)return false;
+    const offset=r.startOffset;
+    const targetSpace=style(left).whiteSpace;
+    const sourceSpace=style(element(end)).whiteSpace;
+    const source=right===root&&after.localName==="span"?after:right;
+    const preserve=sourceSpace!==targetSpace&&
+      ((left.localName!=="pre"&&right.localName!=="pre")||authorWhiteSpace(end,root));
+    // Delete selected content before moving the first remaining line.
+    r.deleteContents();
+    if(!root.contains(left)||!root.contains(source))return false;
+    // A fully selected term can disappear without converting the definition
+    // on its right into another term.
+    if(left.localName==="dt"&&right.localName==="dd"&&!left.textContent&&right.textContent){
+      removeEmpty(left,root);
+      s.collapse(right,0);
+      return true;
+    }
+    if(before!==after){
+      while(before.nextSibling&&before.nextSibling!==after&&
+            before.nextSibling.nodeType===3&&!before.nextSibling.data.trim())before.nextSibling.remove();
+    }
+    const line=doc.createDocumentFragment();
+    moveLine(doc,source===root?after:source.firstChild,line);
+    if(preserve){
+      for(const child of Array.from(line.childNodes)){
+        if(child.nodeType===3&&!child.length)continue;
+        const styled=child.nodeType===3?wrap(doc,child,"span"):child;
+        if(styled.style&&!styled.style.whiteSpace)styled.style.whiteSpace=sourceSpace;
+      }
+    }
+    if(left===root)before.after(line);
+    else left.appendChild(line);
+    removeEmpty(source,root);
+    if(left!==root&&!left.textContent&&!left.firstElementChild)left.appendChild(doc.createElement("br"));
+    if(root.contains(start))s.collapse(start,Math.min(offset,start.nodeType===3?start.length:start.childNodes.length));
+    else s.collapse(left,0);
+    return true;
+  }
+  // If the selection consumes the whole preceding line, there is no
+  // surviving inline content to join. Continue typing inside the child.
+  function lineDestination(r,root){
+    if(r.collapsed)return null;
+    const start=r.startContainer,end=r.endContainer,offset=r.startOffset;
+    if(end.nodeType!==3||end.parentNode?.parentNode!==root||
+       !containers.test(end.parentNode.localName))return null;
+    let previous;
+    if(start===root)previous=offset?root.childNodes[offset-1]:null;
+    else if(start.nodeType===3&&start.parentNode===root){
+      if(offset)return start.data[offset-1]==="\n"&&preservesLines(start)?end:null;
+      previous=start.previousSibling;
+    }else return null;
+    return !previous||previous.localName==="br"?end:null;
+  }
+  function eraseLines(s,r,root){
+    const end=lineDestination(r,root);
+    if(!end)return false;
+    r.deleteContents();
+    s.collapse(end,0);
+    return true;
+  }
+  function deleteSelection(doc,s,root,back,r){
+    if(eraseLines(s,r,root))return true;
+    if(!r.collapsed&&joinBlocks(doc,s,r,root))return true;
+    if(r.collapsed){
+      s.modify("extend",back?"backward":"forward","character");
+      if(!s.rangeCount||s.isCollapsed||host(doc,s)!==root)return false;
+    }else{
+      s.removeAllRanges();
+      s.addRange(r);
+    }
+    s.deleteFromDocument();
+    rebalance(s);
+    if(!root.firstChild)root.appendChild(doc.createElement("br"));
+    return true;
+  }
+
+  // The input controller dispatches a trusted, cancellable beforeinput.
+  // Snapshot its target before author listeners run, then perform rich-text
+  // edits only if the event was not cancelled. The plain value editor
+  // cannot represent DOM ranges or line boundaries.
+  const edits=new WeakMap(),softBreak=new WeakSet();
+  window.addEventListener("keydown",event=>{
+    if(!event.isTrusted||event.key!=="Enter")return;
+    if(event.shiftKey)softBreak.add(event.target);
+    else softBreak.delete(event.target);
+  },true);
+  window.addEventListener("keyup",event=>{
+    if(event.isTrusted&&event.key==="Enter")softBreak.delete(event.target);
+  },true);
+  if(typeof InputEvent==="function"&&!InputEvent.prototype.getTargetRanges){
+    Object.defineProperty(InputEvent.prototype,"getTargetRanges",{
+      configurable:true,enumerable:true,writable:true,
+      value:function getTargetRanges(){
+        const entry=edits.get(this);
+        return entry&&this.eventPhase?[entry.snapshot]:[];
+      }
+    });
+  }
+  window.addEventListener("beforeinput",event=>{
+    if(!event.isTrusted||!event.cancelable)return;
+    const deleting=/^deleteContent(Backward|Forward)$/.test(event.inputType);
+    if(!deleting&&!/^(insertLineBreak|insertParagraph|insertText)$/.test(event.inputType))return;
+    const root=event.target,doc=root.ownerDocument;
+    if(!doc||editorFor(doc,root)!==root)return;
+    const s=doc.getSelection();
+    if(!s?.rangeCount||host(doc,s)!==root)return;
+    const back=event.inputType==="deleteContentBackward";
+    const r=deleting?deletionRange(s,root,back):s.getRangeAt(0).cloneRange();
+    const target=r.cloneRange();
+    const destination=deleting&&lineDestination(r,root);
+    if(destination&&!r.endOffset)target.setEndBefore(destination.parentNode);
+    const {startContainer,startOffset,endContainer,endOffset}=target;
+    const snapshot=new StaticRange({startContainer,startOffset,endContainer,endOffset});
+    edits.set(event,{doc,root,s,r,back,deleting,snapshot});
+  },true);
+  window.addEventListener("beforeinput",event=>{
+    const entry=edits.get(event);
+    if(!entry||event.defaultPrevented)return;
+    const {doc,root,s,r,back,deleting}=entry;
+    event.preventDefault();
+    if(!s.rangeCount||host(doc,s)!==root||busy.has(doc))return;
+    busy.add(doc);
+    try{
+      if(deleting){
+        if(deleteSelection(doc,s,root,back,r))emit(root,event.inputType);
+      }else if(event.inputType==="insertText"){
+        apply(doc,"inserttext",event.data??"");
+      }else{
+        const soft=softBreak.has(root)||root.getAttribute("contenteditable")==="plaintext-only"||
+          blockOf(s.focusNode,root)?.localName==="pre";
+        apply(doc,soft?"insertlinebreak":"insertparagraph","");
+      }
+    }finally{busy.delete(doc)}
+  });
 
   function apply(doc,key,value) {
     if(modes[key]){
@@ -572,14 +912,11 @@
       return true;
     }
     if(!s.rangeCount)s.collapse(el,el.childNodes.length);
-    const r=s.getRangeAt(0);
+    let r=s.getRangeAt(0);
+    if(key==="inserttext"&&eraseLines(s,r,el))r=s.getRangeAt(0);
     if(key==="delete"||key==="forwarddelete"){
-      if(r.collapsed)s.modify("extend",key==="delete"?"backward":"forward","character");
-      if(s.rangeCount&&!s.isCollapsed&&host(doc,s)===el){
-        s.deleteFromDocument();
-        rebalance(s);
-      }
-      if(!el.firstChild)el.appendChild(doc.createElement("br"));
+      const back=key==="delete";
+      if(!deleteSelection(doc,s,el,back,deletionRange(s,el,back)))return true;
       emit(el,key==="delete"?"deleteContentBackward":"deleteContentForward");
       return true;
     }
@@ -589,13 +926,18 @@
     if(lists[key]||alignment[key]||key==="formatblock"||key==="indent"||key==="outdent"){
       return blockAction(doc,key,value,s,r,el);
     }
-    if(key==="insertparagraph")return paragraph(doc,r,s,el);
+    if(key==="insertparagraph"||key==="inserttext"&&value==="\n")return paragraph(doc,r,s,el);
+    if(key==="insertlinebreak")return lineBreak(doc,r,s,el);
     const pending=current(doc,s);
     if(key==="inserttext"&&!pending&&r.startContainer.nodeType===3&&r.startContainer===r.endContainer&&
        !value.includes("\n")){
       const node=r.startContainer,start=r.startOffset;
       node.replaceData(start,r.endOffset-start,value);
       s.collapse(node,start+value.length);
+      // Rebalance both edges of the inserted text independently. The
+      // normalized runs have the same UTF-16 length, so the caret is stable.
+      if(value)rebalance(s,true);
+      if(start!==s.focusOffset&&!/^[ \u00a0]+$/.test(value))rebalance(s,true,node,start);
       emit(el,"insertText",value);
       return true;
     }
@@ -611,10 +953,6 @@
         item=r.createContextualFragment(value);
         input="insertHTML";
         break;
-      case "insertlinebreak":
-        item=doc.createElement("br");
-        input="insertLineBreak";
-        break;
       case "inserthorizontalrule":
         item=doc.createElement("hr");
         input="insertHorizontalRule";
@@ -626,9 +964,11 @@
       default:return false;
     }
     r.deleteContents();
-    if(el.childNodes.length===1&&el.firstChild.localName==="br"&&key!=="insertlinebreak"){
-      el.firstChild.remove();
-      r.setStart(el,0);
+    const container=r.startContainer;
+    if(container.nodeType===1&&container.childNodes.length===1&&container.firstChild.localName==="br"&&
+       (key!=="inserthtml"||item.textContent||item.firstElementChild)){
+      container.firstChild.remove();
+      r.setStart(container,0);
       r.collapse(true);
     }
     const last=item.nodeType===11?item.lastChild:item;
@@ -640,8 +980,8 @@
       }
       s.collapse(item,item.length);
     }else if(last){
-      if(key==="insertlinebreak"&&(!last.nextSibling||last.nextSibling.nodeType===3&&!last.nextSibling.length))
-        last.after(doc.createElement("br"));
+      if(last.localName==="img"&&last.previousSibling?.nodeType===3)
+        rebalance(s,true,last.previousSibling,last.previousSibling.length);
       r.setStartAfter(last);r.collapse(true);
       s.removeAllRanges();s.addRange(r);
     }
