@@ -73,6 +73,10 @@ impl PartialEq for CounterRule {
 }
 impl Eq for CounterRule {}
 
+#[derive(Clone, Debug, PartialEq)]
+struct FontDescriptors(style::font_face::Descriptors);
+impl Eq for FontDescriptors {}
+
 /// CSSPropertyRule descriptors, separate from declaration blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertyDescriptors {
@@ -147,6 +151,7 @@ pub struct Rule {
     pub declarations: Option<String>,
     pub children: Vec<Rule>,
     counter: Option<Box<CounterRule>>,
+    font_face: Option<Box<FontDescriptors>>,
     pub property: Option<Box<PropertyDescriptors>>,
     pub view_transition: Option<Box<(String, Vec<String>)>>,
 }
@@ -416,6 +421,7 @@ fn rule_view(
                     declarations: Some(declarations.to_string()),
                     children: Vec::new(),
                     counter: None,
+                    font_face: None,
                     property: None,
                     view_transition: None,
                 }
@@ -509,6 +515,12 @@ fn rule_view(
             }
             _ => None,
         },
+        font_face: match rule {
+            CssRule::FontFace(rule) => Some(Box::new(FontDescriptors(
+                rule.read_with(guard).descriptors.clone(),
+            ))),
+            _ => None,
+        },
         counter: match rule {
             CssRule::CounterStyle(r) => Some(Box::new(CounterRule(r.read_with(guard).clone()))),
             _ => None,
@@ -587,6 +599,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn font_face_setters_parse_descriptors_atomically() {
+        let base = Url::parse("https://example.org/").unwrap();
+        let mut rule = parse_rule("@font-face { font-weight: 100 500 }", None).unwrap();
+        let mut weight = |value| rule.font_descriptor("font-weight", value, &base).unwrap();
+        assert_eq!(weight(Some("bolder")), ("100 500".into(), false));
+        assert_eq!(weight(Some("200 700")), ("100 500".into(), true));
+        assert_eq!(
+            weight(Some("100 300; src: local(x)")),
+            ("200 700".into(), false)
+        );
+        assert!(rule.css_text.contains("font-weight: 200 700;"));
+        assert!(!rule.css_text.contains("src:"));
+    }
+
+    #[test]
     fn serialises_top_level_rules() {
         let rules = parse_rules(
             "@import url(x.css); p, div > a { color: red; margin: 0 } @media (min-width: 1px) { b { x: 1; display: block } } @font-face { font-family: F; src: url(f.woff) } nonsense {",
@@ -655,6 +682,74 @@ mod tests {
 }
 
 impl Rule {
+    /// CSS Font Loading descriptors have different grammars from style
+    /// properties, even when their names are identical.
+    pub fn font_descriptor(
+        &mut self,
+        key: &str,
+        value: Option<&str>,
+        base: &Url,
+    ) -> Option<(String, bool)> {
+        use style::font_face::{DescriptorId, parse_font_face_block};
+        use style::parser::ParserContext;
+        use style_traits::{CssStringWriter, ParsingMode, ToCss};
+        let descriptors = &mut self.font_face.as_mut()?.0;
+        let url = UrlExtraData(Arc::new(base.clone()));
+        let context = ParserContext::new(
+            Origin::Author,
+            &url,
+            Some(CssRuleType::FontFace),
+            ParsingMode::DEFAULT,
+            QuirksMode::NoQuirks,
+            Default::default(),
+            None,
+            None,
+            Default::default(),
+        );
+        let mut changed = false;
+        let result = if key == "cssText" {
+            let old = descriptors.to_css_string();
+            if let Some(css) = value {
+                let mut input = cssparser::Parser::new(css);
+                let loc = input.current_source_location();
+                let next = parse_font_face_block(&context, &mut input, loc).descriptors;
+                changed = *descriptors != next;
+                *descriptors = next;
+            }
+            old.trim_end().to_owned()
+        } else if key == "length" {
+            descriptors.len().to_string()
+        } else if let Some(index) = key.strip_prefix("item:") {
+            index
+                .parse()
+                .ok()
+                .and_then(|i| descriptors.at(i))
+                .map(|id| id.name())
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            let Ok(id) = cssparser::Parser::new(key).parse_entirely(DescriptorId::parse) else {
+                return Some((String::new(), false));
+            };
+            let mut old = CssStringWriter::new();
+            descriptors.get(id, &mut old).ok()?;
+            if let Some(text) = value {
+                changed = if text.is_empty() {
+                    descriptors.remove(id)
+                } else {
+                    descriptors
+                        .set(id, &context, &mut cssparser::Parser::new(text))
+                        .unwrap_or(false)
+                };
+            }
+            old.to_string()
+        };
+        if changed {
+            self.css_text = format!("@font-face {{ {}}}", descriptors.to_css_string());
+        }
+        Some((result, changed))
+    }
+
     /// Access one CSSCounterStyleRule attribute. Stylo's typed setter
     /// rejects invalid syntax and changes of algorithm without mutation.
     pub fn counter_descriptor(&mut self, key: &str, value: Option<&str>) -> Option<(String, bool)> {

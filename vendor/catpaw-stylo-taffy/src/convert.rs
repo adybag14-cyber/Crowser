@@ -611,10 +611,18 @@ pub fn grid_line(input: &stylo::GridLine) -> taffy::GridPlacement<Atom> {
 pub fn grid_template_tracks(
     input: &stylo::GridTemplateComponent,
 ) -> Vec<taffy::GridTemplateComponent<Atom>> {
+    template_tracks(input, None)
+}
+
+#[cfg(feature = "grid")]
+fn template_tracks(
+    input: &stylo::GridTemplateComponent,
+    basis: GridBasis<'_>,
+) -> Vec<taffy::GridTemplateComponent<Atom>> {
     match input {
         stylo::GenericGridTemplateComponent::None => Vec::new(),
         stylo::GenericGridTemplateComponent::TrackList(list) => {
-            crate::wrapper::GridTracks::new(&list.values)
+            crate::wrapper::GridTracks::new(&list.values, basis)
                 .map(|track| match track {
                     taffy::GenericGridTemplateComponent::Single(size) => {
                         taffy::GridTemplateComponent::Single(size)
@@ -708,6 +716,67 @@ pub fn track_repeat(input: stylo::RepeatCount<i32>) -> taffy::RepetitionCount {
 #[inline]
 #[cfg(feature = "grid")]
 pub fn track_size(input: &stylo::TrackSize<stylo::LengthPercentage>) -> taffy::TrackSizingFunction {
+    track_with_basis(input, None)
+}
+
+// The grid's content box is the percentage basis for fit-content(). Carry
+// the style and axis through repetitions, looking up the basis only for a
+// mixed calc. Columns follow the inline axis, rows the block axis.
+#[cfg(feature = "grid")]
+pub(crate) type GridBasis<'a> = Option<(&'a stylo::ComputedValues, bool)>;
+
+#[cfg(feature = "grid")]
+fn definite_grid_size(
+    style: &stylo::ComputedValues,
+    columns: bool,
+) -> Option<style::values::computed::Length> {
+    let p = style.get_position();
+    let horizontal = columns != style.writing_mode.is_vertical();
+    let (preferred, min, max) = if horizontal {
+        (&p.width, &p.min_width, &p.max_width)
+    } else {
+        (&p.height, &p.min_height, &p.max_height)
+    };
+    let stylo::Size::LengthPercentage(value) = preferred else {
+        return None;
+    };
+    let mut size = value.0.to_length()?.px();
+    if let stylo::MaxSize::LengthPercentage(limit) = max {
+        size = size.min(limit.0.to_length()?.px());
+    }
+    if let stylo::Size::LengthPercentage(limit) = min {
+        size = size.max(limit.0.to_length()?.px());
+    }
+    if p.box_sizing == stylo::BoxSizing::BorderBox {
+        let pad = style.get_padding();
+        let b = style.get_border();
+        let edge = |w: &stylo::BorderSideWidth, s: stylo::BorderStyle| {
+            if s.none_or_hidden() {
+                0.0
+            } else {
+                w.0.to_f32_px()
+            }
+        };
+        size -= if horizontal {
+            pad.padding_left.0.to_length()?.px()
+                + pad.padding_right.0.to_length()?.px()
+                + edge(&b.border_left_width, b.border_left_style)
+                + edge(&b.border_right_width, b.border_right_style)
+        } else {
+            pad.padding_top.0.to_length()?.px()
+                + pad.padding_bottom.0.to_length()?.px()
+                + edge(&b.border_top_width, b.border_top_style)
+                + edge(&b.border_bottom_width, b.border_bottom_style)
+        };
+    }
+    Some(style::values::computed::Length::new(size.max(0.0)))
+}
+
+#[cfg(feature = "grid")]
+pub(crate) fn track_with_basis(
+    input: &stylo::TrackSize<stylo::LengthPercentage>,
+    basis: GridBasis<'_>,
+) -> taffy::TrackSizingFunction {
     use taffy::MaxTrackSizingFunction;
 
     match input {
@@ -722,9 +791,21 @@ pub fn track_size(input: &stylo::TrackSize<stylo::LengthPercentage>) -> taffy::T
         stylo::TrackSize::FitContent(limit) => taffy::MinMax {
             min: taffy::MinTrackSizingFunction::AUTO,
             max: match limit {
-                stylo::TrackBreadth::Breadth(lp) => {
-                    MaxTrackSizingFunction::fit_content(length_percentage(lp))
-                }
+                stylo::TrackBreadth::Breadth(lp) => match lp.unpack() {
+                    stylo::UnpackedLengthPercentage::Length(l) => {
+                        MaxTrackSizingFunction::fit_content_px(l.px())
+                    }
+                    stylo::UnpackedLengthPercentage::Percentage(p) => {
+                        MaxTrackSizingFunction::fit_content_percent(p.0)
+                    }
+                    // Taffy cannot encode a calc pointer in a fit-content tag.
+                    // An indefinite percentage limit does not cap intrinsic sizing.
+                    stylo::UnpackedLengthPercentage::Calc(calc) => basis
+                        .and_then(|(style, columns)| definite_grid_size(style, columns))
+                        .map_or(MaxTrackSizingFunction::MAX_CONTENT, |size| {
+                            MaxTrackSizingFunction::fit_content_px(calc.resolve(size).px().max(0.0))
+                        }),
+                },
 
                 // Are these valid? Taffy doesn't support this in any case
                 stylo::TrackBreadth::Flex(_) => unreachable!(),
@@ -891,9 +972,9 @@ pub fn to_taffy_style(style: &stylo::ComputedValues) -> taffy::Style<Atom> {
         #[cfg(feature = "grid")]
         grid_auto_flow: self::grid_auto_flow(pos.grid_auto_flow),
         #[cfg(feature = "grid")]
-        grid_template_rows: self::grid_template_tracks(&pos.grid_template_rows),
+        grid_template_rows: template_tracks(&pos.grid_template_rows, Some((style, false))),
         #[cfg(feature = "grid")]
-        grid_template_columns: self::grid_template_tracks(&pos.grid_template_columns),
+        grid_template_columns: template_tracks(&pos.grid_template_columns, Some((style, true))),
         #[cfg(feature = "grid")]
         grid_template_row_names: match self::grid_template_line_names(&pos.grid_template_rows) {
             Some(iter) => iter
@@ -912,9 +993,9 @@ pub fn to_taffy_style(style: &stylo::ComputedValues) -> taffy::Style<Atom> {
         #[cfg(feature = "grid")]
         grid_template_areas: self::grid_template_areas(&pos.grid_template_areas),
         #[cfg(feature = "grid")]
-        grid_auto_rows: self::grid_auto_tracks(&pos.grid_auto_rows),
+        grid_auto_rows: pos.grid_auto_rows.0.iter().map(|track| track_with_basis(track, Some((style, false)))).collect(),
         #[cfg(feature = "grid")]
-        grid_auto_columns: self::grid_auto_tracks(&pos.grid_auto_columns),
+        grid_auto_columns: pos.grid_auto_columns.0.iter().map(|track| track_with_basis(track, Some((style, true)))).collect(),
         #[cfg(feature = "grid")]
         grid_row: taffy::Line {
             start: self::grid_line(&pos.grid_row_start),

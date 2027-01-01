@@ -117,6 +117,21 @@ m|mfrac, m|mroot, m|msqrt, m|mmultiscripts, m|msub, m|msup, m|msubsup {
   align-items: baseline;
 }
 m|mrow, m|mover, m|munder, m|munderover { display: inline-flex; align-items: baseline; }
+/* Stack limits on one column, centered over the base. Invalid argument
+   counts retain the row fallback. Grid exports the first row baseline.
+   In mixed rows, keep the bases of overscript constructions aligned
+   with their neighbours until grids can export an interior baseline. */
+m|munder:has(> m|*:nth-child(2):last-child),
+:not(:has(> m|*:not(m|mover, m|munderover))) > m|mover:has(> m|*:nth-child(2):last-child),
+:not(:has(> m|*:not(m|mover, m|munderover))) > m|munderover:has(> m|*:nth-child(3):last-child) {
+  display: inline-grid;
+  grid-template-columns: auto;
+  justify-items: center;
+  align-content: start;
+  align-items: start;
+}
+:not(:has(> m|*:not(m|mover, m|munderover))) > m|mover > m|*:nth-child(2):last-child,
+:not(:has(> m|*:not(m|mover, m|munderover))) > m|munderover > m|*:nth-child(3):last-child { order: -1; }
 m|math {
   display: inline-flex;
   align-items: baseline;

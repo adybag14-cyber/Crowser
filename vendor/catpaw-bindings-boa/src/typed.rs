@@ -24,6 +24,8 @@ pub(super) const GEOMETRY: &[&str] = &[
     "DOMQuad",
 ];
 pub(super) const CORE_NAMES: &[&str] = &[
+    "CSSFontFaceRule",
+    "CSSFontFaceDescriptors",
     "CSSStyleValue",
     "CSSImageValue",
     "CSSColorValue",
@@ -97,6 +99,9 @@ fn module(ctx: &mut Context, index: usize) -> JsResult<JsObject> {
 }
 
 pub(super) fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
+    if matches!(key, "CSSFontFaceRule" | "CSSFontFaceDescriptors") {
+        return font_face_class(ctx, key);
+    }
     let index = if GEOMETRY.contains(&key) {
         1
     } else if TRANSFORMS.contains(&key) {
@@ -110,6 +115,48 @@ pub(super) fn member(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
         key
     };
     module(ctx, index)?.get(JsString::from(key), ctx)
+}
+
+// Keep descriptor access independent of the much larger Typed OM module.
+// Rule wrappers and global interface lookups share the same realm constructor.
+fn font_face_class(ctx: &mut Context, key: &str) -> JsResult<JsValue> {
+    let rt = runtime(ctx);
+    if rt.realm.get() != Realm::Window {
+        return Ok(JsValue::undefined());
+    }
+    if let Some(ctor) = rt.builtins.borrow().get(key).cloned() {
+        return Ok(ctor);
+    }
+    let descriptor = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let id = object_from_js(arg(args, 0), I::CSSRule, ctx)?;
+        let key = string_from_js(arg(args, 1), ctx)?;
+        let value = args.get(2).map(|v| string_from_js(v, ctx)).transpose()?;
+        let result = with_cx(ctx, |cx| {
+            catpaw_web::cssom::font_descriptor(cx, id, &key, value.as_deref())
+        });
+        ret(result, ctx)
+    });
+    rt.ensure(I::CSSRule, ctx)?;
+    rt.ensure(I::CSSStyleDeclaration, ctx)?;
+    let interface = |id: I| {
+        rt.constructors.borrow()[id as usize]
+            .clone()
+            .ok_or_else(illegal_invocation)
+    };
+    let args = [
+        JsValue::undefined(),
+        interface(I::CSSRule)?.into(),
+        interface(I::CSSStyleDeclaration)?.into(),
+        function(ctx, descriptor, "fontDescriptor", 2, false).into(),
+    ];
+    let classes = extension_call(ctx, include_str!("extensions/css-rules.js"), &args)?
+        .as_object()
+        .ok_or_else(illegal_invocation)?;
+    for name in ["CSSFontFaceRule", "CSSFontFaceDescriptors"] {
+        let ctor = classes.get(JsString::from(name), ctx)?;
+        rt.builtins.borrow_mut().insert(name, ctor);
+    }
+    classes.get(JsString::from(key), ctx)
 }
 
 pub(super) fn geometry_codec(ctx: &mut Context) -> JsValue {

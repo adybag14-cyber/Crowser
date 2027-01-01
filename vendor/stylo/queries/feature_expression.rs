@@ -927,6 +927,19 @@ impl QueryStyleRange {
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
+        let functions = ComputedSubstitutionFunctions::new(
+            Some(context.inherited_custom_properties().clone()),
+            None,
+        );
+        self.evaluate_inline(context, attribute_tracker, &functions)
+    }
+
+    pub(crate) fn evaluate_inline(
+        &self,
+        context: &computed::Context,
+        attribute_tracker: &mut AttributeTracker,
+        functions: &ComputedSubstitutionFunctions,
+    ) -> KleeneValue {
         match self {
             QueryStyleRange::StyleRange2 {
                 value1,
@@ -937,6 +950,7 @@ impl QueryStyleRange {
                     value1,
                     context,
                     attribute_tracker,
+                    functions,
                     &mut PrecomputedHashSet::default(),
                 )
                 .as_ref(),
@@ -944,6 +958,7 @@ impl QueryStyleRange {
                     value2,
                     context,
                     attribute_tracker,
+                    functions,
                     &mut PrecomputedHashSet::default(),
                 )
                 .as_ref(),
@@ -962,12 +977,14 @@ impl QueryStyleRange {
                     value1,
                     context,
                     attribute_tracker,
+                    functions,
                     &mut PrecomputedHashSet::default(),
                 );
                 let v2 = Self::resolve_value(
                     value2,
                     context,
                     attribute_tracker,
+                    functions,
                     &mut PrecomputedHashSet::default(),
                 );
                 Self::compare_values(v1.as_ref(), v2.as_ref())
@@ -979,6 +996,7 @@ impl QueryStyleRange {
                                     value3,
                                     context,
                                     attribute_tracker,
+                                    functions,
                                     &mut PrecomputedHashSet::default(),
                                 )
                                 .as_ref(),
@@ -995,6 +1013,7 @@ impl QueryStyleRange {
         value: &QueryExpressionValue,
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
+        functions: &ComputedSubstitutionFunctions,
         visited_set: &mut PrecomputedHashSet<DashedIdent>,
     ) -> Option<Component> {
         match value {
@@ -1007,9 +1026,7 @@ impl QueryStyleRange {
                     .stylist
                     .expect("container queries should have a stylist around");
                 let registration = stylist.get_custom_property_registration(&name);
-                let current_value = context
-                    .inherited_custom_properties()
-                    .get(registration, &name)?;
+                let current_value = functions.get_var(registration, &name)?;
                 match &current_value.v {
                     ValueInner::Component(component) => Some(component.clone()),
                     ValueInner::Universal(v) => {
@@ -1022,30 +1039,25 @@ impl QueryStyleRange {
                                 &v.url_data,
                                 context,
                                 attribute_tracker,
+                                functions,
                                 visited_set,
                             )
                         } else {
                             None
                         }
                     },
-                    ValueInner::List(_) => {
-                        debug_assert!(false, "We don't parse list values in style queries");
-                        None
-                    },
+                    // Lists cannot be compared as numeric range endpoints.
+                    ValueInner::List(_) => None,
                 }
             },
             QueryExpressionValue::Function(value) => {
-                let sub_funcs = ComputedSubstitutionFunctions::new(
-                    Some(context.inherited_custom_properties().clone()),
-                    None,
-                );
                 let stylist = context
                     .builder
                     .stylist
                     .expect("container queries should have a stylist around");
                 let substituted = custom_properties::substitute(
                     value,
-                    &sub_funcs,
+                    functions,
                     stylist,
                     context,
                     attribute_tracker,
@@ -1056,6 +1068,7 @@ impl QueryStyleRange {
                     &value.url_data,
                     context,
                     attribute_tracker,
+                    functions,
                     visited_set,
                 )
             },
@@ -1092,6 +1105,7 @@ impl QueryStyleRange {
         url_data: &UrlExtraData,
         context: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
+        functions: &ComputedSubstitutionFunctions,
         visited_set: &mut PrecomputedHashSet<DashedIdent>,
     ) -> Option<Component> {
         let parser_context = ParserContext::new(
@@ -1108,7 +1122,7 @@ impl QueryStyleRange {
         QueryExpressionValue::parse_for_style_range(&parser_context, &mut Parser::new(css_text))
             .ok()
             .and_then(|parsed| {
-                Self::resolve_value(&parsed, context, attribute_tracker, visited_set)
+                Self::resolve_value(&parsed, context, attribute_tracker, functions, visited_set)
             })
     }
 

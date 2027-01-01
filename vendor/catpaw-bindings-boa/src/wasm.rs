@@ -2155,6 +2155,45 @@ mod tests {
     }
 
     #[test]
+    fn try_table_unwinds_to_a_caller_label() {
+        js(r#"(W=>{
+          const sec=(id,body)=>[id,body.length,...body];
+          const fn=(...code)=>[code.length+2,0,...code,11];
+          // A catch in the caller branches out with the callee's i32 payload.
+          const bytes=Uint8Array.from([0,97,115,109,1,0,0,0,
+            ...sec(1,[2,96,1,127,1,127,96,1,127,0]),
+            ...sec(3,[2,0,1]),...sec(13,[1,0,1]),
+            ...sec(7,[1,1,102,0,0]),
+            ...sec(10,[2,
+              ...fn(2,127,31,64,1,0,0,0,32,0,16,1,11,0,11,65,1,106),
+              ...fn(32,0,8,0)])
+          ]);
+          const e=new W.Instance(new W.Module(bytes)).exports;
+          return e.f(14)===15 && e.f(-1)===0;
+        })"#);
+    }
+
+    #[test]
+    fn typed_tail_calls_reuse_the_caller_continuation() {
+        js(r#"(W=>{
+          const sec=(id,body)=>[id,body.length,...body];
+          const fn=(...code)=>[code.length+2,0,...code,11];
+          // count(n) tail-calls itself via ref.func until n is zero.
+          // Its caller still has an outstanding addition on its operand stack.
+          const bytes=Uint8Array.from([0,97,115,109,1,0,0,0,
+            ...sec(1,[1,96,1,127,1,127]),
+            ...sec(3,[2,0,0]),
+            ...sec(7,[2,1,99,0,0,1,102,0,1]),
+            ...sec(10,[2,
+              ...fn(32,0,4,127,32,0,65,1,107,210,0,21,0,5,65,7,11),
+              ...fn(65,4,32,0,210,0,20,0,106)])
+          ]);
+          const e=new W.Instance(new W.Module(bytes)).exports;
+          return e.c(0)===7 && e.f(20000)===11;
+        })"#);
+    }
+
+    #[test]
     fn memory_indices_aliases_growth_and_callbacks() {
         js(r#"(W=>{
           const sec=(id,body)=>[id,body.length,...body];

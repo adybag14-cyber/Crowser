@@ -2613,7 +2613,7 @@ pub mod font {
     use super::*;
     #[cfg(feature = "gecko")]
     use crate::properties::longhands::{
-        font_family, font_size, font_size_adjust, font_variant_emoji,
+        font_size_adjust, font_variant_emoji,
     };
     use crate::properties::longhands::{
         font_feature_settings, font_kerning, font_language_override, font_optical_sizing,
@@ -2621,7 +2621,6 @@ pub mod font {
         font_variant_ligatures, font_variant_numeric, font_variant_position,
         font_variation_settings, font_weight, font_width,
     };
-    #[cfg(feature = "gecko")]
     use crate::values::specified::font::SystemFont;
     use crate::values::specified::font::{
         FontFamily, FontSize, FontStyle, FontWeight, FontWidth, FontWidthKeyword, LineHeight,
@@ -2637,19 +2636,24 @@ pub mod font {
         let mut weight = None;
         let mut width = None;
         #[cfg(feature = "gecko")]
-        if let Ok(sys) = input.try_parse(|i| SystemFont::parse(context, i)) {
+        let system = input.try_parse(|i| SystemFont::parse(context, i));
+        #[cfg(feature = "servo")]
+        let system = input.try_parse(SystemFont::parse);
+        if let Ok(sys) = system {
             return Ok(Longhands {
-                font_family: font_family::SpecifiedValue::system_font(sys),
-                font_size: font_size::SpecifiedValue::system_font(sys),
+                font_family: FontFamily::system_font(sys),
+                font_size: FontSize::system_font(sys),
                 font_style: font_style::SpecifiedValue::system_font(sys),
                 font_width: font_width::SpecifiedValue::system_font(sys),
                 font_weight: font_weight::SpecifiedValue::system_font(sys),
                 line_height: LineHeight::normal(),
                 font_kerning: font_kerning::get_initial_specified_value(),
                 font_language_override: font_language_override::get_initial_specified_value(),
+                #[cfg(feature = "gecko")]
                 font_size_adjust: font_size_adjust::get_initial_specified_value(),
                 font_variant_alternates: font_variant_alternates::get_initial_specified_value(),
                 font_variant_east_asian: font_variant_east_asian::get_initial_specified_value(),
+                #[cfg(feature = "gecko")]
                 font_variant_emoji: font_variant_emoji::get_initial_specified_value(),
                 font_variant_ligatures: font_variant_ligatures::get_initial_specified_value(),
                 font_variant_numeric: font_variant_numeric::get_initial_specified_value(),
@@ -2732,7 +2736,6 @@ pub mod font {
         })
     }
 
-    #[cfg(feature = "gecko")]
     enum CheckSystemResult {
         AllSystem(SystemFont),
         SomeSystem,
@@ -2744,7 +2747,6 @@ pub mod font {
         where
             W: fmt::Write,
         {
-            #[cfg(feature = "gecko")]
             match self.check_system() {
                 CheckSystemResult::AllSystem(sys) => return sys.to_css(dest),
                 CheckSystemResult::SomeSystem => return Ok(()),
@@ -2870,7 +2872,6 @@ pub mod font {
     }
 
     impl<'a> LonghandsToSerialize<'a> {
-        #[cfg(feature = "gecko")]
         fn check_system(&self) -> CheckSystemResult {
             let mut sys = None;
             let mut all = true;
@@ -2879,7 +2880,9 @@ pub mod font {
                 ($v:expr) => {
                     match $v.get_system() {
                         Some(s) => {
-                            debug_assert!(sys.is_none() || s == sys.unwrap());
+                            if sys.is_some_and(|previous| previous != s) {
+                                all = false;
+                            }
                             sys = Some(s);
                         },
                         None => {
@@ -2927,7 +2930,6 @@ pub mod font {
             FontSize::collect_completion_keywords(f);
             FontFamily::collect_completion_keywords(f);
 
-            #[cfg(feature = "gecko")]
             SystemFont::collect_completion_keywords(f);
         }
     }

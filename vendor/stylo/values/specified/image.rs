@@ -393,6 +393,7 @@ impl ImageSet {
         cors_mode: CorsMode,
         flags: ParseImageFlags,
     ) -> Result<Self, ParseError> {
+        let start = input.position().byte_index();
         let function = input.expect_function()?;
         match_ignore_ascii_case! { &function,
             "-webkit-image-set" | "image-set" => {},
@@ -405,6 +406,14 @@ impl ImageSet {
                 ImageSetItem::parse(context, input, cors_mode, flags)
             })
         })?;
+        // Resolution and type descriptors can influence which URL is
+        // fetched, so the entire image-set participates in attr() taint.
+        if context.disallow_urls_in_range(&crate::custom_properties::AttrTaintedRange::new(
+            start,
+            input.position().byte_index(),
+        )) {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
         Ok(Self {
             selected_index: usize::MAX,
             items: items.into(),

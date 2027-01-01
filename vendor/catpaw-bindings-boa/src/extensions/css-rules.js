@@ -1,4 +1,90 @@
 (Grouping, condition, media, Rule, counter, keyframe, property, Declaration, imported) => {
+  // Font faces can also be requested independently of the grouping rules.
+  if (!Grouping) return fontFaceClass(condition, media, Rule);
+  // Resolve the lazy interface before the native rule wrapper looks up
+  // prototypes. Reading a descriptor avoids invoking author accessors.
+  Object.getOwnPropertyDescriptor(globalThis, "CSSFontFaceDescriptors");
+  Object.getOwnPropertyDescriptor(globalThis, "CSSFontFaceRule");
+
+  function fontFaceClass(Base, Style, descriptor) {
+    const owners = new WeakMap(), cache = new WeakMap();
+    const owner = style => {
+      const rule = owners.get(style);
+      if (!rule) throw new TypeError("Illegal invocation");
+      return rule;
+    };
+    class CSSFontFaceDescriptors extends Style {}
+    const proto = CSSFontFaceDescriptors.prototype;
+    Object.defineProperty(proto, Symbol.toStringTag, {value:"CSSFontFaceDescriptors", configurable:true});
+    Object.defineProperties(proto, Object.getOwnPropertyDescriptors({
+      get parentRule() { return owner(this); },
+      get cssText() { return descriptor(owner(this), "cssText"); },
+      set cssText(value) { descriptor(owner(this), "cssText", value == null ? "" : value); },
+      get length() { return +descriptor(owner(this), "length"); },
+      item(index) {
+        if (!arguments.length) throw new TypeError("Missing index");
+        return descriptor(owner(this), "item:" + (index >>> 0));
+      },
+      getPropertyPriority(name) {
+        owner(this);
+        if (!arguments.length) throw new TypeError("Missing name");
+        return "";
+      },
+      getPropertyValue(name) {
+        if (!arguments.length) throw new TypeError("Missing name");
+        return descriptor(owner(this), propertyName(name));
+      },
+      setProperty(name, value, priority = "") {
+        if (arguments.length < 2) throw new TypeError("Missing descriptor value");
+        const rule = owner(this), key = propertyName(name);
+        const css = value == null ? "" : String(value);
+        if (css && priority != null && String(priority)) return;
+        descriptor(rule, key, css);
+      },
+      removeProperty(name) {
+        if (!arguments.length) throw new TypeError("Missing name");
+        return descriptor(owner(this), propertyName(name), "");
+      }
+    }));
+    function propertyName(name) {
+      const key = String(name);
+      return /^[a-zA-Z-]+$/.test(key) && key !== "length" && key !== "cssText" ? key : "";
+    }
+    for (const name of ["font-family","src","font-style","font-weight","font-stretch",
+        "font-width","font-display","unicode-range","font-feature-settings","font-variation-settings",
+        "font-language-override","ascent-override","descent-override","line-gap-override","size-adjust"]) {
+      const camel = name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      for (const key of new Set([name, camel])) {
+        Object.defineProperties(proto, Object.getOwnPropertyDescriptors({
+          get [key]() { return descriptor(owner(this), name); },
+          set [key](value) { descriptor(owner(this), name, value == null ? "" : value); }
+        }));
+      }
+    }
+    class CSSFontFaceRule extends Base {
+      get style() {
+        if (!cache.has(this)) {
+          descriptor(this, "length");
+          const style = new Proxy(Object.create(proto), {
+            get(target, key, receiver) {
+              if (typeof key === "string" && String(key >>> 0) === key)
+                return descriptor(owner(receiver), "item:" + key) || undefined;
+              return Reflect.get(target, key, receiver);
+            }
+          });
+          owners.set(style, this);
+          cache.set(this, style);
+        }
+        return cache.get(this);
+      }
+      set style(value) { this.style.cssText = value; }
+    }
+    Object.defineProperty(CSSFontFaceRule.prototype, "style", {enumerable:true});
+    Object.defineProperty(CSSFontFaceRule.prototype, Symbol.toStringTag,
+      {value:"CSSFontFaceRule", configurable:true});
+    return {CSSFontFaceRule, CSSFontFaceDescriptors};
+  }
+
   class CSSImportRule extends Rule {
     get href() { return imported(this, "href"); }
     get media() { return imported(this, "media"); }
@@ -50,11 +136,10 @@
   for (const css of properties) {
     const camel = css.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     for (const key of new Set([css, camel])) {
-      Object.defineProperty(CSSPositionTryDescriptors.prototype, key, {
-        configurable: true, enumerable: true,
-        get() { return this.getPropertyValue(css); },
-        set(value) { this.setProperty(css, value == null ? "" : String(value)); },
-      });
+      Object.defineProperties(CSSPositionTryDescriptors.prototype, Object.getOwnPropertyDescriptors({
+        get [key]() { return this.getPropertyValue(css); },
+        set [key](value) { this.setProperty(css, value == null ? "" : String(value)); },
+      }));
     }
   }
   class CSSPositionTryRule extends Rule {
@@ -69,6 +154,8 @@
     }
     set style(value) { this.style.cssText = String(value); }
   }
+  for (const key of ["name", "style"])
+    Object.defineProperty(CSSPositionTryRule.prototype, key, {enumerable: true});
   class CSSKeyframesRule extends Rule {
     get name() { return keyframe(this, "name"); }
     set name(value) { keyframe(this, "name", String(value)); }

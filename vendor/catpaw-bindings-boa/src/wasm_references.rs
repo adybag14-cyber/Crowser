@@ -209,7 +209,7 @@ use wasmparser::{
 };
 
 const MAX_SLOTS: usize = 262144;
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 1024;
 type Expr = std::ops::Range<usize>;
 
 #[derive(Trace, Finalize, JsData)]
@@ -254,9 +254,14 @@ fn expression(mut reader: OperatorsReader<'_>) -> Option<Expr> {
     while !reader.eof() {
         match reader.read().ok()? {
             Block { .. }
+            | If { .. }
+            | Else
+            | Nop
             | End
             | Return
             | Throw { .. }
+            | ThrowRef
+            | TryTable { .. }
             | Unreachable
             | Drop
             | Br { .. }
@@ -267,6 +272,11 @@ fn expression(mut reader: OperatorsReader<'_>) -> Option<Expr> {
             | BrOnNonNull { .. }
             | Call { .. }
             | CallIndirect { .. }
+            | CallRef { .. }
+            | ReturnCall { .. }
+            | ReturnCallRef { .. }
+            | ReturnCallIndirect { .. }
+            | LocalTee { .. }
             | LocalGet { .. }
             | LocalSet { .. }
             | GlobalGet { .. }
@@ -276,6 +286,16 @@ fn expression(mut reader: OperatorsReader<'_>) -> Option<Expr> {
             | F32Const { .. }
             | F64Const { .. }
             | I32Add
+            | I32Sub
+            | I32Mul
+            | I32Eq
+            | I32Ne
+            | I64Eq
+            | I64Add
+            | I64Sub
+            | I64Mul
+            | I64LeU
+            | I64Eqz
             | I32Eqz
             | I32x4ExtractLane { .. }
             | RefNull { .. }
@@ -468,10 +488,19 @@ pub(super) fn compile(bytes: &[u8]) -> Option<GcModule> {
                     if total > 8192 {
                         return None;
                     }
+                    gc |= v.is_reference_type();
                     locals.resize(locals.len() + n as usize, v);
                 }
-                code.bodies
-                    .push((locals, expression(body.get_operators_reader().ok()?)?));
+                let expr = expression(body.get_operators_reader().ok()?)?;
+                if !gc {
+                    gc = body.get_operators_reader().ok()?.into_iter().any(|op| {
+                        matches!(
+                            op,
+                            Ok(Operator::CallRef { .. } | Operator::ReturnCallRef { .. })
+                        )
+                    });
+                }
+                code.bodies.push((locals, expr));
             }
             Payload::TableSection(section) if section.count() <= 8 => {
                 for t in section {
@@ -566,7 +595,20 @@ enum Value {
     I31(i32),
     Func(u32),
     Heap(JsObject),
+    Exception(JsObject),
     Host(JsValue),
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct ExceptionPayload {
+    tag: u32,
+    values: Vec<Value>,
+}
+
+struct Label {
+    base: usize,
+    arity: usize,
+    catches: Vec<wasmparser::Catch>,
 }
 
 #[derive(Trace, Finalize, JsData)]
@@ -668,7 +710,8 @@ impl Code {
                 self.subtype(actual, index)
             }
             HeapType::Abstract { ty, .. } => match ty {
-                H::Any => !matches!(v, Value::Func(_)),
+                H::Any => !matches!(v, Value::Func(_) | Value::Exception(_)),
+                H::Exn => matches!(v, Value::Exception(_)),
                 H::Eq => matches!(v, Value::I31(_) | Value::Heap(_)),
                 H::I31 => matches!(v, Value::I31(_)),
                 H::Struct | H::Array => v.object().is_some_and(|o| {
@@ -803,29 +846,149 @@ impl Machine<'_> {
         let code = &self.program.code;
         let mut reader = BinaryReader::new(&self.program.bytes[expr.clone()], expr.start);
         let mut stack: Vec<Value> = Vec::new();
-        let mut blocks = Vec::new();
+        let mut blocks: Vec<Label> = Vec::new();
         let array_type = |i: u32| code.types[i as usize].unwrap_array().0.element_type;
-        while !reader.eof() {
+        // Keep guest frames off the host call stack. Each continuation
+        // owns the caller's operand stack and labels. A tail call discards
+        // the current frame and reuses its continuation.
+        let mut callers = Vec::new();
+        let mut live_slots = locals.len();
+        let mut returning = false;
+        'execute: loop {
             self.fuel = self.fuel.checked_sub(1)?;
-            let op = reader.read_operator().ok()?;
+            let op = if std::mem::take(&mut returning) {
+                Return
+            } else {
+                reader.read_operator().ok()?
+            };
+            if matches!(op, Return) || matches!(op, End) && blocks.is_empty() {
+                let Some((saved, variables, labels, mut operands, arity)) = callers.pop() else {
+                    break;
+                };
+                live_slots -= locals.len();
+                reader = saved;
+                locals = variables;
+                blocks = labels;
+                let results = stack.split_off(stack.len().checked_sub(arity)?);
+                std::mem::swap(&mut stack, &mut operands);
+                live_slots -= stack.len();
+                stack.extend(results);
+                continue;
+            }
             let mut branch = None;
             let value = match op {
                 End => {
-                    if blocks.pop().is_none() {
-                        break;
-                    }
+                    blocks.pop()?;
                     continue;
                 }
-                Return => break,
-                Throw { tag_index } => {
-                    let ty = code.tags[tag_index as usize];
-                    let arity = code.types[ty as usize].unwrap_func().params().len();
-                    let payload = stack.split_off(stack.len().checked_sub(arity)?);
-                    self.state.thrown = Some((tag_index, payload));
-                    return None;
+                Else => {
+                    branch = Some(0);
+                    None
+                }
+                Nop => continue,
+                Throw { .. } | ThrowRef => {
+                    use wasmparser::Catch;
+                    let (tag, payload, object) = match op {
+                        Throw { tag_index } => {
+                            let ty = code.tags[tag_index as usize];
+                            let arity = code.types[ty as usize].unwrap_func().params().len();
+                            let values = stack.split_off(stack.len().checked_sub(arity)?);
+                            (tag_index, values, None)
+                        }
+                        ThrowRef => {
+                            let Value::Exception(ref object) = stack.pop()? else {
+                                // A null exception reference traps. Traps bypass catch clauses.
+                                return None;
+                            };
+                            let data = object.downcast_ref::<ExceptionPayload>()?;
+                            self.fuel = self.fuel.checked_sub(data.values.len())?;
+                            (data.tag, data.values.clone(), Some(object.clone()))
+                        }
+                        _ => unreachable!(),
+                    };
+                    // Search innermost handlers first, preserving source order
+                    // within a try_table. Clause targets are relative to the
+                    // enclosing label, outside the try_table itself.
+                    let (level, typed, by_ref) = 'search: loop {
+                        for (depth, block) in blocks.iter().rev().enumerate() {
+                            self.fuel = self.fuel.checked_sub(block.catches.len() + 1)?;
+                            for clause in &block.catches {
+                                let (label, typed, by_ref) = match *clause {
+                                    Catch::One { tag: t, label } if t == tag => {
+                                        (label, true, false)
+                                    }
+                                    Catch::OneRef { tag: t, label } if t == tag => {
+                                        (label, true, true)
+                                    }
+                                    Catch::All { label } => (label, false, false),
+                                    Catch::AllRef { label } => (label, false, true),
+                                    _ => continue,
+                                };
+                                break 'search (depth as u32 + 1 + label, typed, by_ref);
+                            }
+                        }
+                        let Some((saved, variables, labels, operands, _)) = callers.pop() else {
+                            self.state.thrown = Some((tag, payload));
+                            return None;
+                        };
+                        live_slots -= locals.len();
+                        reader = saved;
+                        locals = variables;
+                        blocks = labels;
+                        stack = operands;
+                        live_slots -= stack.len();
+                    };
+                    if typed {
+                        self.fuel = self.fuel.checked_sub(payload.len())?;
+                        stack.extend_from_slice(&payload);
+                    }
+                    if by_ref {
+                        let object = if let Some(object) = object {
+                            object
+                        } else {
+                            self.allocation = self.allocation.checked_sub(payload.len() + 1)?;
+                            JsObject::from_proto_and_data(
+                                None,
+                                ExceptionPayload {
+                                    tag,
+                                    values: payload,
+                                },
+                            )
+                        };
+                        stack.push(Value::Exception(object));
+                    }
+                    branch = Some(level);
+                    None
                 }
                 Unreachable => return None,
-                Block { blockty } => {
+                Block { .. } | If { .. } | TryTable { .. } => {
+                    if matches!(op, If { .. }) && stack.pop()?.i32()? == 0 {
+                        let mut nested = 0;
+                        loop {
+                            self.fuel = self.fuel.checked_sub(1)?;
+                            match reader.read_operator().ok()? {
+                                Block { .. } | If { .. } | TryTable { .. } => nested += 1,
+                                Else if nested == 0 => break,
+                                End if nested == 0 => {
+                                    // With no else the validator ensures the
+                                    // block parameters are also its results.
+                                    continue 'execute;
+                                }
+                                End => nested -= 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    let (blockty, catches) = match op {
+                        Block { blockty } | If { blockty } => (blockty, Vec::new()),
+                        TryTable { try_table } => {
+                            self.fuel = self.fuel.checked_sub(try_table.catches.len())?;
+                            self.allocation =
+                                self.allocation.checked_sub(try_table.catches.len())?;
+                            (try_table.ty, try_table.catches)
+                        }
+                        _ => unreachable!(),
+                    };
                     let (params, results) = match blockty {
                         BlockType::Empty => (0, 0),
                         BlockType::Type(_) => (0, 1),
@@ -834,7 +997,11 @@ impl Machine<'_> {
                             (ty.params().len(), ty.results().len())
                         }
                     };
-                    blocks.push((stack.len().checked_sub(params)?, results));
+                    blocks.push(Label {
+                        base: stack.len().checked_sub(params)?,
+                        arity: results,
+                        catches,
+                    });
                     continue;
                 }
                 Drop => {
@@ -881,10 +1048,32 @@ impl Machine<'_> {
                     }
                     None
                 }
-                Call { .. } | CallIndirect { .. } => {
+                Call { .. }
+                | CallIndirect { .. }
+                | CallRef { .. }
+                | ReturnCall { .. }
+                | ReturnCallRef { .. }
+                | ReturnCallIndirect { .. } => {
+                    let tail = matches!(
+                        op,
+                        ReturnCall { .. } | ReturnCallRef { .. } | ReturnCallIndirect { .. }
+                    );
                     let index = match op {
-                        Call { function_index } => function_index,
-                        CallIndirect {
+                        Call { function_index } | ReturnCall { function_index } => function_index,
+                        CallRef { type_index } | ReturnCallRef { type_index } => {
+                            let Value::Func(index) = stack.pop()? else {
+                                return None;
+                            };
+                            if !code.subtype(code.funcs[index as usize], type_index) {
+                                return None;
+                            }
+                            index
+                        }
+                        ReturnCallIndirect {
+                            type_index,
+                            table_index,
+                        }
+                        | CallIndirect {
                             type_index,
                             table_index,
                         } => {
@@ -901,15 +1090,41 @@ impl Machine<'_> {
                         }
                         _ => return None,
                     };
-                    let args = stack.split_off(
-                        stack
-                            .len()
-                            .checked_sub(code.signature(index).params().len())?,
-                    );
-                    stack.extend(self.call(index, args, depth + 1)?);
+                    let signature = code.signature(index);
+                    let (extra, body) = code.bodies.get(index as usize)?;
+                    let params = signature.params().len();
+                    let start = stack.len().checked_sub(params)?;
+                    self.fuel = self.fuel.checked_sub(extra.len() + params)?;
+                    if tail {
+                        live_slots -= locals.len();
+                        locals.clear();
+                        blocks.clear();
+                    } else {
+                        if callers.len() + depth >= MAX_DEPTH {
+                            return None;
+                        }
+                        live_slots += start;
+                        let arguments = stack.split_off(start);
+                        callers.push((reader, locals, blocks, stack, signature.results().len()));
+                        stack = arguments;
+                        blocks = Vec::new();
+                        locals = Vec::new();
+                    }
+                    live_slots += extra.len() + params;
+                    if live_slots > MAX_SLOTS {
+                        return None;
+                    }
+                    locals.extend(stack.drain(stack.len().checked_sub(params)?..));
+                    stack.clear();
+                    locals.extend(extra.iter().copied().map(Value::zero));
+                    reader = BinaryReader::new(&self.program.bytes[body.clone()], body.start);
                     continue;
                 }
                 LocalGet { local_index } => Some(locals.get(local_index as usize)?.clone()),
+                LocalTee { local_index } => {
+                    *locals.get_mut(local_index as usize)? = stack.last()?.clone();
+                    continue;
+                }
                 LocalSet { local_index } => {
                     *locals.get_mut(local_index as usize)? = stack.pop()?;
                     continue;
@@ -928,6 +1143,34 @@ impl Machine<'_> {
                 I32Add => Some(Value::I32(
                     stack.pop()?.i32()?.wrapping_add(stack.pop()?.i32()?),
                 )),
+                I32Sub | I32Mul | I32Eq | I32Ne => {
+                    let b = stack.pop()?.i32()?;
+                    let a = stack.pop()?.i32()?;
+                    Some(Value::I32(match op {
+                        I32Sub => a.wrapping_sub(b),
+                        I32Mul => a.wrapping_mul(b),
+                        I32Eq => i32::from(a == b),
+                        _ => i32::from(a != b),
+                    }))
+                }
+                I64Add | I64Sub | I64Mul | I64LeU | I64Eq => {
+                    let (Value::I64(b), Value::I64(a)) = (stack.pop()?, stack.pop()?) else {
+                        return None;
+                    };
+                    Some(match op {
+                        I64Add => Value::I64(a.wrapping_add(b)),
+                        I64Sub => Value::I64(a.wrapping_sub(b)),
+                        I64Mul => Value::I64(a.wrapping_mul(b)),
+                        I64Eq => Value::I32(i32::from(a == b)),
+                        _ => Value::I32(i32::from(a as u64 <= b as u64)),
+                    })
+                }
+                I64Eqz => {
+                    let Value::I64(n) = stack.pop()? else {
+                        return None;
+                    };
+                    Some(Value::I32(i32::from(n == 0)))
+                }
                 I32Eqz => Some(Value::I32((stack.pop()?.i32()? == 0) as i32)),
                 I32x4ExtractLane { lane } => {
                     let Value::V128(bytes) = stack.pop()? else {
@@ -1253,10 +1496,12 @@ impl Machine<'_> {
             if let Some(level) = branch {
                 let count = level as usize + 1;
                 if count > blocks.len() {
-                    break;
+                    // The implicit function label returns to the caller.
+                    returning = true;
+                    continue;
                 }
                 let label = blocks.len() - count;
-                let (base, arity) = blocks[label];
+                let Label { base, arity, .. } = blocks[label];
                 let values = stack.split_off(stack.len().checked_sub(arity)?);
                 stack.truncate(base);
                 stack.extend(values);
@@ -1265,7 +1510,7 @@ impl Machine<'_> {
                 while skip != 0 {
                     self.fuel = self.fuel.checked_sub(1)?;
                     match reader.read_operator().ok()? {
-                        Block { .. } => skip += 1,
+                        Block { .. } | If { .. } | TryTable { .. } => skip += 1,
                         End => skip -= 1,
                         _ => {}
                     }

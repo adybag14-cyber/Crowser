@@ -160,7 +160,14 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 15] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 16] = [
+    // The headless compositor's sRGB surface has eight bits per channel.
+    feature!(
+        atom!("color"),
+        AllowsRanges::Yes,
+        Evaluator::Integer(|_| 8),
+        FeatureFlags::empty(),
+    ),
     feature!(
         atom!("width"),
         AllowsRanges::Yes,

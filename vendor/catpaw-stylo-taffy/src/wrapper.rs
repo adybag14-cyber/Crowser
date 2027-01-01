@@ -532,7 +532,28 @@ impl<'a> taffy::TemplateLineNames<'a, Atom> for StyloLineNameIter<'a> {
 pub struct RepetitionWrapper<'a>(
     &'a TrackRepeat<LengthPercentage, i32>,
     taffy::RepetitionCount,
+    convert::GridBasis<'a>,
 );
+
+#[cfg(feature = "grid")]
+#[derive(Clone)]
+pub struct TrackSizes<'a> {
+    sizes: core::slice::Iter<'a, TrackSize<LengthPercentage>>,
+    basis: convert::GridBasis<'a>,
+}
+
+#[cfg(feature = "grid")]
+impl Iterator for TrackSizes<'_> {
+    type Item = taffy::TrackSizingFunction;
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(convert::track_with_basis(self.sizes.next()?, self.basis))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.sizes.size_hint()
+    }
+}
+#[cfg(feature = "grid")]
+impl ExactSizeIterator for TrackSizes<'_> {}
 
 /// Bound the expanded explicit grid before doing arithmetic with Taffy's
 /// 16-bit track counts. Keep complete repetitions and avoid allocating an
@@ -542,10 +563,14 @@ pub struct RepetitionWrapper<'a>(
 pub struct GridTracks<'a> {
     entries: core::slice::Iter<'a, TrackListValue<LengthPercentage, i32>>,
     final_count: Option<taffy::RepetitionCount>,
+    basis: convert::GridBasis<'a>,
 }
 #[cfg(feature = "grid")]
 impl<'a> GridTracks<'a> {
-    pub(crate) fn new(values: &'a [TrackListValue<LengthPercentage, i32>]) -> Self {
+    pub(crate) fn new(
+        values: &'a [TrackListValue<LengthPercentage, i32>],
+        basis: convert::GridBasis<'a>,
+    ) -> Self {
         let mut remaining = 10_000_usize;
         let mut len = 0;
         let mut final_count = None;
@@ -577,6 +602,7 @@ impl<'a> GridTracks<'a> {
         }
         Self {
             entries: values[..len].iter(),
+            basis,
             final_count,
         }
     }
@@ -587,9 +613,9 @@ impl<'a> Iterator for GridTracks<'a> {
     type Item = taffy::GenericGridTemplateComponent<Atom, RepetitionWrapper<'a>>;
     fn next(&mut self) -> Option<Self::Item> {
         Some(match self.entries.next()? {
-            TrackListValue::TrackSize(size) => {
-                taffy::GenericGridTemplateComponent::Single(convert::track_size(size))
-            }
+            TrackListValue::TrackSize(size) => taffy::GenericGridTemplateComponent::Single(
+                convert::track_with_basis(size, self.basis),
+            ),
             TrackListValue::TrackRepeat(repeat) => {
                 let count = if self.entries.len() == 0 {
                     self.final_count
@@ -599,6 +625,7 @@ impl<'a> Iterator for GridTracks<'a> {
                 taffy::GenericGridTemplateComponent::Repeat(RepetitionWrapper(
                     repeat,
                     count.unwrap_or_else(|| convert::track_repeat(repeat.count)),
+                    self.basis,
                 ))
             }
         })
@@ -615,7 +642,7 @@ impl taffy::GenericRepetition for RepetitionWrapper<'_> {
     type CustomIdent = Atom;
 
     type RepetitionTrackList<'a>
-        = SliceMapIter<'a, stylo::TrackSize<LengthPercentage>, taffy::TrackSizingFunction>
+        = TrackSizes<'a>
     where
         Self: 'a;
 
@@ -629,7 +656,10 @@ impl taffy::GenericRepetition for RepetitionWrapper<'_> {
     }
 
     fn tracks(&self) -> Self::RepetitionTrackList<'_> {
-        self.0.track_sizes.iter().map(convert::track_size)
+        TrackSizes {
+            sizes: self.0.track_sizes.iter(),
+            basis: self.2,
+        }
     }
 
     fn lines_names(&self) -> Self::TemplateLineNames<'_> {
@@ -650,7 +680,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
         Self: 'a;
 
     type AutoTrackList<'a>
-        = SliceMapIter<'a, TrackSize<LengthPercentage>, taffy::TrackSizingFunction>
+        = TrackSizes<'a>
     where
         Self: 'a;
 
@@ -668,7 +698,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
         match &self.0.get_position().grid_template_rows {
             stylo::GenericGridTemplateComponent::None => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {
-                Some(GridTracks::new(&list.values))
+                Some(GridTracks::new(&list.values, Some((&self.0, false))))
             }
 
             // TODO: Implement subgrid and masonry
@@ -682,7 +712,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
         match &self.0.get_position().grid_template_columns {
             stylo::GenericGridTemplateComponent::None => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {
-                Some(GridTracks::new(&list.values))
+                Some(GridTracks::new(&list.values, Some((&self.0, true))))
             }
 
             // TODO: Implement subgrid and masonry
@@ -693,22 +723,18 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     #[inline]
     fn grid_auto_rows(&self) -> Self::AutoTrackList<'_> {
-        self.0
-            .get_position()
-            .grid_auto_rows
-            .0
-            .iter()
-            .map(convert::track_size)
+        TrackSizes {
+            sizes: self.0.get_position().grid_auto_rows.0.iter(),
+            basis: Some((&self.0, false)),
+        }
     }
 
     #[inline]
     fn grid_auto_columns(&self) -> Self::AutoTrackList<'_> {
-        self.0
-            .get_position()
-            .grid_auto_columns
-            .0
-            .iter()
-            .map(convert::track_size)
+        TrackSizes {
+            sizes: self.0.get_position().grid_auto_columns.0.iter(),
+            basis: Some((&self.0, true)),
+        }
     }
 
     fn grid_template_areas(&self) -> Option<Self::GridTemplateAreas<'_>> {

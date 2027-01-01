@@ -29,6 +29,9 @@ pub(super) const NAMES: &[&str] = &[
     "AudioProcessingEvent",
     "PeriodicWave",
     "MediaElementAudioSourceNode",
+    "MediaStreamAudioSourceNode",
+    "MediaStreamTrackAudioSourceNode",
+    "MediaStreamAudioDestinationNode",
     "ConvolverNode",
     "DynamicsCompressorNode",
     "BiquadFilterNode",
@@ -50,10 +53,19 @@ pub(super) fn api(ctx: &mut Context) -> JsResult<JsObject> {
         2,
         false,
     );
+    // Resolve the media extension only for nodes which actually need a stream.
+    let stream = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let bridge = super::media_data::api(ctx)?
+            .get(js_string!("streamBridge"), ctx)?
+            .as_callable()
+            .ok_or_else(illegal_invocation)?;
+        bridge.call(&JsValue::undefined(), args, ctx)
+    })
+    .to_js_function(ctx.realm());
     let api = extension_call(
         ctx,
         include_str!("extensions/offline-audio.js"),
-        &[kernel.into()],
+        &[kernel.into(), stream.into()],
     )?
     .as_object()
     .ok_or_else(illegal_invocation)?;
