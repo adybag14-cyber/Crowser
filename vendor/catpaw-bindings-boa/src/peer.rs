@@ -220,7 +220,52 @@ pub(super) fn read(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
             return Err(gone());
         }
         let value = result.map_err(|e| relay(e, peer, ctx))?;
-        transfer_property(peer, ctx, &value)
+        let result = transfer_property(peer, ctx, &value)?;
+        // The private document interface assembled by frame_document_api
+        // runs in the source realm. Detached nodes created via the view's
+        // createElement/cloneNode live in the embedding arena, however. Give
+        // its fragment factory the same owner so insertion preserves node
+        // identity, rather than passing a foreign proxy to Node.appendChild.
+        if target.prototype().is_none() && key == js_string!("\0document.children") {
+            let Some(doc) = with_cx(ctx, |cx| catpaw_web::frames::checked_document(cx, id))
+                .map_err(|e| exception_to_js(e, ctx))?
+            else {
+                return Err(gone());
+            };
+            // Non-HTML XML documents have no HTML document named-property
+            // view. Keep root, child list and factories together in their
+            // local document, as for createElementNS and querySelector.
+            let local_xml = with_cx(ctx, |cx| {
+                let dom = cx.dom();
+                dom.document_data_of(doc).is_some_and(|d| d.is_xml)
+                    && !dom
+                        .child_elements(doc)
+                        .any(|el| dom.is_html_element(el, "html"))
+            });
+            if local_xml {
+                return Ok(JsValue::undefined());
+            }
+            let api = new_plain_object(ctx);
+            api.set_prototype(result.as_object());
+            let create = NativeFunction::from_copy_closure(move |_, _, ctx| {
+                if endpoint(ctx, id).is_none_or(|(now, _)| now != epoch) {
+                    return Err(gone());
+                }
+                ret(
+                    with_cx(ctx, |cx| {
+                        <catpaw_web::Web as catpaw_web::generated::DocumentImpl>::create_document_fragment(cx, doc)
+                    }),
+                    ctx,
+                )
+            });
+            api.create_data_property_or_throw(
+                js_string!("createDocumentFragment"),
+                function(ctx, create, "createDocumentFragment", 0, false),
+                ctx,
+            )?;
+            return Ok(api.into());
+        }
+        Ok(result)
     })
 }
 

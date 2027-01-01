@@ -554,6 +554,20 @@ fn convolve(input: &[u8], impulse: &[u8], out: &mut [u8], scale: f64) -> Checked
     Ok(())
 }
 
+// A time specified as frame / sampleRate can land a few units in the
+// last place either side of the integer after the JS number round trip.
+// Preserve genuine sub-sample positions while avoiding an extra frame
+// when converting such exact boundary times to indices with ceil().
+fn sample_position(seconds: f64, rate: f64) -> f64 {
+    let position = seconds * rate;
+    let nearest = position.round();
+    if (position - nearest).abs() <= 4. * f64::EPSILON * position.abs() {
+        nearest
+    } else {
+        position
+    }
+}
+
 fn process_channel(job: &Json, args: &[&[u8]], out: &mut [u8]) -> Checked<()> {
     let n = out.len() / 4;
     if n > MAX_SAMPLES
@@ -860,9 +874,15 @@ fn process_channel(job: &Json, args: &[&[u8]], out: &mut [u8]) -> Checked<()> {
                 return Err("Invalid source rate");
             }
             let len = (args[0].len() / 4) as f64;
-            let mut position = (field(job, "offset")? * input).min(len);
+            // A source is silent before its exact start instant. At the
+            // first sample boundary it has already played a fraction of
+            // a frame, at the effective playback rate for this quantum.
+            let start_frame = sample_position(start, rate);
+            let first = start_frame.ceil() as usize;
+            let last = sample_position(end, rate).ceil() as usize;
+            let mut position = sample_position(field(job, "offset")?, input).min(len);
             let mut consumed = 0.;
-            let length = job["duration"].as_f64().unwrap_or(f64::INFINITY) * input;
+            let length = sample_position(job["duration"].as_f64().unwrap_or(f64::INFINITY), input);
             let mut a = (field(job, "loopStart")? * input).clamp(0., len);
             let mut b = (field(job, "loopEnd")? * input).clamp(0., len);
             if b <= a {
@@ -873,12 +893,20 @@ fn process_channel(job: &Json, args: &[&[u8]], out: &mut [u8]) -> Checked<()> {
             let mut loop_entered = false;
             let mut stopped = false;
             fill(out, |i| {
-                if !active(i) || stopped || consumed >= length {
+                if i < first || i >= last || stopped || consumed >= length {
                     return 0.;
                 }
                 let delta = input / rate * read(args[1], i) * (read(args[2], i) / 1200.).exp2();
                 if !delta.is_finite() {
                     return 0.;
+                }
+                if i == first {
+                    let offset = (i as f64 - start_frame) * delta;
+                    position += offset;
+                    consumed += offset.abs();
+                    if consumed >= length {
+                        return 0.;
+                    }
                 }
                 if repeating {
                     if (delta >= 0. && position >= a) || (delta < 0. && position < b) {
@@ -932,6 +960,27 @@ mod kernel_checks {
         assert_eq!(gain, [1., 0.5, 0., 0.5, 1., 1., 1.]);
         let output = samples(json!({"op":"gain","rate":8000}), &[vec![2.; 7], gain], 7);
         assert_eq!(output, [2., 1., 0., 1., 2., 2., 2.]);
+    }
+    #[test]
+    fn frame_times_round_trip_at_audio_sample_rates() {
+        for rate in [44100., 48000., 96000.] {
+            for frame in [7., 80., 512., 21234.] {
+                let seconds = frame / rate;
+                assert_eq!(sample_position(seconds, rate), frame);
+                assert_eq!(sample_position(seconds.next_up(), rate), frame);
+                assert!(sample_position((frame + 0.01) / rate, rate) > frame);
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_start_advances_the_cursor_before_the_first_audible_sample() {
+        let output = samples(
+            json!({"op":"buffer","rate":8000,"sourceRate":8000,"start":1.25/8000.,"stop":3.25/8000.,"loopStart":0,"loopEnd":0,"offset":0}),
+            &[vec![1., 2., 3., 4., 5.], vec![2.; 5], vec![0.; 5]],
+            5,
+        );
+        assert_eq!(output, [0., 0., 2.5, 4.5, 0.]);
     }
     #[test]
     fn cursor_respects_loop_boundaries_and_scheduled_silence() {

@@ -64,6 +64,18 @@ pub mod ${property.ident} {
                             context.builder.set_color(color);
                         % else:
                             context.builder.reset_${property.ident}();
+                            % if engine == "servo" and property.name == "font-size":
+                            let zoom = context.builder.effective_zoom;
+                            if !zoom.is_one() {
+                                let size = context.builder.get_font().clone_font_size();
+                                context.builder.set_font_size(size.zoom(zoom));
+                            }
+                            % elif engine == "servo" and property.name == "stroke-width":
+                            if !context.builder.effective_zoom.is_one() {
+                                let width = get_initial_specified_value().to_computed_value(context);
+                                context.builder.set_stroke_width(width);
+                            }
+                            % endif
                         % endif
                     },
                     % if property.style_struct.inherited:

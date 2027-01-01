@@ -251,7 +251,12 @@ pub(crate) fn sheet_of_element(cx: &mut Cx<'_>, element: NodeId) -> Option<Objec
                 .filter(|v| !v.is_empty())
                 .map(str::to_string),
             el.attr("media").map(parse_media).unwrap_or_default(),
-            dom.is_connected(element),
+            dom.is_connected(element)
+                || cx
+                    .page
+                    .frames
+                    .document_owner(dom.shadow_including_root(element))
+                    .is_some(),
         )
     };
     if !is_connected {

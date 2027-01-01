@@ -86,6 +86,40 @@ impl Connection {
                     .position(|v| v.id == target.id)
                     .ok_or_else(|| invalid("child context"))?;
                 options["frame"] = index.into();
+                // A shadow-tree embedder need not have an indexed Window
+                // property. Resolve the actual embedder in the parent DOM,
+                // crossing each shadow boundary explicitly. Never descend
+                // into the child realm to locate its owner.
+                let page = b.tab_mut()?.live()?;
+                if let Some(element) = page
+                    .frames()
+                    .iter()
+                    .find(|f| f.id == target.frame)
+                    .and_then(|f| f.element)
+                    && let Some(state) = page.frame_state(item.frame)
+                {
+                    let dom = state.dom.borrow();
+                    let mut node = element;
+                    let mut path = Vec::new();
+                    while node != dom.document() {
+                        if let Some(parent) = dom.parent(node) {
+                            let Some(i) = dom.children(parent).position(|c| c == node) else {
+                                break;
+                            };
+                            path.push(Some(i));
+                            node = parent;
+                        } else if let Some(host) = dom.shadow_host(node) {
+                            path.push(None);
+                            node = host;
+                        } else {
+                            break;
+                        }
+                    }
+                    if node == dom.document() {
+                        path.reverse();
+                        options["ownerPath"] = json!(path);
+                    }
+                }
             }
             _ => return Err(invalid("locator type")),
         }

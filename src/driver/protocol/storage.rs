@@ -13,7 +13,7 @@ pub(super) fn attributes(cookie: &V) -> Result<()> {
     }
     if !matches!(
         optional(cookie, "sameSite")?,
-        None | Some("strict" | "lax" | "none")
+        None | Some("strict" | "lax" | "none" | "default")
     ) {
         return Err(invalid("sameSite"));
     }
@@ -73,7 +73,7 @@ fn prepare(c: &V) -> Result<(Url, String)> {
     if c["httpOnly"] == true {
         raw.push_str("; HttpOnly");
     }
-    if let Some(site) = optional(c, "sameSite")? {
+    if let Some(site) = optional(c, "sameSite")?.filter(|s| *s != "default") {
         raw.push_str(&format!("; SameSite={site}"));
     }
     if let Some(expiry) = expiry {
@@ -125,7 +125,7 @@ pub(super) fn cookie(c: &catpaw_net::cookies::CookieEntry) -> V {
     };
     let mut entry = json!({"name":c.name,"value":wire_bytes(c.value.as_bytes()),"domain":domain,
             "size":c.name.len()+c.value.len(),"path":c.path,"secure":c.secure,"httpOnly":c.http_only,
-            "sameSite":c.same_site.as_deref().unwrap_or("none").to_ascii_lowercase()});
+            "sameSite":c.same_site.as_deref().unwrap_or("default").to_ascii_lowercase()});
     if let Some(n) = c.expires {
         entry["expiry"] = n.into();
     }
@@ -309,7 +309,7 @@ pub(in crate::driver) fn classic(
                 format!(".{}", c.domain)
             };
             let mut value = json!({"name":c.name, "value":c.value, "path":c.path, "domain":domain,
-                "secure":c.secure, "httpOnly":c.http_only, "sameSite":c.same_site.as_deref().unwrap_or("Lax")});
+                "secure":c.secure, "httpOnly":c.http_only, "sameSite":c.same_site.as_deref().unwrap_or("None")});
             if let Some(expiry) = c.expires {
                 value["expiry"] = expiry.into();
             }

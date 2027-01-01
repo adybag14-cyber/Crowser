@@ -7,6 +7,7 @@ pub(super) use emulation::permission;
 mod events;
 mod network;
 mod nodes;
+mod unload;
 pub(super) use nodes::read_files;
 mod preload;
 mod script;
@@ -138,10 +139,12 @@ pub(super) struct Connection {
     network: network::Network,
     pending_script: Option<script::Pending>,
     waiting: Vec<(V, script::Pending)>,
+    unloads: BTreeMap<String, unload::Pending>,
     deferred_navigation: Option<String>,
     navigation_replies: BTreeMap<String, V>,
     origin_jars: BTreeMap<(String, String), String>,
     sandboxes: BTreeMap<String, (String, String)>,
+    sandbox_intl: BTreeMap<String, (V, V)>,
 }
 
 #[derive(Clone)]
@@ -192,7 +195,7 @@ struct View {
     opener: Option<String>,
 }
 
-fn context_id(tab: &str, frame: FrameId) -> String {
+pub(super) fn context_id(tab: &str, frame: FrameId) -> String {
     if frame.0 == 0 {
         tab.to_owned()
     } else {
@@ -234,6 +237,15 @@ impl View {
             .map_err(|_| no_context(&self.id))?;
         Ok(())
     }
+}
+
+fn frame_navigation_id(item: &View) -> String {
+    format!("document-{}-{}", item.id, item.epoch)
+}
+
+fn frame_navigation(item: &View) -> V {
+    json!({"context":item.id,"userContext":item.user,"url":item.url,
+        "navigation":frame_navigation_id(item),"timestamp":events::now()})
 }
 
 fn view<'a>(views: &'a [View], id: &str) -> Result<&'a View> {
@@ -311,7 +323,8 @@ impl Connection {
         }
     }
 
-    fn changes(&mut self, previous: &[View], current: &[View]) {
+    fn changes(&mut self, b: &Browser, previous: &[View], current: &[View]) {
+        let mut loaded = Vec::new();
         for old in previous.iter().rev() {
             let next = current.iter().find(|v| v.id == old.id);
             if next.is_none_or(|v| v.epoch != old.epoch) {
@@ -341,14 +354,55 @@ impl Connection {
             if old.is_none() {
                 self.emit("browsingContext.contextCreated", item, {
                     let mut info = item.describe(current, 0, true);
-                    info["hasPlannedNavigation"] = (item.url != "about:blank").into();
+                    info["hasPlannedNavigation"] =
+                        (item.url.split(['?', '#']).next() != Some("about:blank")).into();
                     info["url"] = "about:blank".into();
                     info
                 });
             }
+            // A frame loaded by its embedding document has no explicit
+            // browsingContext.navigate command. Report its own navigation
+            // and keep child load events ahead of their parent's load.
+            let nested = old.is_none()
+                && item.frame.0 != 0
+                && item.url.split(['?', '#']).next() != Some("about:blank");
+            let mut navigation = V::Null;
+            if nested {
+                navigation = frame_navigation(item);
+                self.emit(
+                    "browsingContext.navigationStarted",
+                    item,
+                    navigation.clone(),
+                );
+                self.emit(
+                    "browsingContext.navigationCommitted",
+                    item,
+                    navigation.clone(),
+                );
+            }
             if old.is_none_or(|v| v.epoch != item.epoch) {
                 self.emit("script.realmCreated", item, item.realm_info());
             }
+            if nested
+                && let Some(tab) = b.tabs.get(&item.tab)
+                && let crate::page::Content::Live(page) = &tab.content
+                && let Some(state) = page.frame_state(item.frame)
+            {
+                use catpaw_web::generated::DocumentReadyState;
+                let ready = state.document_state.borrow().ready_state;
+                if matches!(
+                    ready,
+                    DocumentReadyState::Interactive | DocumentReadyState::Complete
+                ) {
+                    self.emit("browsingContext.domContentLoaded", item, navigation.clone());
+                }
+                if ready == DocumentReadyState::Complete {
+                    loaded.push((item, navigation));
+                }
+            }
+        }
+        for (item, event) in loaded.into_iter().rev() {
+            self.emit("browsingContext.load", item, event);
         }
     }
 
@@ -690,7 +744,15 @@ impl Connection {
         } else {
             None
         };
-        let id = b.create("about:blank", group)?;
+        // A new context starts with the session's device defaults, even
+        // when the active tab has an independent viewport override.
+        let previous = (b.config.width, b.config.height, b.config.scale);
+        if let Some((w, h, scale)) = self.default_viewport {
+            (b.config.width, b.config.height, b.config.scale) = (w, h, scale);
+        }
+        let created = b.create("about:blank", group);
+        (b.config.width, b.config.height, b.config.scale) = previous;
+        let id = created?;
         if let Some(window) = window {
             self.tab_window.insert(id.clone(), window);
         }
@@ -741,9 +803,6 @@ impl Connection {
         };
         if p.get("userContexts").is_none() {
             view(views, string(p, "context")?)?;
-        }
-        if size.is_none() && scale.is_none() {
-            return Err(invalid("viewport"));
         }
         if p.get("userContexts").is_some() {
             if p.get("context").is_some() {
@@ -811,7 +870,12 @@ impl Connection {
         let top = item.parent.is_none();
         match method {
             "browsingContext.startScreencast" => events::start_screencast(p, top),
-            "browsingContext.handleUserPrompt" => self.handle_prompt(b, item, p),
+            "browsingContext.handleUserPrompt" => {
+                if self.unloads.contains_key(&item.id) {
+                    return self.answer_unload(b, item, p, views);
+                }
+                self.handle_prompt(b, item, p)
+            }
             "browsingContext.locateNodes" => self.locate(b, p, item, views),
             "browsingContext.captureScreenshot" => {
                 item.select(b)?;
@@ -837,6 +901,14 @@ impl Connection {
                     return Err(invalid("context"));
                 }
                 let prompt = flag(p, "promptUnload", false)?;
+                if prompt {
+                    item.select(b)?;
+                    let action = unload::Pending::close(b.id("close-"), item);
+                    if self.confirm_unload(t, item, views, action)? {
+                        return Ok(json!({}));
+                    }
+                }
+                let b = &mut t.browser;
                 if item.frame.0 != 0 {
                     item.select(b)?;
                     b.tab_mut()?.live()?.close_popup(item.frame)?;
@@ -886,60 +958,17 @@ impl Connection {
                     return Ok(json!({"url":target,"navigation":id}));
                 }
                 self.emit("browsingContext.navigationStarted", item, event(&target));
-                if item.frame.0 == 0
-                    && method.ends_with("navigate")
-                    && self.intercept_navigation(b, item, &target, &id)?
-                {
-                    if self.navigation_pending(&id)
-                        && matches!(p["wait"].as_str(), Some("interactive" | "complete"))
-                    {
-                        self.deferred_navigation = Some(id.clone());
-                    }
-                    return Ok(json!({"url":target,"navigation":id}));
+                let action = unload::Pending::navigation(
+                    id,
+                    item,
+                    target,
+                    method.ends_with("reload"),
+                    matches!(p["wait"].as_str(), Some("interactive" | "complete")),
+                );
+                if self.confirm_unload(t, item, views, action.clone())? {
+                    return Ok(json!({}));
                 }
-                let previous = b.config.clone();
-                self.settings.navigation(b, item);
-                let result = if item.frame.0 != 0 {
-                    b.tab_mut()?
-                        .live()?
-                        .goto_in(item.frame, url::Url::parse(&target)?)
-                        .map_err(Into::into)
-                } else if method.ends_with("reload") {
-                    b.travel(0)
-                } else {
-                    b.goto(&target, None)
-                };
-                b.config = previous;
-                if let Err(e) = result {
-                    self.emit("browsingContext.navigationFailed", item, event(&target));
-                    return Err(fault("unknown error", e.to_string()));
-                }
-                let url = b
-                    .tab_mut()?
-                    .live()?
-                    .url_of(item.frame)
-                    .map_or(target, |u| u.to_string());
-                self.document_events(b, item, &id);
-                self.emit("browsingContext.navigationCommitted", item, event(&url));
-                let ready = b
-                    .tab_mut()?
-                    .live()?
-                    .frame_state(item.frame)
-                    .ok_or_else(|| no_context(&item.id))?
-                    .document_state
-                    .borrow()
-                    .ready_state;
-                if matches!(
-                    ready,
-                    catpaw_web::generated::DocumentReadyState::Interactive
-                        | catpaw_web::generated::DocumentReadyState::Complete
-                ) {
-                    self.emit("browsingContext.domContentLoaded", item, event(&url));
-                }
-                if matches!(ready, catpaw_web::generated::DocumentReadyState::Complete) {
-                    self.emit("browsingContext.load", item, event(&url));
-                }
-                Ok(json!({"navigation":id,"url":url}))
+                self.commit_navigation(&mut t.browser, item, action)
             }
             "browsingContext.traverseHistory" => {
                 let delta = sint(&p["delta"], "delta")?;
@@ -1056,14 +1085,28 @@ impl Connection {
             _ => Err(fault("unknown command", method)),
         };
         let after = self.views(&t.browser);
+        self.discard_stale_unloads(&after);
         self.adapters
             .retain(|id, epoch| after.iter().any(|v| v.id == *id && v.epoch == *epoch));
         self.network_events(&mut t.browser, &after);
         self.sync_focus(&mut t.browser, &after);
         self.settings.refresh(&mut t.browser, &views, &after);
-        self.changes(&views, &after);
+        self.changes(&t.browser, &views, &after);
+        // Explicit navigation events are queued before the frame tree
+        // diff. A parent finishes only after its newly loaded descendants.
+        if let Some(index) = self.events.iter().position(|e| {
+            e["method"] == "browsingContext.load" && e["params"]["context"] == p["context"]
+        }) && self.events[index + 1..]
+            .iter()
+            .any(|e| e["method"] == "browsingContext.load")
+        {
+            let event = self.events.remove(index);
+            self.events.push(event);
+        }
         self.sandboxes
             .retain(|_, (owner, _)| after.iter().any(|v| v.realm() == *owner));
+        self.sandbox_intl
+            .retain(|id, _| self.sandboxes.contains_key(id));
         self.dispatch_preloads(&mut t.browser, &views, &after);
         self.page_events(&mut t.browser, &after, &t.webdriver.prompt_behavior);
         if method.starts_with("script.") || method == "browsingContext.traverseHistory" {

@@ -2,7 +2,7 @@
 use super::*;
 use catpaw_engine::page::ScopeId;
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -145,6 +145,22 @@ impl Connection {
                 let mut entry = json!({"source":{"realm":v.realm(),"context":v.id,"userContext":v.user},"level":level,"text":msg.text,"timestamp":now()});
                 if thrown {
                     entry["type"] = "javascript".into();
+                    // The engine formats an uncaught exception with a stack.
+                    // BiDi exposes the exception string and frames separately.
+                    if let Some(message) = msg.text.strip_prefix("Uncaught ") {
+                        entry["text"] = message.split("\n    at ").next().unwrap_or(message).into();
+                    }
+                    if let Some(raw) = encoded
+                        && let Ok(result) = serde_json::from_str::<V>(&raw)
+                        && let Some(details) = result["out"]["exceptionDetails"].as_object()
+                    {
+                        if let Some(text) = details.get("text") {
+                            entry["text"] = text.clone();
+                        }
+                        if let Some(trace) = details.get("stackTrace") {
+                            entry["stackTrace"] = trace.clone();
+                        }
+                    }
                 } else {
                     entry["type"] = "console".into();
                     entry["method"] = method.into();

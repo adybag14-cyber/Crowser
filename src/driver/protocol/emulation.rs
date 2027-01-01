@@ -129,6 +129,31 @@ fn geolocation(p: &V) -> Result<V> {
     Ok(c.clone())
 }
 
+// The Date host hook consumes TZDB names. The fixed-offset Etc/GMT
+// entries use POSIX signs, the opposite of an ISO 8601 UTC offset.
+fn fixed_zone(s: &str) -> Option<String> {
+    let [
+        sign @ (b'+' | b'-'),
+        a @ b'0'..=b'9',
+        b @ b'0'..=b'9',
+        b':',
+        b'0',
+        b'0',
+    ] = *s.as_bytes()
+    else {
+        return None;
+    };
+    let hours = i16::from((a - b'0') * 10 + (b - b'0'));
+    let east = if sign == b'+' { hours } else { -hours };
+    if east == 0 {
+        Some("Etc/GMT".into())
+    } else {
+        (-12..=14)
+            .contains(&east)
+            .then(|| format!("Etc/GMT{:+}", -east))
+    }
+}
+
 fn validated(method: &str, p: &V) -> Result<(&'static str, V)> {
     let key = match method {
         "emulation.setGeolocationOverride" => return Ok(("geolocation", geolocation(p)?)),
@@ -224,6 +249,21 @@ fn validated(method: &str, p: &V) -> Result<(&'static str, V)> {
     Ok((key, v.clone()))
 }
 
+fn per_frame(key: &str) -> bool {
+    matches!(
+        key,
+        "maxTouchPoints"
+            | "screenOrientation"
+            | "features"
+            | "theme"
+            | "clientHints"
+            | "screenArea"
+            | "timezone"
+            | "geolocation"
+            | "locale"
+    )
+}
+
 impl Settings {
     pub(super) fn remove_user(&mut self, id: &str) {
         self.users.remove(id);
@@ -271,13 +311,70 @@ impl Settings {
             return Err(invalid("scripting scope"));
         }
         self.store(&scope, key, value);
-        for v in views.iter().filter(|v| {
-            scope.applies(v)
-                && (v.frame.0 == 0 || matches!(key, "maxTouchPoints" | "screenOrientation"))
-        }) {
+        for v in views
+            .iter()
+            .filter(|v| scope.applies(v) && (v.frame.0 == 0 || per_frame(key)))
+        {
             self.apply(b, v, key)?;
         }
         Ok(json!({}))
+    }
+    /// Header overrides compose per field, from widest to narrowest scope.
+    /// Clearing a scope reveals the values still set in enclosing scopes.
+    pub(super) fn headers(&self, v: &View) -> BTreeMap<String, String> {
+        let mut result = BTreeMap::new();
+        if let Some(locale) = self.get(v, "locale").as_str() {
+            result.insert("accept-language".into(), locale.into());
+        }
+        let hints = self.get(v, "clientHints");
+        // Only send the low entropy UA hints by default. Other hints
+        // require an opt-in from the server.
+        let quote = |value: &str| {
+            value
+                .bytes()
+                .all(|c| (0x20..=0x7e).contains(&c))
+                .then(|| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")))
+        };
+        if let Some(brands) = hints["brands"].as_array()
+            && let Some(list) = brands
+                .iter()
+                .map(|item| {
+                    Some(format!(
+                        "{};v={}",
+                        quote(item["brand"].as_str()?)?,
+                        quote(item["version"].as_str()?)?
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            result.insert("sec-ch-ua".into(), list.join(", "));
+        }
+        if let Some(mobile) = hints["mobile"].as_bool() {
+            result.insert(
+                "sec-ch-ua-mobile".into(),
+                if mobile { "?1" } else { "?0" }.into(),
+            );
+        }
+        if let Some(platform) = hints["platform"].as_str().and_then(quote) {
+            result.insert("sec-ch-ua-platform".into(), platform);
+        }
+        for scope in [
+            Some(&self.global),
+            self.users.get(&v.user),
+            self.tabs.get(&v.tab),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(fields) = scope.get("headers").and_then(V::as_object) {
+                for (name, value) in fields {
+                    if let Some(text) = value.as_str() {
+                        result.insert(name.to_ascii_lowercase(), text.to_owned());
+                    }
+                }
+            }
+        }
+        result
     }
     pub(super) fn navigation(&self, b: &mut Browser, v: &View) {
         if self.get(v, "enabled") == false {
@@ -294,13 +391,7 @@ impl Settings {
         if let Some(s) = features["prefers-reduced-motion"].as_str() {
             b.config.reduced_motion = s == "reduce";
         }
-        if let Some(headers) = self.get(v, "headers").as_object() {
-            for (name, value) in headers {
-                if let Some(s) = value.as_str() {
-                    b.config.headers.insert(name.clone(), s.to_owned());
-                }
-            }
-        }
+        b.config.headers.extend(self.headers(v));
     }
     pub(super) fn refresh(&mut self, b: &mut Browser, old: &[View], new: &[View]) {
         self.tabs.retain(|id, _| b.tabs.contains_key(id));
@@ -316,7 +407,7 @@ impl Settings {
                 .copied()
                 .collect();
             for key in keys {
-                if v.frame.0 == 0 || matches!(key, "maxTouchPoints" | "screenOrientation") {
+                if v.frame.0 == 0 || per_frame(key) {
                     let _ = self.apply(b, v, key);
                 }
             }
@@ -326,14 +417,54 @@ impl Settings {
         let val = self.get(v, key);
         let device = b.devices.entry(v.tab.clone()).or_insert_with(|| json!({}));
         let tab = b.tabs.get_mut(&v.tab).ok_or_else(|| no_context(&v.id))?;
-        let permissions = tab.options.page.permissions.clone();
         let log = tab.options.net.inspection.clone();
         let page = tab.live()?;
         // The override belongs to the top-level context, but each frame
         // has its own Navigator and Screen. Restore the inspector selection
         // even if a page's own property descriptor rejects the update.
-        if matches!(key, "maxTouchPoints" | "screenOrientation") {
-            let source = if key == "maxTouchPoints" {
+        if per_frame(key) {
+            let source = if key == "geolocation" {
+                format!("({})({})", include_str!("geolocation.js"), val)
+            } else if matches!(key, "timezone" | "locale") {
+                if key == "timezone" {
+                    device["timezoneId"] = val.clone();
+                } else {
+                    device["locale"] = val.clone();
+                    device["acceptLanguage"] = val.as_str().unwrap_or(&b.config.language).into();
+                }
+                let mut source = crate::page::device_patch_script(device);
+                let locale = self.get(v, "locale");
+                let offset = self
+                    .get(v, "timezone")
+                    .as_str()
+                    .filter(|s| fixed_zone(s).is_some());
+                source.push_str(&format!(
+                    ";({})({locale},{})",
+                    include_str!("locale.js"),
+                    json!(offset)
+                ));
+                source
+            } else if matches!(key, "features" | "theme") {
+                let mut features = self.get(v, "features").clone();
+                if let Some(theme) = self.get(v, "theme").as_str() {
+                    features["prefers-color-scheme"] = theme.into();
+                }
+                format!("({})(\"features\",{})", include_str!("media.js"), features)
+            } else if key == "screenArea" {
+                let dimensions = if val.is_null() {
+                    json!({"width":b.config.width,"height":b.config.height})
+                } else {
+                    val.clone()
+                };
+                format!(
+                    "({})({},{})",
+                    include_str!("media.js"),
+                    json!(key),
+                    dimensions
+                )
+            } else if key == "clientHints" {
+                format!("({})({},{})", include_str!("media.js"), json!(key), val)
+            } else if key == "maxTouchPoints" {
                 let points = val.as_u64().unwrap_or(0);
                 device["touches"] = points.into();
                 format!(
@@ -349,33 +480,42 @@ impl Settings {
             let previous = page.current_frame();
             page.select_inspector_frame(v.frame)
                 .map_err(|_| no_context(&v.id))?;
-            let result = page.eval(&source);
+            let result = (|| {
+                match key {
+                    "timezone" => {
+                        let name = val.as_str().and_then(fixed_zone);
+                        page.set_time_zone(name.as_deref().or_else(|| val.as_str()))
+                            .map_err(|_| invalid(key))?;
+                    }
+                    "locale" => {
+                        // The current page may have been loaded under the
+                        // previous override. Its languages are not the
+                        // session defaults when the override is cleared.
+                        let fallback = b
+                            .config
+                            .language
+                            .split([',', ';'])
+                            .next()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        page.set_locale(val.as_str().or(fallback))
+                            .map_err(|_| invalid(key))?;
+                    }
+                    _ => {}
+                }
+                page.eval(&source).map_err(crate::page::script_error)?;
+                if key == "geolocation" {
+                    page.position_changed().map_err(crate::page::script_error)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })();
             let _ = page.select_inspector_frame(previous);
-            result.map_err(crate::page::script_error)?;
+            result?;
             return Ok(());
         }
         match key {
-            "locale" => {
-                page.set_locale(val.as_str()).map_err(|_| invalid(key))?;
-                device["locale"] = val.clone();
-                device["acceptLanguage"] = val.as_str().unwrap_or(&b.config.language).into();
-            }
-            "timezone" => {
-                page.set_time_zone(val.as_str()).map_err(|_| invalid(key))?;
-                device["timezoneId"] = val.clone();
-            }
             "userAgent" => {
                 device["userAgent"] = val.as_str().unwrap_or(&b.config.user_agent).into()
-            }
-            "screenArea" => {
-                device["screenWidth"] = val["width"]
-                    .as_u64()
-                    .unwrap_or(b.config.width.into())
-                    .into();
-                device["screenHeight"] = val["height"]
-                    .as_u64()
-                    .unwrap_or(b.config.height.into())
-                    .into();
             }
             "networkConditions" => {
                 let offline = val["type"] == "offline";
@@ -384,33 +524,6 @@ impl Settings {
                 if let Some(log) = log {
                     log.set_offline(offline);
                 }
-            }
-            "geolocation" => {
-                if let Some(perms) = permissions {
-                    perms.set_position(val["latitude"].as_f64().map(|lat| {
-                        [
-                            lat,
-                            val["longitude"].as_f64().unwrap(),
-                            val["accuracy"].as_f64().unwrap_or(1.),
-                        ]
-                    }));
-                    page.position_changed().map_err(crate::page::script_error)?;
-                }
-                return Ok(());
-            }
-            "features" | "theme" => {
-                let mut features = self.get(v, "features").clone();
-                if let Some(theme) = self.get(v, "theme").as_str() {
-                    features["prefers-color-scheme"] = theme.into();
-                }
-                let script = format!("({})(\"features\",{})", include_str!("media.js"), features);
-                page.eval(&script).map_err(crate::page::script_error)?;
-                return Ok(());
-            }
-            "clientHints" => {
-                let script = format!("({})({},{})", include_str!("media.js"), json!(key), val);
-                page.eval(&script).map_err(crate::page::script_error)?;
-                return Ok(());
             }
             _ => return Ok(()),
         }
@@ -454,6 +567,16 @@ pub(in crate::driver) fn permission(b: &Browser, p: &V) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_zone_has_posix_sign_and_no_dst() {
+        assert_eq!(fixed_zone("+05:00").as_deref(), Some("Etc/GMT-5"));
+        assert_eq!(fixed_zone("-12:00").as_deref(), Some("Etc/GMT+12"));
+        assert_eq!(fixed_zone("+00:00").as_deref(), Some("Etc/GMT"));
+        for zone in ["-14:00", "+00:15", "19:00", "Europe/London"] {
+            assert_eq!(fixed_zone(zone), None);
+        }
+    }
+
     #[test]
     fn coordinates_are_atomic() {
         for c in [

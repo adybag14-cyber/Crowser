@@ -41,8 +41,18 @@
     });
   }
   const originalTag=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Float.prototype),Symbol.toStringTag).get;
+  const backing = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Float.prototype),"buffer").get;
+  const bufferSize = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get;
+  function checkView(v,kind){
+    if(originalTag.call(v)!==kind) bad();
+    const buffer = backing.call(v);
+    // Audio views are not [AllowShared]. The intrinsic getter checks
+    // the buffer brand even when the view came from a different realm.
+    bufferSize.call(buffer);
+    if(buffer.detached) bad();
+  }
   const array = v => {
-    if(originalTag.call(v)!=="Float32Array" || v.buffer.detached) bad();
+    checkView(v,"Float32Array");
     return v;
   };
   function channel(b,index,writable=false) {
@@ -430,7 +440,7 @@
 
   function analyse(node,dest,bytes,frequency){
     const n=stateOf(node,"analyse");
-    if(originalTag.call(dest)!==(bytes?"Uint8Array":"Float32Array"))bad();
+    checkView(dest,bytes?"Uint8Array":"Float32Array");
     const length=n.fftSize,time=new Float(length);
     if(n.history){
       const tail=n.history.subarray(-length);

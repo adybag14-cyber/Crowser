@@ -246,16 +246,16 @@ impl Changes {
                         ("sameSite", "SameSite"),
                     ] {
                         if let Some(s) = optional(c, field)? {
-                            cookie.push_str(&format!("; {label}={s}"));
+                            cookie.push_str(&format!(";{label}={s}"));
                         }
                     }
                     for (field, label) in [("httpOnly", "HttpOnly"), ("secure", "Secure")] {
                         if c[field] == true {
-                            cookie.push_str(&format!("; {label}"));
+                            cookie.push_str(&format!(";{label}"));
                         }
                     }
                     if let Some(n) = c.get("maxAge") {
-                        cookie.push_str(&format!("; Max-Age={}", sint(n, "maxAge")?));
+                        cookie.push_str(&format!(";Max-Age={}", sint(n, "maxAge")?));
                     }
                 }
                 http::HeaderValue::from_bytes(cookie.as_bytes()).map_err(|_| invalid("cookie"))?;
@@ -797,7 +797,8 @@ impl Connection {
                         || o.url != held.request.url
                         || o.method != held.request.method.as_str()
                     {
-                        self.observe(b, v, o, None);
+                        let hop = o.hop;
+                        self.observe(v, o, None, &b.id("request-"), hop);
                     }
                 }
             }
@@ -856,27 +857,115 @@ impl Connection {
         Ok(())
     }
 
+    /// Inline documents don't cross the HTTP transport. Use the same
+    /// Fetch data URL decoder as the page when reporting their response.
+    pub(super) fn data_navigation(&mut self, b: &mut Browser, v: &View, nav: &str, url: &str) {
+        if !url.starts_with("data:")
+            || (self.network.collectors.is_empty()
+                && ![BEFORE, RESPONSE, "responseCompleted"]
+                    .iter()
+                    .any(|phase| self.listening(v, phase)))
+        {
+            return;
+        }
+        let Ok(url) = Url::parse(url) else { return };
+        let Some(Ok(mut reply)) = catpaw_web::net::data_url_response(&url) else {
+            return;
+        };
+        let id = b.id("request-");
+        let req = NetRequest::get(url, catpaw_web::net::RequestKind::Document);
+        let mut event = base(v, request_data(&id, &req, "Document", timestamp(), &[]));
+        event["navigation"] = nav.into();
+        event["request"]["initiatorType"] = V::Null;
+        self.emit("network.beforeRequestSent", v, event.clone());
+        self.network.collect(v, &id, "response", &reply.body);
+        for (key, _) in &mut reply.headers {
+            if key.eq_ignore_ascii_case("content-type") {
+                *key = "Content-Type".into();
+            }
+        }
+        let mut data = response_data(&reply);
+        data["protocol"] = "data".into();
+        data["bytesReceived"] = 0.into();
+        data["headersSize"] = 0.into();
+        event["response"] = data;
+        self.emit("network.responseStarted", v, event.clone());
+        self.emit("network.responseCompleted", v, event);
+    }
+
     pub(super) fn document_events(&mut self, b: &mut Browser, v: &View, nav: &str) {
         if let Some(log) = b
             .tabs
             .get(&v.tab)
             .and_then(|tab| tab.options.net.inspection.clone())
         {
-            for o in log.take() {
-                let navigation = matches!(o.destination, "Main" | "Document").then_some(nav);
-                self.observe(b, v, o, navigation);
+            let views = self.views(b);
+            self.observe_batch(b, v, log.take(), Some(nav), &views);
+        }
+    }
+
+    fn observe_batch(
+        &mut self,
+        b: &mut Browser,
+        root: &View,
+        observations: Vec<catpaw_net::client::Observation>,
+        nav: Option<&str>,
+        views: &[View],
+    ) {
+        // Redirects are multiple transport transactions of one Fetch
+        // request. Match the Location against the next URL in this batch,
+        // keeping independent chains separate even when they interleave.
+        let mut redirects: VecDeque<(Url, &str, String, usize)> = VecDeque::new();
+        for o in observations {
+            let mut url = o.url.clone();
+            url.set_fragment(None);
+            let (id, hop) = redirects
+                .iter()
+                .position(|(u, d, _, _)| *u == url && *d == o.destination)
+                .and_then(|i| redirects.remove(i))
+                .map(|(_, _, id, n)| (id, n))
+                .unwrap_or_else(|| (b.id("request-"), o.hop));
+            if let Ok(r) = &o.response
+                && matches!(r.status.as_u16(), 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = r
+                    .headers
+                    .get(http::header::LOCATION)
+                    .and_then(|h| h.to_str().ok())
+                && let Ok(mut next) = o.url.join(location)
+            {
+                next.set_fragment(None);
+                redirects.push_back((next, o.destination, id.clone(), hop + 1));
             }
+            let document = matches!(o.destination, "Document" | "Main");
+            let v = if document && o.destination != "Main" {
+                let mut candidates = views
+                    .iter()
+                    .filter(|v| v.tab == root.tab && v.parent.is_some() && v.url == o.url.as_str());
+                match (candidates.next(), candidates.next()) {
+                    (Some(child), None) => child,
+                    _ => root,
+                }
+            } else {
+                root
+            };
+            let child_nav = (document && v.id != root.id).then(|| frame_navigation_id(v));
+            let navigation = if document && v.id == root.id {
+                nav
+            } else {
+                child_nav.as_deref()
+            };
+            self.observe(v, o, navigation, &id, hop);
         }
     }
 
     fn observe(
         &mut self,
-        b: &mut Browser,
         v: &View,
         o: catpaw_net::client::Observation,
         nav: Option<&str>,
+        id: &str,
+        hop: usize,
     ) {
-        let id = b.id("request-");
         let pairs = |h: &http::HeaderMap| {
             h.iter()
                 .map(|(k, s)| (k.to_string(), byte_string(s.as_bytes())))
@@ -887,7 +976,7 @@ impl Connection {
         req.method = o.method.to_string();
         req.body = o.post_data.map(|s| s.to_vec());
         if let Some(data) = &req.body {
-            self.network.collect(v, &id, "request", data);
+            self.network.collect(v, id, "request", data);
         }
         let start = o
             .wall_time
@@ -897,9 +986,9 @@ impl Connection {
         let elapsed = |time: std::time::Instant| {
             time.saturating_duration_since(o.started).as_secs_f64() * 1000.
         };
-        let mut params = base(v, request_data(&id, &req, o.destination, start, &[]));
+        let mut params = base(v, request_data(id, &req, o.destination, start, &[]));
         params["timestamp"] = start.into();
-        params["redirectCount"] = o.hop.into();
+        params["redirectCount"] = hop.into();
         if matches!(o.destination, "Document" | "Main") {
             params["navigation"] = json!(nav);
             params["request"]["destination"] = "document".into();
@@ -912,9 +1001,22 @@ impl Connection {
                 self.emit("network.fetchError", v, params);
             }
             Ok(r) => {
-                let headers = pairs(&r.headers);
+                let mut headers = pairs(&r.headers);
+                // HeaderMap normalizes all field names to lower case. Use
+                // the conventional HTTP/1 spellings for non-combinable
+                // fields and retain a separate entry for each occurrence.
+                if r.protocol.starts_with("http/1.") {
+                    for (name, _) in &mut headers {
+                        match name.as_str() {
+                            "set-cookie" => *name = "Set-Cookie".into(),
+                            "www-authenticate" => *name = "WWW-Authenticate".into(),
+                            "proxy-authenticate" => *name = "Proxy-Authenticate".into(),
+                            _ => {}
+                        }
+                    }
+                }
                 if let Some(body) = r.body {
-                    self.network.collect(v, &id, "response", &body);
+                    self.network.collect(v, id, "response", &body);
                 }
                 let mime = r
                     .headers
@@ -970,14 +1072,7 @@ impl Connection {
                 })
                 .cloned()
                 .collect();
-            let mut extra = Headers::new();
-            if let Some(headers) = self.settings.get(v, "headers").as_object() {
-                for (k, value) in headers {
-                    if let Some(s) = value.as_str() {
-                        extra.push((k.clone(), byte_string(s.as_bytes())));
-                    }
-                }
-            }
+            let mut extra = engine_headers(self.settings.headers(v).into_iter().collect());
             if self.settings.get(v, "cache") == "bypass" {
                 extra.push(("Cache-Control".into(), "no-cache".into()));
             }
@@ -1012,9 +1107,7 @@ impl Connection {
                     })
                 })));
             }
-            for o in log.take() {
-                self.observe(b, v, o, None);
-            }
+            self.observe_batch(b, v, log.take(), None, views);
             for _ in 0..64 {
                 let Ok(page) = b.tabs.get_mut(&v.tab).unwrap().live() else {
                     break;
@@ -1099,15 +1192,9 @@ impl Connection {
             return Err(fault("unknown error", "Navigation already intercepted"));
         }
         let mut request = NetRequest::get(url, catpaw_web::net::RequestKind::Document);
-        if let Some(headers) = self.settings.get(v, "headers").as_object() {
-            for (name, value) in headers {
-                if let Some(s) = value.as_str() {
-                    request
-                        .headers
-                        .push((name.clone(), byte_string(s.as_bytes())));
-                }
-            }
-        }
+        request.headers.extend(engine_headers(
+            self.settings.headers(v).into_iter().collect(),
+        ));
         let held = Paused {
             store_cookies: store_cookies(b.tab_mut()?.live()?, &request),
             navigation: Some(nav.to_owned()),

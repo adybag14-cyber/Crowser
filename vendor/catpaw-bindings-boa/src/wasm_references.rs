@@ -393,6 +393,12 @@ pub(super) fn compile(bytes: &[u8]) -> Option<GcModule> {
                         {
                             code.global_types.push(ty);
                         }
+                        TypeRef::Global(g) if !g.shared && g.content_type.is_reference_type() => {
+                            gc = true;
+                        }
+                        TypeRef::Table(t) if !t.shared && !t.table64 && t.initial <= 65536 => {
+                            gc = true;
+                        }
                         // A signature-only module can link typed functions
                         // without transferring any references across stores.
                         TypeRef::Func(_) => {}
@@ -529,12 +535,17 @@ pub(super) fn compile(bytes: &[u8]) -> Option<GcModule> {
             _ => return None,
         }
     }
-    if code.imports.iter().any(|i| matches!(i.2, TypeRef::Func(_)))
-        && !(code.funcs.is_empty()
-            && code.globals.is_empty()
-            && code.tables.is_empty()
-            && code.exports.is_empty()
-            && code.elements.is_empty())
+    // Do not copy a mutable store object into the reference interpreter.
+    // Import-only modules need the type check but never read the binding.
+    if code.imports.iter().any(|i| match i.2 {
+        TypeRef::Func(_) | TypeRef::Table(_) => true,
+        TypeRef::Global(g) => g.content_type.is_reference_type(),
+        _ => false,
+    }) && !(code.funcs.is_empty()
+        && code.globals.is_empty()
+        && code.tables.is_empty()
+        && code.exports.is_empty()
+        && code.elements.is_empty())
     {
         return None;
     }
@@ -1304,6 +1315,117 @@ fn compatible_import(
     }
 }
 
+// Compare canonicalized store types, not their JS spelling or module-local
+// type indices. Tables and mutable globals are invariant. An immutable
+// global may provide a more specific (including non-null) reference.
+fn compatible_reference(
+    target: &GcInstance,
+    name: &str,
+    module: &GcModule,
+    slot: usize,
+) -> Option<bool> {
+    let owner = target.module.downcast_ref::<GcModule>()?;
+    let (_, kind, idx) = owner.code.exports.iter().find(|(n, _, _)| n == name)?;
+    let mut validator = Validator::new();
+    let supplied = validator.validate_all(&owner.bytes).ok()?;
+    validator.reset();
+    let required = validator.validate_all(&module.bytes).ok()?;
+    let prior = &module.code.imports[..slot];
+    let (a, b) = match (kind, module.code.imports[slot].2) {
+        (ExternalKind::Table, TypeRef::Table(_)) => {
+            let index = prior
+                .iter()
+                .filter(|i| matches!(i.2, TypeRef::Table(_)))
+                .count();
+            let actual = supplied.as_ref().table_at(*idx);
+            let wanted = required.as_ref().table_at(index as u32);
+            // Size and maximum are checked against the live table in JS.
+            return Some(actual.element_type == wanted.element_type);
+        }
+        (ExternalKind::Global, TypeRef::Global(_)) => {
+            let index = prior
+                .iter()
+                .filter(|i| matches!(i.2, TypeRef::Global(_)))
+                .count();
+            let actual = supplied.as_ref().global_at(*idx);
+            let wanted = required.as_ref().global_at(index as u32);
+            if actual.mutable || wanted.mutable {
+                return Some(actual == wanted);
+            }
+            let (ValType::Ref(a), ValType::Ref(b)) = (actual.content_type, wanted.content_type)
+            else {
+                return Some(false);
+            };
+            (a, b)
+        }
+        _ => return Some(false),
+    };
+    if a.is_nullable() && !b.is_nullable() {
+        return Some(false);
+    }
+    if a.heap_type() == b.heap_type() {
+        return Some(true);
+    }
+    use AbstractHeapType as H;
+    use wasmparser::CompositeInnerType as C;
+    Some(match (a.heap_type(), b.heap_type()) {
+        (HeapType::Concrete(x), HeapType::Concrete(y)) => {
+            let mut actual = x.as_core_type_id()?;
+            let wanted = y.as_core_type_id()?;
+            loop {
+                if actual == wanted {
+                    break true;
+                }
+                let Some(parent) = supplied.as_ref().supertype_of(actual) else {
+                    break false;
+                };
+                actual = parent;
+            }
+        }
+        (HeapType::Concrete(x), HeapType::Abstract { shared: false, ty }) => {
+            matches!(
+                (
+                    &supplied.as_ref()[x.as_core_type_id()?].composite_type.inner,
+                    ty
+                ),
+                (C::Func(_), H::Func)
+                    | (C::Array(_), H::Array | H::Any | H::Eq)
+                    | (C::Struct(_), H::Struct | H::Any | H::Eq)
+            )
+        }
+        (HeapType::Abstract { shared: false, ty }, HeapType::Concrete(y)) => {
+            matches!(
+                (
+                    ty,
+                    &required.as_ref()[y.as_core_type_id()?].composite_type.inner
+                ),
+                (H::NoFunc, C::Func(_)) | (H::None, C::Array(_) | C::Struct(_))
+            )
+        }
+        (
+            HeapType::Abstract {
+                shared: false,
+                ty: x,
+            },
+            HeapType::Abstract {
+                shared: false,
+                ty: y,
+            },
+        ) => {
+            matches!(
+                (x, y),
+                (H::NoFunc, H::Func)
+                    | (H::NoExtern, H::Extern)
+                    | (H::NoExn, H::Exn)
+                    | (H::None, H::I31 | H::Array | H::Struct | H::Eq | H::Any)
+                    | (H::I31 | H::Array | H::Struct, H::Eq | H::Any)
+                    | (H::Eq, H::Any)
+            )
+        }
+        _ => false,
+    })
+}
+
 impl GcModule {
     pub(super) fn dispatch(
         &self,
@@ -1316,8 +1438,11 @@ impl GcModule {
             "imports" => {
                 let mut list = Vec::<JsValue>::new();
                 for (slot, (source, name, ty)) in self.code.imports.iter().enumerate() {
-                    let (kind, ty) = match ty {
+                    let (kind, description) = match ty {
                         TypeRef::Global(g) => ("global", type_name(g.content_type).into()),
+                        TypeRef::Table(t) => {
+                            ("table", type_name(ValType::Ref(t.element_type)).into())
+                        }
                         _ => ("function", JsValue::undefined()),
                     };
                     let mut row = vec![
@@ -1325,11 +1450,27 @@ impl GcModule {
                         JsString::from(kind).into(),
                         JsValue::undefined(),
                         JsString::from(source.as_str()).into(),
-                        ty,
+                        description,
                         false.into(),
                     ];
                     row.resize(9, JsValue::undefined());
                     row.push((slot as u32).into());
+                    let store_ref = match ty {
+                        TypeRef::Table(t) => {
+                            row[6] = (t.initial as u32).into();
+                            if let Some(max) = t.maximum {
+                                row[7] = (max as f64).into();
+                            }
+                            row[8] = false.into();
+                            true
+                        }
+                        TypeRef::Global(g) => {
+                            row[5] = g.mutable.into();
+                            g.content_type.is_reference_type()
+                        }
+                        _ => false,
+                    };
+                    row.push(store_ref.into());
                     list.push(JsArray::from_iter(row, ctx).into());
                 }
                 Ok(JsArray::from_iter(list, ctx).into())
@@ -1391,6 +1532,32 @@ impl GcModule {
                         .get(slot as u32, ctx)?
                         .as_object()
                         .ok_or_else(illegal_invocation)?;
+                    if matches!(ty, TypeRef::Table(_))
+                        || matches!(ty,TypeRef::Global(g) if g.content_type.is_reference_type())
+                    {
+                        if let Some(owner) =
+                            binding.get(JsString::from("instance"), ctx)?.as_object()
+                        {
+                            let name = binding
+                                .get(JsString::from("name"), ctx)?
+                                .as_string()
+                                .ok_or_else(illegal_invocation)?;
+                            let valid = owner.downcast_ref::<GcInstance>().and_then(|target| {
+                                compatible_reference(
+                                    &target,
+                                    &name.to_std_string_lossy(),
+                                    self,
+                                    slot,
+                                )
+                            });
+                            if valid != Some(true) {
+                                return Err(type_error(
+                                    "Incompatible WebAssembly reference import",
+                                ));
+                            }
+                        }
+                        continue;
+                    }
                     match ty {
                         TypeRef::Global(g) => {
                             let v = binding.get(JsString::from("value"), ctx)?;

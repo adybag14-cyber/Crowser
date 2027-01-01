@@ -731,7 +731,216 @@
       }
     }
     attributes(RTCDTMFToneChangeEvent,["tone"]);
-    return {RTCIceCandidate,RTCSessionDescription,RTCError,RTCErrorEvent,
+
+    // WebIDL converts the whole dictionary before setConfiguration checks
+    // the connection state. No caller-owned sequences survive conversion.
+    function sequence(value,convert) {
+      if (value === undefined) return [];
+      if (Object(value) !== value) error("Expected an iterable object");
+      const result = [];
+      for (const entry of value) result.push(convert(entry));
+      return result;
+    }
+    function server(value) {
+      const {credential,urls,username} = dict(value);
+      if (urls === undefined) error("Missing ICE server URLs");
+      const list = Object(urls) === urls && urls[Symbol.iterator] != null
+        ? sequence(urls,usv) : [usv(urls)];
+      const result = {urls:list};
+      if (credential !== undefined) result.credential = str(credential);
+      if (username !== undefined) result.username = str(username);
+      return result;
+    }
+    function configuration(value) {
+      const {bundlePolicy="balanced",certificates,iceCandidatePoolSize=0,
+        iceServers,iceTransportPolicy="all",rtcpMuxPolicy="require"} = dict(value ?? {});
+      return {
+        bundlePolicy:choice(bundlePolicy,["balanced","max-compat","max-bundle"]),
+        certificates:sequence(certificates,c => { get(c,"RTCCertificate"); return c; }),
+        iceCandidatePoolSize:integer(iceCandidatePoolSize,0,255),
+        iceServers:sequence(iceServers,server),
+        iceTransportPolicy:choice(iceTransportPolicy,["all","relay"]),
+        rtcpMuxPolicy:choice(rtcpMuxPolicy,["require"])
+      };
+    }
+    function fail(name,message) { throw new DOMException(message,name); }
+    const octets = value => new TextEncoder().encode(value).byteLength;
+    function validateServers(servers) {
+      // RFC 7064 / 7065 use opaque URIs. URL's generic authority parser
+      // permits userinfo, paths and fragments that ICE must reject.
+      for (const {urls,username,credential} of servers) {
+        if (!urls.length) fail("SyntaxError","Empty ICE server list");
+        for (const uri of urls) {
+          const parts = /^(stuns?|turns?):(\[[\da-f:.]+\]|[^:/\\?#@\s[\]]+)(?::(\d+))?(?:\?transport=(udp|tcp))?$/i.exec(uri);
+          if (!parts) fail("SyntaxError","Invalid ICE server URI");
+          const [,scheme,host,number,transport] = parts;
+          const turn = /^turn/i.test(scheme);
+          const literal = host.startsWith("[");
+          if (!(literal ? host.includes(":") && address(host.slice(1,-1)) : address(host)) ||
+              (number !== undefined && !port(number)) || (!turn && transport))
+            fail("SyntaxError","Invalid ICE server address");
+          if (turn && (username === undefined || !credential || octets(username) > 509))
+            fail("InvalidAccessError","Invalid TURN credentials");
+        }
+      }
+    }
+    function handlers(ctor,names) {
+      const kind = ctor.name;
+      for (const type of names) {
+        const key = "on"+type;
+        const property = {
+          get [key]() { return get(this,kind).handlers.get(type)?.fn ?? null; },
+          set [key](fn) {
+            const map = get(this,kind).handlers, old = map.get(type);
+            if (typeof fn !== "function") {
+              if (old) this.removeEventListener(type,old.listener);
+              map.delete(type);
+            } else if (old) old.fn = fn;
+            else {
+              const slot = {fn,listener:event => slot.fn.call(this,event)};
+              map.set(type,slot);
+              this.addEventListener(type,slot.listener);
+            }
+          }
+        };
+        Object.defineProperty(ctor.prototype,key,Object.getOwnPropertyDescriptor(property,key));
+      }
+    }
+    const token = {};
+    const channelState = dc => get(dc,"RTCDataChannel");
+    function closeChannel(dc) {
+      const state = channelState(dc);
+      if (state.meta.readyState !== "connecting" && state.meta.readyState !== "open") return;
+      state.meta.readyState = "closing";
+      setTimeout(() => {
+        if (state.meta.readyState !== "closing") return;
+        state.meta.readyState = "closed";
+        state.channels.delete(dc);
+        dc.dispatchEvent(new Event("close"));
+      },0);
+    }
+    class RTCDataChannel extends EventTarget {
+      constructor(key=undefined,channels,meta) {
+        if (key !== token) error("Illegal constructor");
+        super();
+        states.set(this,{kind:"RTCDataChannel",channels,meta,handlers:new Map(),
+          binaryType:"arraybuffer",threshold:0});
+      }
+      get binaryType() { return channelState(this).binaryType; }
+      set binaryType(value) {
+        const state = channelState(this), type = str(value);
+        if (type === "arraybuffer" || type === "blob") state.binaryType = type;
+      }
+      get bufferedAmountLowThreshold() { return channelState(this).threshold; }
+      set bufferedAmountLowThreshold(value) { channelState(this).threshold = integer(value); }
+      close() { closeChannel(this); }
+      send(data) {
+        const {meta} = channelState(this);
+        if (!arguments.length) error("Missing data");
+        if (!isView(data) && !(data instanceof ArrayBuffer) && !(data instanceof Blob)) usv(data);
+        if (meta.readyState !== "open") fail("InvalidStateError","Data channel is not open");
+        fail("NetworkError","SCTP transport unavailable");
+      }
+    }
+    attributes(RTCDataChannel,["label","ordered","maxPacketLifeTime","maxRetransmits","protocol",
+      "negotiated","id","readyState","bufferedAmount"]);
+    handlers(RTCDataChannel,["open","bufferedamountlow","error","closing","close","message"]);
+    class RTCDataChannelEvent extends Event {
+      constructor(type,init) {
+        const {channel} = dict(init);
+        channelState(channel);
+        super(type,init);
+        states.set(this,{kind:"RTCDataChannelEvent",meta:{channel}});
+      }
+    }
+    attributes(RTCDataChannelEvent,["channel"]);
+
+    const connection = pc => get(pc,"RTCPeerConnection");
+    function active(state) {
+      if (state.meta.signalingState === "closed") fail("InvalidStateError","Connection is closed");
+    }
+    function negotiation(pc,state) {
+      if (state.pending) return;
+      state.pending = true;
+      setTimeout(() => {
+        state.pending = false;
+        if (state.meta.signalingState !== "stable" || state.needed ||
+            (!state.restart && !state.channels.size)) return;
+        state.needed = true;
+        pc.dispatchEvent(new Event("negotiationneeded"));
+      },0);
+    }
+    // Pre-negotiation state only. Never advertise an established transport
+    // or accept data unless a negotiated SCTP association is available.
+    class RTCPeerConnection extends EventTarget {
+      constructor(options={}) {
+        const config = configuration(options);
+        validateServers(config.iceServers);
+        super();
+        const meta = {localDescription:null,currentLocalDescription:null,pendingLocalDescription:null,
+          remoteDescription:null,currentRemoteDescription:null,pendingRemoteDescription:null,
+          signalingState:"stable",iceGatheringState:"new",iceConnectionState:"new",
+          connectionState:"new",canTrickleIceCandidates:null,sctp:null};
+        states.set(this,{kind:"RTCPeerConnection",meta,config,channels:new Set(),handlers:new Map()});
+      }
+      getConfiguration() {
+        const {config} = connection(this);
+        return {...config,certificates:[...config.certificates],
+          iceServers:config.iceServers.map(s => ({...s,urls:[...s.urls]}))};
+      }
+      setConfiguration(options={}) {
+        const state = connection(this), next = configuration(options);
+        active(state);
+        const old = state.config;
+        if (next.bundlePolicy !== old.bundlePolicy || next.rtcpMuxPolicy !== old.rtcpMuxPolicy ||
+            (state.meta.localDescription && next.iceCandidatePoolSize !== old.iceCandidatePoolSize))
+          fail("InvalidModificationError","Cannot change the connection policy");
+        validateServers(next.iceServers);
+        state.config = next;
+      }
+      createDataChannel(label,options={}) {
+        const state = connection(this);
+        if (!arguments.length) error("Missing data channel label");
+        label = usv(label);
+        const {id,maxPacketLifeTime,maxRetransmits,negotiated=false,ordered=true,protocol=""} = dict(options ?? {});
+        const limit = n => n === undefined ? null : integer(n,0,65535);
+        const meta = {label,id:limit(id),maxPacketLifeTime:limit(maxPacketLifeTime),
+          maxRetransmits:limit(maxRetransmits),negotiated:!!negotiated,ordered:!!ordered,
+          protocol:usv(protocol),readyState:"connecting",bufferedAmount:0};
+        active(state);
+        if (!meta.negotiated) meta.id = null;
+        if (octets(label) > 65535 || octets(meta.protocol) > 65535 ||
+            (meta.negotiated && meta.id === null) || meta.id === 65535 ||
+            (meta.maxPacketLifeTime !== null && meta.maxRetransmits !== null))
+          error("Invalid data channel parameters");
+        if (meta.id !== null) {
+          for (const other of state.channels)
+            if (channelState(other).meta.id === meta.id) fail("OperationError","Channel ID already in use");
+        }
+        const dc = new RTCDataChannel(token,state.channels,meta);
+        state.channels.add(dc);
+        negotiation(this,state);
+        return dc;
+      }
+      restartIce() {
+        const state = connection(this);
+        state.restart = true;
+        negotiation(this,state);
+      }
+      close() {
+        const {meta,channels} = connection(this);
+        if (meta.signalingState === "closed") return;
+        meta.signalingState = meta.iceConnectionState = meta.connectionState = "closed";
+        for (const dc of channels) closeChannel(dc);
+      }
+    }
+    attributes(RTCPeerConnection,["localDescription","currentLocalDescription","pendingLocalDescription",
+      "remoteDescription","currentRemoteDescription","pendingRemoteDescription","signalingState",
+      "iceGatheringState","iceConnectionState","connectionState","canTrickleIceCandidates","sctp"]);
+    handlers(RTCPeerConnection,["negotiationneeded","icecandidate","icecandidateerror","signalingstatechange",
+      "iceconnectionstatechange","icegatheringstatechange","connectionstatechange","track","datachannel"]);
+    return {RTCPeerConnection,RTCDataChannel,RTCDataChannelEvent,RTCIceCandidate,
+RTCSessionDescription,RTCError,RTCErrorEvent,
       RTCPeerConnectionIceEvent,RTCPeerConnectionIceErrorEvent,RTCDTMFToneChangeEvent};
   }
 
@@ -747,7 +956,8 @@
   }
   family(["AudioDecoder","AudioEncoder","VideoDecoder","VideoEncoder"],codecs);
   family(["ImageDecoder","ImageTrack","ImageTrackList"],images);
-  family(["RTCIceCandidate","RTCSessionDescription","RTCError","RTCErrorEvent",
+  family(["RTCPeerConnection","RTCDataChannel","RTCDataChannelEvent",
+    "RTCIceCandidate","RTCSessionDescription","RTCError","RTCErrorEvent",
     "RTCPeerConnectionIceEvent","RTCPeerConnectionIceErrorEvent","RTCDTMFToneChangeEvent"],signaling,true);
   return api;
 };
