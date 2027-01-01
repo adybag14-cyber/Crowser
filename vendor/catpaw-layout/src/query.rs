@@ -95,25 +95,92 @@ pub(crate) fn place(tree: &mut LayoutTree) {
             .node
             .and_then(|n| tree.scroll_offsets.get(&n).copied())
             .unwrap_or((0.0, 0.0));
+        let flex_offset = if tree.boxes[id].kind == BoxKind::Flex {
+            tree.reversed_line_offset(id)
+        } else {
+            (0., 0.)
+        };
         for &child in &tree.boxes[id].children {
             let offset = if matches!(
                 tree.boxes[child].positioning,
                 Positioning::Static | Positioning::Relative
             ) {
-                tree.boxes[id].cell_offset
+                (flex_offset.0, tree.boxes[id].cell_offset + flex_offset.1)
             } else {
-                0.
+                (0., 0.)
             };
             if tree.rendered_legend(id) == Some(child) {
-                stack.push((child, x, y + offset));
+                stack.push((child, x, y + offset.1));
             } else {
-                stack.push((child, x - scroll.0, y + offset - scroll.1));
+                stack.push((child, x + offset.0 - scroll.0, y + offset.1 - scroll.1));
             }
         }
     }
 }
 
 impl LayoutTree {
+    // With negative free space, Taffy falls back from stretch to
+    // logical start. In a scroll container, preserve flex cross-start
+    // instead, so all overflowing lines remain reachable from the initial
+    // scroll position. Use margin edges, never overflowing descendants.
+    fn reversed_line_offset(&self, id: BoxId) -> (f32, f32) {
+        use style::computed_values::{flex_direction::T as Direction, flex_wrap::T as Wrap};
+        use style::values::specified::align::AlignFlags as A;
+        let b = &self.boxes[id];
+        let pos = b.style.get_position();
+        if !pos.flex_wrap.contains(Wrap::WRAP_REVERSE)
+            || !matches!(pos.align_content.primary().value(), A::NORMAL | A::STRETCH)
+        {
+            return (0., 0.);
+        }
+        let row = matches!(pos.flex_direction, Direction::Row | Direction::RowReverse);
+        let horizontal = row == b.style.writing_mode.is_vertical();
+        let style = b.style.get_box();
+        let overflow = if horizontal {
+            style.overflow_x
+        } else {
+            style.overflow_y
+        };
+        if !matches!(
+            overflow,
+            Overflow::Hidden | Overflow::Auto | Overflow::Scroll
+        ) {
+            return (0., 0.);
+        }
+        let reverse = self.scroll_reversed(id)[usize::from(!horizontal)];
+        let inset = b.layout.border + b.layout.padding;
+        let (start, end) = if horizontal {
+            (inset.left, b.layout.size.width - inset.right)
+        } else {
+            (inset.top, b.layout.size.height - inset.bottom)
+        };
+        let mut shift = 0f32;
+        for &child in &b.children {
+            let item = &self.boxes[child];
+            if item.positioning != Positioning::Static {
+                continue;
+            }
+            let c = &item.layout;
+            let (lo, hi) = if horizontal {
+                (
+                    c.location.x - c.margin.left,
+                    c.location.x + c.size.width + c.margin.right,
+                )
+            } else {
+                (
+                    c.location.y - c.margin.top,
+                    c.location.y + c.size.height + c.margin.bottom,
+                )
+            };
+            shift = if reverse {
+                shift.min(end - hi)
+            } else {
+                shift.max(start - lo)
+            };
+        }
+        if horizontal { (shift, 0.) } else { (0., shift) }
+    }
+
     pub fn rendered_legend(&self, id: BoxId) -> Option<BoxId> {
         let b = &self.boxes[id];
         if b.has_legend {
@@ -2121,8 +2188,19 @@ impl LayoutTree {
             let rel_y = c.origin.1 + scroll.1 - client.y;
             let mut end_x = rel_x + c.layout.size.width + c.layout.margin.right;
             let mut end_y = rel_y + c.layout.size.height + c.layout.margin.bottom;
-            // Only what reaches past the child's border box counts: within
-            // it, the margin box stands (negative margins shrink it).
+            // Negative margins can pull the margin edge inside the border.
+            // The border edge still contributes to scrollable overflow, but
+            // end padding is added only to the in-flow margin extent.
+            right = right.max(if reverse_x {
+                client.width - rel_x
+            } else {
+                rel_x + c.layout.size.width
+            });
+            bottom = bottom.max(if reverse_y {
+                client.height - rel_y
+            } else {
+                rel_y + c.layout.size.height
+            });
             let (clip_x, clip_y) = self.clip_axes(*child);
             if !clip_x || !clip_y {
                 let overflow = c.layout.scrollable_overflow_rect;
@@ -2137,7 +2215,7 @@ impl LayoutTree {
             }
             if reverse_x {
                 let mut lo = rel_x - c.layout.margin.left;
-                if !clip_x {
+                if !clip_x && c.layout.border.left + c.layout.scrollable_overflow_rect.left < 0. {
                     lo = lo
                         .min(rel_x + c.layout.border.left + c.layout.scrollable_overflow_rect.left);
                 }
@@ -2145,7 +2223,7 @@ impl LayoutTree {
             }
             if reverse_y {
                 let mut lo = rel_y - c.layout.margin.top;
-                if !clip_y {
+                if !clip_y && c.layout.border.top + c.layout.scrollable_overflow_rect.top < 0. {
                     lo =
                         lo.min(rel_y + c.layout.border.top + c.layout.scrollable_overflow_rect.top);
                 }
@@ -2571,6 +2649,20 @@ impl LayoutTree {
             }
         }
         let (px, py) = local.unwrap_or((px, py));
+        // An SVG viewport is also a container. A descendant may override
+        // inherited visibility or select a visibility-independent hit mode.
+        if !hidden
+            && inside
+            && b.kind == BoxKind::Replaced
+            && let Some(element) = self.element_of(id)
+            && dom.local_name(element).is_some_and(|n| &**n == "svg")
+        {
+            for shape in self.svg_hits(dom, element, content, px, py) {
+                if emit(shape) {
+                    return Some(shape);
+                }
+            }
+        }
         // A box that takes no pointer lets it through to what is under it;
         // its children may take it again (above).
         if hidden || !inside || !self.takes_pointer(id) {
@@ -2616,13 +2708,6 @@ impl LayoutTree {
             && emit(area)
         {
             return Some(area);
-        }
-        if b.kind == BoxKind::Replaced && dom.local_name(element).is_some_and(|n| &**n == "svg") {
-            for shape in self.svg_hits(dom, element, content, px, py) {
-                if emit(shape) {
-                    return Some(shape);
-                }
-            }
         }
         emit(element).then_some(element)
     }

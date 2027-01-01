@@ -337,7 +337,9 @@ pub(crate) struct Graphic {
     transform: Matrix,
     viewport: Rect,
     stroke: f32,
-    fill: bool,
+    hit_fill: bool,
+    hit_stroke: f32,
+    hit_bbox: bool,
     pointer: bool,
     group: bool,
     text: Vec<TextCluster>,
@@ -1141,25 +1143,43 @@ impl LayoutTree {
             let p = inverse.transform_point(point);
             let (x, y) = (p.x, p.y);
             let Some(e) = dom.element(id) else { continue };
-            let Some(r) = self.svg_bounds(id, true) else {
-                continue;
-            };
+            let r = g.bounds;
             let tag = &*e.name.local;
-            if !r.contains(x, y) {
+            let half = g.hit_stroke * 0.5;
+            // SVG boundaries belong to the shape, including the inside
+            // edge of a stroke. CSS box containment is half-open.
+            let inside = |pad: f32| {
+                x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad
+            };
+            if !inside(half) {
                 continue;
             }
             let hit = match tag {
+                _ if g.hit_bbox => inside(0.),
+                "text" | "tspan" | "textPath" => {
+                    g.hit_fill && g.text.iter().any(|c| c.rect.contains(x, y))
+                }
                 "circle" | "ellipse" => {
-                    let center = (r.x + r.width * 0.5, r.y + r.height * 0.5);
-                    let outside = ((x - center.0) / r.width).hypot((y - center.1) / r.height) > 0.5;
-                    let iw = r.width - 2. * g.stroke;
-                    let ih = r.height - 2. * g.stroke;
-                    !outside
-                        && (g.fill
-                            || (g.stroke > 0.
-                                && (iw <= 0.
-                                    || ih <= 0.
-                                    || ((x - center.0) / iw).hypot((y - center.1) / ih) >= 0.5)))
+                    use kurbo::ParamCurveNearest;
+                    let (rx, ry) = (r.width * 0.5, r.height * 0.5);
+                    let (dx, dy) = (x - r.x - rx, y - r.y - ry);
+                    if rx <= 0. || ry <= 0. {
+                        false
+                    } else if g.hit_fill && (dx / rx).hypot(dy / ry) <= 1. {
+                        true
+                    } else if half <= 0. {
+                        false
+                    } else if rx == ry {
+                        (dx.hypot(dy) - rx).abs() <= half
+                    } else {
+                        // A constant-width stroke is an offset curve, not
+                        // another ellipse with both radii increased.
+                        let ellipse = kurbo::Ellipse::new((0., 0.), (rx as f64, ry as f64), 0.);
+                        let p = kurbo::Point::new(dx as f64, dy as f64);
+                        ellipse.path_segments(0.001).any(|segment| {
+                            segment.nearest(p, 0.001).distance_sq <= (half as f64 + 0.001).powi(2)
+                        })
+                    }
                 }
                 "line" => {
                     let at = |key: &str, basis| {
@@ -1172,7 +1192,7 @@ impl LayoutTree {
                     let dx = at("x2", g.viewport.width) - ax;
                     let dy = at("y2", g.viewport.height) - ay;
                     let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-                    (x - ax - t * dx).hypot(y - ay - t * dy) <= g.stroke * 0.5
+                    half > 0. && (x - ax - t * dx).hypot(y - ay - t * dy) <= half
                 }
                 "path" => e
                     .attr("d")
@@ -1180,21 +1200,24 @@ impl LayoutTree {
                     .is_some_and(|path| {
                         use kurbo::ParamCurveNearest;
                         let p = kurbo::Point::new(x as f64, y as f64);
-                        (g.fill && path.winding(p) != 0)
-                            || (g.stroke > 0.
+                        (g.hit_fill && path.winding(p) != 0)
+                            || (g.hit_stroke > 0.
                                 && path.segments().any(|segment| {
                                     segment.nearest(p, 0.05).distance_sq
-                                        <= (0.5 * f64::from(g.stroke)).powi(2)
+                                        <= (0.5 * f64::from(g.hit_stroke)).powi(2)
                                 }))
                     }),
-                "rect" if !g.fill => {
-                    g.stroke > 0.
-                        && (x < r.x + g.stroke
-                            || y < r.y + g.stroke
-                            || x >= r.right() - g.stroke
-                            || y >= r.bottom() - g.stroke)
+                "rect" => {
+                    r.width > 0.
+                        && r.height > 0.
+                        && ((g.hit_fill && inside(0.))
+                            || (half > 0.
+                                && (x <= r.x + half
+                                    || y <= r.y + half
+                                    || x >= r.right() - half
+                                    || y >= r.bottom() - half)))
                 }
-                _ => true,
+                _ => inside(0.),
             };
             if hit
                 && std::iter::once(id)
@@ -1392,7 +1415,9 @@ impl LayoutTree {
                     transform: initial,
                     viewport: view,
                     stroke: 0.,
-                    fill: false,
+                    hit_fill: false,
+                    hit_stroke: 0.,
+                    hit_bbox: false,
                     pointer: false,
                     group: true,
                     text: Vec::new(),
@@ -1484,10 +1509,17 @@ impl LayoutTree {
                 let mut group_box = false;
                 let mut text = Vec::new();
                 let pointer = style.get_inherited_ui().pointer_events;
-                let mut enabled = pointer != PointerEvents::None
-                    && style.get_inherited_box().visibility
-                        == style::computed_values::visibility::T::Visible
-                    && el.attr("pointer-events") != Some("none");
+                let visible = style.get_inherited_box().visibility
+                    == style::computed_values::visibility::T::Visible;
+                let mut enabled = match pointer {
+                    PointerEvents::None => false,
+                    PointerEvents::Auto
+                    | PointerEvents::Visiblepainted
+                    | PointerEvents::Visiblefill
+                    | PointerEvents::Visiblestroke
+                    | PointerEvents::Visible => visible,
+                    _ => true,
+                };
                 match name {
                     "g" | "a" | "switch" => {
                         enabled &= pointer == PointerEvents::BoundingBox;
@@ -1514,6 +1546,19 @@ impl LayoutTree {
                         };
                         let mut x = coord("x", view.width);
                         let mut y = coord("y", view.height);
+                        if name == "tspan" && !group.text.is_empty() {
+                            if el.attr("x").is_none() {
+                                x = group.bounds.right();
+                            }
+                            x += el
+                                .attr("dx")
+                                .and_then(|v| length(v, view.width, em))
+                                .unwrap_or(0.);
+                            y += el
+                                .attr("dy")
+                                .and_then(|v| length(v, view.height, em))
+                                .unwrap_or(0.);
+                        }
                         if name == "textPath" {
                             if let Some(link) = el
                                 .attr("href")
@@ -1602,10 +1647,22 @@ impl LayoutTree {
                 if box_bounds.is_none() && !group_box {
                     continue;
                 }
-                let stroke = if matches!(style.clone_stroke().kind, SVGPaintKind::None) {
-                    0.
-                } else {
-                    stroke_width(&style, view)
+                // Paint presence is independent of alpha. The geometric
+                // stroke can receive events even if it is not painted.
+                let painted_stroke = !matches!(style.clone_stroke().kind, SVGPaintKind::None);
+                let width = stroke_width(&style, view);
+                let stroke = if painted_stroke { width } else { 0. };
+                let (hit_fill, hit_stroke) = match pointer {
+                    PointerEvents::Auto
+                    | PointerEvents::Painted
+                    | PointerEvents::Visiblepainted => (
+                        !matches!(style.clone_fill().kind, SVGPaintKind::None),
+                        painted_stroke,
+                    ),
+                    PointerEvents::Stroke | PointerEvents::Visiblestroke => (false, true),
+                    PointerEvents::Fill | PointerEvents::Visiblefill => (true, false),
+                    PointerEvents::Visible | PointerEvents::All => (true, true),
+                    _ => (false, false),
                 };
                 let clip = clip_fragment(dom, &style)
                     .and_then(|name| ids.get(name.as_str()).copied())
@@ -1633,15 +1690,9 @@ impl LayoutTree {
                         transform,
                         viewport: view,
                         stroke,
-                        fill: match pointer {
-                            PointerEvents::Stroke | PointerEvents::Visiblestroke => false,
-                            PointerEvents::Auto
-                            | PointerEvents::Painted
-                            | PointerEvents::Visiblepainted => {
-                                !matches!(style.clone_fill().kind, SVGPaintKind::None)
-                            }
-                            _ => true,
-                        },
+                        hit_bbox: pointer == PointerEvents::BoundingBox,
+                        hit_fill: hit_fill || (!text.is_empty() && hit_stroke),
+                        hit_stroke: if hit_stroke { width } else { 0. },
                         pointer: enabled,
                         group: group_box,
                         text,
@@ -1659,7 +1710,10 @@ impl LayoutTree {
                 }
                 let p = &self.graphics[&parent];
                 if !p.group {
-                    continue;
+                    if p.text.is_empty() {
+                        continue;
+                    }
+                    populated.insert(parent);
                 }
                 let Some(inverse) = p.transform.inverse() else {
                     continue;

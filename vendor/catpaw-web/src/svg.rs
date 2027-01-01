@@ -117,6 +117,11 @@ impl web::SVGAnimatedStringImpl for Web {
     }
 
     fn anim_val(cx: &mut Cx<'_>, this: ObjectId) -> Fallible<String> {
+        if let (element, Reflected::Href) = animated(cx, this)?
+            && let Some(value) = crate::svg_motion::value(cx.page, element, "href")
+        {
+            return Ok(value);
+        }
         Self::base_val(cx, this)
     }
 }

@@ -36,6 +36,8 @@ use catpaw_web::{Cx, PageState};
 use crate::host::BoaHost;
 #[path = "cookie_store.rs"]
 mod cookie_api;
+#[path = "extensions/sanitizer.rs"]
+mod sanitizer;
 pub(crate) use cookie_api::changed as cookie_change;
 #[path = "attribute_node.rs"]
 mod attribute_node;
@@ -99,6 +101,7 @@ pub type NamedSetFn = fn(Handle, &str, &JsValue, &mut Context) -> JsResult<()>;
 pub type NamedDeleteFn = fn(Handle, &str, &mut Context) -> JsResult<bool>;
 
 /// The indexed and named property access of a legacy platform object.
+#[derive(Clone, Copy)]
 pub struct ExoticDef {
     pub length: Option<LengthFn>,
     pub indexed_get: Option<IndexedGetFn>,
@@ -422,6 +425,7 @@ pub struct Runtime {
     service: RefCell<Option<JsObject>>,
     storage_manager: RefCell<Option<JsObject>>,
     stream_api: RefCell<Option<JsObject>>,
+    reference_targets: RefCell<rustc_hash::FxHashMap<NodeId, Option<String>>>,
     motion_api: RefCell<Option<JsObject>>,
     view_api: RefCell<Option<JsObject>>,
     highlight_api: RefCell<Option<JsObject>>,
@@ -660,6 +664,7 @@ impl Runtime {
             service: RefCell::new(None),
             storage_manager: RefCell::new(None),
             stream_api: RefCell::new(None),
+            reference_targets: RefCell::new(Default::default()),
             motion_api: RefCell::new(None),
             view_api: RefCell::new(None),
             highlight_api: RefCell::new(None),
@@ -728,6 +733,15 @@ impl Runtime {
 
     /// The exotic behavior of `iface`, its own or inherited.
     fn exotic(&self, iface: I) -> Option<&'static ExoticDef> {
+        if iface == I::CSSStyleProperties {
+            static STYLE: std::sync::OnceLock<ExoticDef> = std::sync::OnceLock::new();
+            let original = self.defs[iface as usize]?.exotic.as_ref()?;
+            return Some(STYLE.get_or_init(|| ExoticDef {
+                length: Some(style_length),
+                indexed_get: Some(style_index),
+                ..*original
+            }));
+        }
         if iface == I::HTMLSelectElement {
             use catpaw_web::{Web, generated::HTMLSelectElementImpl};
             static OPTIONS: ExoticDef = ExoticDef {
@@ -2485,10 +2499,7 @@ fn fast_node_type_getter(original: NativeFunctionPointer) -> NativeFunction {
     })
 }
 
-fn fast_char_data_getter(
-    node_value: bool,
-    original: NativeFunctionPointer,
-) -> NativeFunction {
+fn fast_char_data_getter(node_value: bool, original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
             && (node_value || actual.is_a(I::CharacterData))
@@ -2512,10 +2523,7 @@ fn fast_char_data_getter(
     })
 }
 
-fn fast_char_data_setter(
-    node_value: bool,
-    original: NativeFunctionPointer,
-) -> NativeFunction {
+fn fast_char_data_setter(node_value: bool, original: NativeFunctionPointer) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, ctx| {
         if let Some(Native::Node(id, actual)) = this.with_object(direct_native).flatten()
             && (node_value || actual.is_a(I::CharacterData))
@@ -2976,6 +2984,22 @@ fn fast_dom_operation(iface: I, op: &OpDef) -> Option<NativeFunction> {
                 },
             ));
         }
+        (I::Element, "attachShadow") => {
+            return Some(NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let options = dictionary_object(arg(args, 0), "ShadowRootInit")?;
+                let reference = dictionary_member(&options, "referenceTarget", ctx)?
+                    .filter(|v| !v.is_null_or_undefined())
+                    .map(|v| string_from_js(&v, ctx))
+                    .transpose()?;
+                let value = original(this, args, ctx)?;
+                let root = node_from_js(&value, I::ShadowRoot, ctx)?;
+                runtime(ctx)
+                    .reference_targets
+                    .borrow_mut()
+                    .insert(root, reference);
+                Ok(value)
+            }));
+        }
         (I::Element, "setAttribute") => {
             return Some(NativeFunction::from_copy_closure(move |this, args, ctx| {
                 if set_simple_attribute(this, args, ctx).is_some() {
@@ -3306,6 +3330,37 @@ fn legacy_lookup(
         return Some(target.get(key.clone(), ctx));
     }
     None
+}
+
+fn frame_names(h: Handle, ctx: &mut Context) -> Option<&'static [&'static str]> {
+    let rt = runtime(ctx);
+    let objects = rt.objects.borrow();
+    let (_, element) = objects
+        .get(&h.object())?
+        .cache
+        .iter()
+        .find(|(key, _)| *key == "[[FrameStyleElement]]")?;
+    let Native::Node(id, _) = element.with_object(direct_native).flatten()? else {
+        return None;
+    };
+    Some(catpaw_web::cssom::frame_style_names(&rt.page, id))
+}
+
+fn style_length(h: Handle, ctx: &mut Context) -> JsResult<u32> {
+    use catpaw_web::{Web, generated::CSSStyleDeclarationImpl};
+    if let Some(names) = frame_names(h, ctx) {
+        return Ok(names.len() as u32);
+    }
+    with_cx(ctx, |cx| Web::length(cx, h.object())).map_err(|e| exception_to_js(e, ctx))
+}
+
+fn style_index(h: Handle, index: u32, ctx: &mut Context) -> JsResult<Option<JsValue>> {
+    use catpaw_web::{Web, generated::CSSStyleDeclarationImpl};
+    if let Some(names) = frame_names(h, ctx) {
+        return Ok(names.get(index as usize).map(|n| JsString::from(*n).into()));
+    }
+    let value = with_cx(ctx, |cx| Web::indexed_get(cx, h.object(), index));
+    ret_opt(value, ctx)
 }
 
 fn trap_get(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -3696,6 +3751,121 @@ fn hidden_descriptor(value: impl Into<JsValue>) -> PropertyDescriptor {
         .enumerable(false)
         .configurable(true)
         .build()
+}
+
+// The HTML tree builder turns the template contents fragment into the
+// shadow root. Read its template metadata while those nodes are still in
+// the parser's mutation journal, without exposing the template in the DOM.
+fn remember_reference_targets(rt: &Runtime, since: u64) {
+    let dom = rt.page.dom.borrow();
+    let mut targets = rt.reference_targets.borrow_mut();
+    for change in dom.changes_since(since).unwrap_or_default() {
+        if let catpaw_dom::Change::Data(id) = *change
+            && let Some(el) = dom.element(id)
+            && let Some(root) = el.template_contents
+            && let Some(value) = el.attr("shadowrootreferencetarget")
+            && dom.shadow_host(root).is_some()
+        {
+            targets
+                .entry(root)
+                .or_insert_with(|| Some(value.to_owned()));
+        }
+    }
+}
+
+fn reference_target(rt: &Runtime, root: NodeId) -> Option<String> {
+    if !rt.reference_targets.borrow().contains_key(&root) {
+        remember_reference_targets(rt, 0);
+    }
+    rt.reference_targets
+        .borrow_mut()
+        .entry(root)
+        .or_default()
+        .clone()
+}
+
+// Resolve through any number of reference targets for type checks.
+// The public getter continues to expose the original host.
+fn resolved_reference(rt: &Runtime, mut node: NodeId) -> Option<NodeId> {
+    let dom = rt.page.dom.borrow();
+    while let Some(root) = dom.element(node)?.shadow_root {
+        let Some(id) = reference_target(rt, root) else {
+            break;
+        };
+        if id.is_empty() {
+            return None;
+        }
+        node = dom
+            .descendants(root)
+            .find(|&n| dom.attr(n, "id") == Some(&id))?;
+    }
+    Some(node)
+}
+
+fn related_element(rt: &Runtime, element: NodeId, attr: &str) -> Option<NodeId> {
+    let dom = rt.page.dom.borrow();
+    let id = dom.attr(element, attr).filter(|id| !id.is_empty())?;
+    let root = dom.root_of(element);
+    let host = std::iter::once(root)
+        .chain(dom.descendants(root))
+        .find(|&n| dom.attr(n, "id") == Some(id))?;
+    let target = resolved_reference(rt, host)?;
+    let el = dom.element(target)?;
+    let valid = el.is_html()
+        && match attr {
+            "form" => &*el.name.local == "form",
+            "list" => &*el.name.local == "datalist",
+            "for" => match &*el.name.local {
+                "button" | "meter" | "output" | "progress" | "select" | "textarea" => true,
+                "input" => !el
+                    .attr("type")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("hidden")),
+                _ => false,
+            },
+            _ => false,
+        };
+    valid.then_some(host)
+}
+
+fn reflect_elements(
+    ctx: &Context,
+    holder: &JsObject,
+    iface: I,
+    prop: &'static str,
+    attr: &'static str,
+    many: bool,
+) {
+    let access = move |this: &JsValue, args: &[JsValue], ctx: &mut Context| {
+        this_node(this, iface, ctx)?;
+        let rt = runtime(ctx);
+        const KEY: &str = "[[ElementRelations]]";
+        let cached = rt.builtins.borrow().get(KEY).cloned();
+        let api = if let Some(f) = cached {
+            f
+        } else {
+            let f = extension_call(ctx, include_str!("extensions/relations.js"), &[])?;
+            rt.builtins.borrow_mut().insert(KEY, f.clone());
+            f
+        };
+        let mut params = vec![this.clone(), JsString::from(attr).into(), many.into()];
+        params.extend_from_slice(args);
+        api.as_callable()
+            .ok_or_else(illegal_invocation)?
+            .call(&JsValue::undefined(), &params, ctx)
+    };
+    let getter = NativeFunction::from_copy_closure(move |this, _, ctx| access(this, &[], ctx));
+    let setter = NativeFunction::from_copy_closure(move |this, args, ctx| {
+        access(this, std::slice::from_ref(arg(args, 0)), ctx)
+    });
+    holder.insert_property(
+        intern_str(prop),
+        PropertyDescriptor::builder()
+            .get(function_js(ctx, getter, intern_get(prop), 0, false))
+            .set(function_js(ctx, setter, intern_set(prop), 1, false))
+            .enumerable(true)
+            .configurable(true)
+            .build(),
+    );
 }
 
 /// Nullable DOMString members of ARIAMixin reflect content attributes
@@ -4239,6 +4409,25 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
     }
     if def.id == I::Element {
         reflect_aria_strings(ctx, member_holder);
+        for (prop, attr) in [
+            ("ariaActiveDescendantElement", "aria-activedescendant"),
+            ("ariaControlsElements", "aria-controls"),
+            ("ariaDescribedByElements", "aria-describedby"),
+            ("ariaDetailsElements", "aria-details"),
+            ("ariaErrorMessageElements", "aria-errormessage"),
+            ("ariaFlowToElements", "aria-flowto"),
+            ("ariaLabelledByElements", "aria-labelledby"),
+            ("ariaOwnsElements", "aria-owns"),
+        ] {
+            reflect_elements(
+                ctx,
+                member_holder,
+                I::Element,
+                prop,
+                attr,
+                prop.ends_with("Elements"),
+            );
+        }
         define_attr(
             ctx,
             member_holder,
@@ -4255,7 +4444,176 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
             },
         );
     }
+    if def.id == I::ShadowRoot {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "referenceTarget",
+                getter: |this, _, ctx| {
+                    let root = this_node(this, I::ShadowRoot, ctx)?;
+                    Ok(reference_target(&runtime(ctx), root)
+                        .map_or_else(JsValue::null, |s| JsString::from(s).into()))
+                },
+                setter: Some(|this, args, ctx| {
+                    let root = this_node(this, I::ShadowRoot, ctx)?;
+                    let value = arg(args, 0);
+                    let id = if value.is_null_or_undefined() {
+                        None
+                    } else {
+                        Some(string_from_js(value, ctx)?)
+                    };
+                    runtime(ctx).reference_targets.borrow_mut().insert(root, id);
+                    Ok(JsValue::undefined())
+                }),
+            },
+        );
+    }
+    if def.id == I::HTMLTemplateElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "shadowRootReferenceTarget",
+                getter: |this, _, ctx| {
+                    let node = this_node(this, I::HTMLTemplateElement, ctx)?;
+                    let v = with_cx(ctx, |cx| {
+                        catpaw_web::reflect::get_nullable_string(
+                            cx,
+                            node,
+                            "shadowrootreferencetarget",
+                        )
+                    });
+                    ret(v, ctx)
+                },
+                setter: Some(|this, args, ctx| {
+                    let node = this_node(this, I::HTMLTemplateElement, ctx)?;
+                    let value = arg(args, 0);
+                    let id = if value.is_null_or_undefined() {
+                        None
+                    } else {
+                        Some(string_from_js(value, ctx)?)
+                    };
+                    let r = with_cx(ctx, |cx| {
+                        catpaw_web::reflect::set_nullable_string(
+                            cx,
+                            node,
+                            "shadowrootreferencetarget",
+                            id,
+                        )
+                    });
+                    ret(r, ctx)
+                }),
+            },
+        );
+    }
+    if def.id == I::HTMLButtonElement {
+        reflect_elements(
+            ctx,
+            member_holder,
+            def.id,
+            "interestForElement",
+            "interestfor",
+            false,
+        );
+    }
+    if matches!(
+        def.id,
+        I::HTMLLegendElement | I::HTMLObjectElement | I::HTMLOutputElement
+    ) {
+        let iface = def.id;
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            let rt = runtime(ctx);
+            let dom = rt.page.dom.borrow();
+            let control = if iface == I::HTMLLegendElement {
+                dom.parent(node)
+                    .filter(|&n| dom.is_html_element(n, "fieldset"))
+            } else {
+                Some(node)
+            };
+            let form = control.and_then(|el| {
+                if dom.attr(el, "form").is_some() {
+                    related_element(&rt, el, "form")
+                } else {
+                    dom.ancestors(el).find(|&n| dom.is_html_element(n, "form"))
+                }
+            });
+            drop(dom);
+            Ok(form.map_or_else(JsValue::null, |id| rt.wrap_node(id, ctx)))
+        });
+        member_holder.insert_property(
+            js_string!("form"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get form", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if def.id == I::HTMLInputElement {
+        define_attr(
+            ctx,
+            member_holder,
+            &AttrDef {
+                name: "list",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_node(this, I::HTMLInputElement, ctx)?;
+                    let rt = runtime(ctx);
+                    let ty = rt
+                        .page
+                        .dom
+                        .borrow()
+                        .attr(id, "type")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if matches!(
+                        ty.as_str(),
+                        "hidden"
+                            | "password"
+                            | "checkbox"
+                            | "radio"
+                            | "file"
+                            | "submit"
+                            | "image"
+                            | "reset"
+                            | "button"
+                    ) {
+                        return Ok(JsValue::null());
+                    }
+                    Ok(related_element(&rt, id, "list")
+                        .map_or_else(JsValue::null, |id| rt.wrap_node(id, ctx)))
+                },
+            },
+        );
+    }
     for attr in def.attrs {
+        if (attr.name == "form"
+            && matches!(
+                def.id,
+                I::HTMLButtonElement
+                    | I::HTMLSelectElement
+                    | I::HTMLInputElement
+                    | I::HTMLTextAreaElement
+                    | I::HTMLFieldSetElement
+            ))
+            || (attr.name == "control" && def.id == I::HTMLLabelElement)
+        {
+            let key = if attr.name == "form" { "form" } else { "for" };
+            let native = attr.getter;
+            let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                let result = native(this, args, ctx)?;
+                if !result.is_null() {
+                    return Ok(result);
+                }
+                let node = this_node(this, I::Element, ctx)?;
+                let rt = runtime(ctx);
+                Ok(related_element(&rt, node, key).map_or(result, |id| rt.wrap_node(id, ctx)))
+            });
+            define_attr_getter(ctx, member_holder, attr, true, get);
+            continue;
+        }
         if def.id == I::ResizeObserverEntry && attr.name.ends_with("BoxSize") {
             let name = attr.name;
             let get = attr.getter;
@@ -4750,6 +5108,7 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 let rt = runtime(ctx);
                 match key {
                     "form" => Ok(catpaw_web::fieldset_form(&rt.page, id)
+                        .or_else(|| related_element(&rt, id, "form"))
                         .map_or_else(JsValue::null, |owner| rt.wrap_node(owner, ctx))),
                     "type" => Ok(js_string!("fieldset").into()),
                     _ => {
@@ -5250,30 +5609,33 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 },
             },
         );
-        define_op(
+        sanitizer::install(
             ctx,
             member_holder,
-            &OpDef {
-                name: "setHTMLUnsafe",
-                length: 1,
-                func: |this, args, ctx| {
-                    require_args(args, 1, "setHTMLUnsafe")?;
-                    let options = dictionary_object(arg(args, 1), "HTML parsing options")?;
-                    if dictionary_member(&options, "sanitizer", ctx)?.is_some() {
-                        return Err(type_error(
-                            "A sanitizer is not implemented for this parsing API",
-                        ));
-                    }
-                    let node = this_node(this, I::Node, ctx)?;
-                    let markup = string_from_js(arg(args, 0), ctx)?;
-                    with_ce_reactions(ctx, |ctx| {
-                        let r = with_cx(ctx, |cx| {
-                            catpaw_web::element::set_html_unsafe(cx, node, &markup)
-                        });
-                        ret(r, ctx)
-                    })
-                },
-            },
+            def.id,
+            &[
+                "setHTML",
+                "setHTMLUnsafe",
+                "appendHTML",
+                "appendHTMLUnsafe",
+                "prependHTML",
+                "prependHTMLUnsafe",
+            ],
+        );
+    }
+    if matches!(def.id, I::Element | I::CharacterData) {
+        sanitizer::install(
+            ctx,
+            member_holder,
+            def.id,
+            &[
+                "beforeHTML",
+                "beforeHTMLUnsafe",
+                "afterHTML",
+                "afterHTMLUnsafe",
+                "replaceWithHTML",
+                "replaceWithHTMLUnsafe",
+            ],
         );
     }
     if def.name.starts_with("SVG") {
@@ -5818,27 +6180,11 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         );
     }
     if def.id == I::Document {
-        define_op(
+        sanitizer::install(
             ctx,
             &constructor,
-            &OpDef {
-                name: "parseHTMLUnsafe",
-                length: 1,
-                func: |_, args, ctx| {
-                    require_args(args, 1, "parseHTMLUnsafe")?;
-                    let options = dictionary_object(arg(args, 1), "HTML parsing options")?;
-                    if dictionary_member(&options, "sanitizer", ctx)?.is_some() {
-                        return Err(type_error(
-                            "A sanitizer is not implemented for this parsing API",
-                        ));
-                    }
-                    let markup = string_from_js(arg(args, 0), ctx)?;
-                    let doc = with_cx(ctx, |cx| {
-                        catpaw_web::element::parse_html_unsafe(cx, &markup)
-                    });
-                    Ok(runtime(ctx).wrap_node(doc, ctx))
-                },
-            },
+            I::Document,
+            &["parseHTML", "parseHTMLUnsafe"],
         );
     }
     constructor.insert_property(
@@ -5994,6 +6340,33 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
         );
     }
     if def.id == I::CSSStyleDeclaration {
+        define_attr(
+            ctx,
+            &proto,
+            &AttrDef {
+                name: "length",
+                setter: None,
+                getter: |this, _, ctx| {
+                    let id = this_object(this, I::CSSStyleDeclaration, ctx)?;
+                    style_length(Handle::Object(id), ctx).map(JsValue::from)
+                },
+            },
+        );
+        define_op(
+            ctx,
+            &proto,
+            &OpDef {
+                name: "item",
+                length: 1,
+                func: |this, args, ctx| {
+                    let id = this_object(this, I::CSSStyleDeclaration, ctx)?;
+                    require_args(args, 1, "item")?;
+                    let index = arg(args, 0).to_u32(ctx)?;
+                    Ok(style_index(Handle::Object(id), index, ctx)?
+                        .unwrap_or_else(|| js_string!("").into()))
+                },
+            },
+        );
         let parent = NativeFunction::from_copy_closure(|this, _, ctx| {
             let id = this_object(this, I::CSSStyleDeclaration, ctx)?;
             let rule = with_cx(ctx, |cx| catpaw_web::declaration_parent(cx, id));
@@ -6331,6 +6704,21 @@ fn install_interface(ctx: &mut Context, rt: &Runtime, def: &'static InterfaceDef
                 let b = arg(args, 2).to_u32(ctx)?;
                 let d = string_from_js(arg(args, 3), ctx)?;
                 catpaw_web::input::set_selection(&runtime(ctx).page, node, a, b, &d);
+                return Ok(JsValue::undefined());
+            }
+            if arg(args, 1).is_string() {
+                let editor = runtime(ctx)
+                    .prelude
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p.editor.clone());
+                if let Some(editor) = editor {
+                    editor
+                        .get(js_string!("forgetHistory"), ctx)?
+                        .as_callable()
+                        .ok_or_else(illegal_invocation)?
+                        .call(&JsValue::undefined(), &args[..1], ctx)?;
+                }
                 return Ok(JsValue::undefined());
             }
             with_cx(ctx, |cx| {
@@ -6999,13 +7387,18 @@ fn install_frame_properties(ctx: &mut Context, proto: &JsObject) {
                         } else {
                             Some(string_from_js(arg(args, 1), ctx)?)
                         };
+                        let pseudo_is_element = pseudo.as_ref().is_none_or(|s| !s.starts_with(':'));
                         let result = with_cx(ctx, |cx| {
                             if catpaw_web::frames::window_document(cx, id)? != Some(doc) {
                                 return Err(catpaw_js::Exception::security("Inactive frame"));
                             }
                             <catpaw_web::Web as catpaw_web::generated::WindowImpl>::get_computed_style(cx,node,pseudo)
                         });
-                        ret(result, ctx)
+                        let value = ret(result, ctx)?;
+                        if pseudo_is_element {
+                            cache(&value, "[[FrameStyleElement]]", arg(args, 0), ctx);
+                        }
+                        Ok(value)
                     }),
                     name,
                     1,
@@ -8428,6 +8821,27 @@ fn scheduling_api(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     Ok(value)
 }
 
+const WEBGL_INTERFACES: &[&str] = &[
+    "WebGLObject",
+    "WebGLBuffer",
+    "WebGLFramebuffer",
+    "WebGLProgram",
+    "WebGLRenderbuffer",
+    "WebGLShader",
+    "WebGLTexture",
+    "WebGLUniformLocation",
+    "WebGLActiveInfo",
+    "WebGLShaderPrecisionFormat",
+    "WebGLRenderingContext",
+    "WebGLContextEvent",
+    "WebGLQuery",
+    "WebGLSampler",
+    "WebGLSync",
+    "WebGLTransformFeedback",
+    "WebGLVertexArrayObject",
+    "WebGL2RenderingContext",
+];
+
 fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> {
     let rt = runtime(ctx);
     // A running Boa inline cache can remember the getter slot. Never
@@ -8443,7 +8857,9 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
                 cookie_api::api(ctx)?.get(JsString::from(key), ctx)?
             }
             key if IDLE_TYPES.contains(&key) => return idle_api(ctx, key),
-            key if trusted_types::NAMES.contains(&key) => trusted_types::get(ctx, key)?,
+            key if key == "TrustedHTMLParserOptions" || trusted_types::NAMES.contains(&key) => {
+                trusted_types::get(ctx, key)?
+            }
             "External" | "external" => {
                 let api = extension_call(ctx, include_str!("extensions/external.js"), &[])?
                     .as_object()
@@ -8462,6 +8878,26 @@ fn eval_lazy_builtin(ctx: &mut Context, key: &'static str) -> JsResult<JsValue> 
             "VideoFrame" => video_frame::api(ctx)?.get(js_string!("VideoFrame"), ctx)?,
             key if media_data::NAMES.contains(&key) => {
                 media_data::api(ctx)?.get(JsString::from(key), ctx)?
+            }
+            "Sanitizer" => sanitizer::api(ctx)?.get(js_string!("Sanitizer"), ctx)?,
+            key if WEBGL_INTERFACES.contains(&key) => {
+                rt.ensure(I::Event, ctx)?;
+                let base = rt.constructors.borrow()[I::Event as usize]
+                    .clone()
+                    .ok_or_else(illegal_invocation)?;
+                let api = extension_call(ctx, include_str!("extensions/webgl.js"), &[base.into()])?
+                    .as_object()
+                    .ok_or_else(illegal_invocation)?;
+                for &name in WEBGL_INTERFACES {
+                    let value = api.get(JsString::from(name), ctx)?;
+                    rt.builtins.borrow_mut().insert(name, value);
+                }
+                return rt
+                    .builtins
+                    .borrow()
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(illegal_invocation);
             }
             key if offline_audio::NAMES.contains(&key) => {
                 offline_audio::api(ctx)?.get(JsString::from(key), ctx)?
@@ -8927,6 +9363,7 @@ impl LazyGlobalTable {
         .iter()
         .chain(STREAM_NAMES)
         .chain(trusted_types::NAMES)
+        .chain(WEBGL_INTERFACES)
         {
             push(
                 name,
@@ -8966,6 +9403,7 @@ impl LazyGlobalTable {
             "Highlight",
             "HighlightRegistry",
             "CaretPosition",
+            "Sanitizer",
             "TouchEvent",
             "Image",
             "Audio",
@@ -9036,6 +9474,7 @@ impl LazyGlobalTable {
             "DOMStringList",
             "MathMLElement",
             "MathMLAnchorElement",
+            "TrustedHTMLParserOptions",
         ]
         .iter()
         .chain(offline_audio::NAMES)

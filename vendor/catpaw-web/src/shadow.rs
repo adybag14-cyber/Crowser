@@ -216,3 +216,12 @@ impl web::SlottableImpl for Web {
         Ok(open.then_some(slot))
     }
 }
+
+impl Web {
+    /// Associate a filtered fragment (including its declarative roots)
+    /// with the host's scoped registry before queuing any upgrades.
+    pub fn prepare_html_fragment(cx: &mut Cx<'_>, fragment: NodeId, context: NodeId) {
+        custom_elements::associate_fragment(cx.page, fragment, context);
+        custom_elements::subtree_created(cx.page, fragment);
+    }
+}

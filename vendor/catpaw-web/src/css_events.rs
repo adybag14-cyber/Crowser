@@ -31,6 +31,7 @@ struct Previous {
 #[derive(Default)]
 pub(crate) struct Timeline {
     active: Cell<bool>,
+    svg: Cell<bool>,
     iterations: Cell<bool>,
     timer: Cell<Option<i32>>,
     effects: RefCell<HashMap<Key, Previous>>,
@@ -38,6 +39,10 @@ pub(crate) struct Timeline {
 
 pub(crate) fn observe(page: &PageState, name: &str) {
     match name {
+        "beginEvent" => {
+            page.motion.svg.set(true);
+            return;
+        }
         "contentvisibilityautostatechange" => {
             crate::layout::watch_visibility(page);
             return;
@@ -48,7 +53,9 @@ pub(crate) fn observe(page: &PageState, name: &str) {
         | "transitionstart" | "transitionend" | "transitioncancel" => {}
         _ => return,
     }
-    page.motion.active.set(true);
+    if !page.motion.active.replace(true) {
+        stylesheets::with_engine(page, |engine, _| engine.observe_transition_events());
+    }
 }
 
 struct Change {
@@ -109,6 +116,9 @@ fn removed(key: Key, prior: Previous, now: f64, changes: &mut Vec<Change>) {
 pub(crate) fn update(cx: &mut Cx<'_>) -> bool {
     let page = cx.page;
     let timeline = &page.motion;
+    if timeline.svg.get() && crate::svg_motion::dispatch_begins(cx) {
+        return true;
+    }
     if !timeline.active.get() || crate::view_transitions::holding(page) {
         return false;
     }

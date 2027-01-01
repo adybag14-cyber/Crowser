@@ -3,12 +3,15 @@
 use std::borrow::Cow;
 
 use cssparser::Parser;
+use selectors::kleene_value::KleeneValue;
 use selectors::matching::QuirksMode;
 use style::custom_properties::AttrTaint;
 use style::media_queries::MediaList;
 use style::parser::ParserContext;
+use style::queries::condition::{Operator, QueryCondition};
 use style::servo_arc::Arc;
 use style::stylesheets::{CssRuleType, CustomMediaEvaluator, Namespaces, Origin, UrlExtraData};
+use style::values::computed::Context;
 use style_traits::{ParsingMode, ToCss};
 use url::Url;
 
@@ -78,14 +81,133 @@ impl MediaQueryList {
 
     /// Whether the list matches a device with the given characteristics.
     pub fn matches(&self, options: &StyleOptions) -> bool {
-        set_prefs();
-        let device = make_device(options);
-        self.0.evaluate(
-            &device,
-            QuirksMode::NoQuirks,
-            &mut CustomMediaEvaluator::none(),
-        )
+        self.matches_in_frame(options, options)
     }
+
+    pub fn matches_in_frame(&self, options: &StyleOptions, screen: &StyleOptions) -> bool {
+        set_prefs();
+        let device = crate::engine::make_device_with_fonts(
+            options,
+            screen,
+            crate::fonts::CatFontMetricsProvider::new(),
+        );
+        Context::for_media_query_evaluation(&device, QuirksMode::NoQuirks, |cx| {
+            self.0.is_empty()
+                || self.0.media_queries.iter().any(|q| {
+                    let mut matched = if q.media_type.matches(device.media_type()) {
+                        q.condition
+                            .as_ref()
+                            .map_or(KleeneValue::True, |c| evaluate(c, cx, screen))
+                    } else {
+                        KleeneValue::False
+                    };
+                    if matches!(q.qualifier, Some(style::media_queries::Qualifier::Not)) {
+                        matched = !matched;
+                    }
+                    matched.to_bool(false)
+                })
+        })
+    }
+}
+
+// The Servo feature table doesn't describe every output capability. Only
+// recognize complete, valid feature expressions. Unknowns must survive
+// negation and participate in the usual three-valued logic.
+fn evaluate(c: &QueryCondition, cx: &Context, screen: &StyleOptions) -> KleeneValue {
+    match c {
+        QueryCondition::Not(inner) => !evaluate(inner, cx, screen),
+        QueryCondition::InParens(inner) => evaluate(inner, cx, screen),
+        QueryCondition::Operation(parts, Operator::And) => {
+            KleeneValue::any_false(parts.iter(), |c| evaluate(c, cx, screen))
+        }
+        QueryCondition::Operation(parts, Operator::Or) => {
+            KleeneValue::any(parts.iter(), |c| evaluate(c, cx, screen))
+        }
+        QueryCondition::GeneralEnclosed(raw, _)
+            if let Some(value) = output_feature(raw, screen) =>
+        {
+            value
+        }
+        _ => c.matches(
+            cx,
+            &mut CustomMediaEvaluator::none(),
+            &mut style::dom::AttributeTracker::new_dummy(),
+        ),
+    }
+}
+
+fn output_feature(raw: &str, screen: &StyleOptions) -> Option<KleeneValue> {
+    let raw = raw.strip_prefix('(')?;
+    let text = raw
+        .strip_suffix(')')
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase();
+    let mut input = Parser::new(&text);
+    let name = input.expect_ident_cloned().ok()?;
+    let (prefix, feature) = if let Some(n) = name.strip_prefix("min-") {
+        ("min", n)
+    } else if let Some(n) = name.strip_prefix("max-") {
+        ("max", n)
+    } else {
+        ("", &*name)
+    };
+    let boolean = input.is_exhausted();
+    if boolean && !prefix.is_empty() {
+        return None;
+    }
+    if !boolean {
+        input.expect_colon().ok()?;
+    }
+    if feature == "device-aspect-ratio" {
+        // Reuse Stylo's <ratio> grammar with the screen as reference.
+        let ratio = format!(
+            "({})",
+            text.replacen("device-aspect-ratio", "aspect-ratio", 1)
+        );
+        let query = MediaQueryList::parse(&ratio);
+        return Some(Context::for_media_query_evaluation(
+            &make_device(screen),
+            QuirksMode::NoQuirks,
+            |cx| query.0.matches(cx, &mut CustomMediaEvaluator::none()),
+        ));
+    }
+    let result = match feature {
+        "color" | "color-index" | "monochrome" | "grid" => {
+            let depth = if feature == "color" { 8 } else { 0 };
+            if boolean {
+                depth > 0
+            } else {
+                let n = input.expect_integer().ok()?;
+                if feature == "grid" && (!prefix.is_empty() || !(0..=1).contains(&n)) {
+                    return None;
+                }
+                match prefix {
+                    "min" => depth >= n,
+                    "max" => depth <= n,
+                    _ => depth == n,
+                }
+            }
+        }
+        "overflow-inline" | "overflow-block" | "update" if prefix.is_empty() => {
+            if boolean {
+                true
+            } else {
+                let value = input.expect_ident().ok()?;
+                match (feature, &**value) {
+                    (_, "none") | ("overflow-block", "paged") | ("update", "slow") => false,
+                    ("overflow-inline" | "overflow-block", "scroll") | ("update", "fast") => true,
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    };
+    input.is_exhausted().then_some(if result {
+        KleeneValue::True
+    } else {
+        KleeneValue::False
+    })
 }
 
 #[cfg(test)]
@@ -112,6 +234,24 @@ mod tests {
             ..StyleOptions::default()
         };
         assert!(MediaQueryList::parse("(prefers-color-scheme: dark)").matches(&dark));
+    }
+
+    #[test]
+    fn frame_queries_distinguish_output_and_viewport() {
+        let screen = StyleOptions::default();
+        let frame = StyleOptions {
+            viewport_width: 400.,
+            viewport_height: 400.,
+            ..screen.clone()
+        };
+        let matches = |q: &str| MediaQueryList::parse(q).matches_in_frame(&frame, &screen);
+        assert!(matches(
+            "(aspect-ratio: 1/1) and (device-aspect-ratio: 16/9)"
+        ));
+        assert!(matches("(color: 8) and (grid: 0) and (update: fast)"));
+        assert!(!matches("not (grid: 2)"));
+        assert!(!matches("not (unknown-output: 0)"));
+        assert!(matches("(unknown-output: 0) or (min-color: 8)"));
     }
 
     #[test]

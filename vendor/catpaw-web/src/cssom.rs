@@ -1384,3 +1384,19 @@ pub fn capture_adopted(page: &PageState) -> Vec<(Vec<String>, String)> {
         .map(|(_, media, text)| (media, text))
         .collect()
 }
+
+/// A frame mirror has its own document root in the parent arena. Only
+/// declarations on elements in a live frame enumerate longhands.
+pub fn frame_style_names(page: &PageState, element: NodeId) -> &'static [&'static str] {
+    let dom = page.dom.borrow();
+    if dom.contains(element)
+        && page
+            .frames
+            .document_owner(dom.shadow_including_root(element))
+            .is_some()
+    {
+        catpaw_style::computed::longhand_names()
+    } else {
+        &[]
+    }
+}
