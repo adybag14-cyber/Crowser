@@ -26,16 +26,9 @@ pub struct DecodedDocument {
     pub had_errors: bool,
 }
 
-fn usable(encoding: &'static Encoding) -> Option<&'static Encoding> {
-    // `replacement` is what dangerous labels (utf-7, hz-gb-2312, ...) map to;
-    // treating it as undeclared is safer than emitting U+FFFD soup.
-    if encoding == encoding_rs::REPLACEMENT {
-        None
-    } else {
-        Some(encoding)
-    }
-}
-
+// Unlike TextDecoder, document decoding accepts the replacement encoding.
+// Its decoder emits a single replacement character for nonempty input.
+// Falling back to UTF-8 here could expose otherwise inert markup.
 /// Decodes an HTML document's bytes.
 pub fn decode_document(bytes: &[u8], transport_charset: Option<&str>) -> DecodedDocument {
     if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
@@ -47,9 +40,8 @@ pub fn decode_document(bytes: &[u8], transport_charset: Option<&str>) -> Decoded
             had_errors,
         };
     }
-    if let Some(encoding) = transport_charset
-        .and_then(|label| Encoding::for_label(label.trim().as_bytes()))
-        .and_then(usable)
+    if let Some(encoding) =
+        transport_charset.and_then(|label| Encoding::for_label(label.as_bytes()))
     {
         let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
         return DecodedDocument {
@@ -59,7 +51,7 @@ pub fn decode_document(bytes: &[u8], transport_charset: Option<&str>) -> Decoded
             had_errors,
         };
     }
-    if let Some(encoding) = prescan_meta_charset(bytes).and_then(usable) {
+    if let Some(encoding) = prescan_meta_charset(bytes) {
         let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
         return DecodedDocument {
             text: text.into_owned(),
@@ -173,7 +165,7 @@ pub fn prescan_meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
                 None
             }
         });
-        let Some(enc) = label.and_then(Encoding::for_label).and_then(usable) else {
+        let Some(enc) = label.and_then(Encoding::for_label) else {
             continue;
         };
         return Some(
@@ -281,7 +273,20 @@ mod tests {
     }
 
     #[test]
-    fn dangerous_labels_fall_through() {
+    fn replacement_is_a_document_encoding() {
+        for (bytes, label) in [
+            (&b"<meta charset=csiso2022kr>text"[..], None),
+            (&b"text"[..], Some("hz-gb-2312")),
+        ] {
+            let d = decode_document(bytes, label);
+            assert_eq!(d.encoding, "replacement");
+            assert_eq!(d.text, "\u{fffd}");
+            assert!(d.had_errors);
+        }
+    }
+
+    #[test]
+    fn unknown_labels_fall_through() {
         let d = decode_document(b"abc", Some("utf-7"));
         assert_eq!(d.source, EncodingSource::Default);
     }

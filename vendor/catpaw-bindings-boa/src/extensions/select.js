@@ -6,12 +6,13 @@
     for (const key of ["options", "selectedOptions"]) {
       const desc = Object.getOwnPropertyDescriptor(proto, key);
       const lists = new WeakMap();
-      Object.defineProperty(proto, key, {
-        ...desc, get() {
+      const property = {
+        get [key]() {
           if (!lists.has(this)) lists.set(this, desc.get.call(this));
           return lists.get(this);
         },
-      });
+      };
+      Object.defineProperty(proto,key,{...desc,get:Object.getOwnPropertyDescriptor(property,key).get});
     }
     method("namedItem", function namedItem(name) {
       if (!arguments.length) throw new TypeError("A name is required");
@@ -23,11 +24,11 @@
     return;
   }
   for (const key of ["length", "selectedIndex"]) {
-    Object.defineProperty(proto, key, {
-      configurable: true, enumerable: true,
-      get() { return owner(this)[key]; },
-      set(value) { owner(this)[key] = value; },
-    });
+    const property = {
+      get [key]() { return owner(this)[key]; },
+      set [key](value) { owner(this)[key] = value; },
+    };
+    Object.defineProperty(proto,key,Object.getOwnPropertyDescriptor(property,key));
   }
   method("add", function add(element, ...rest) {
     if (!arguments.length) throw new TypeError("An option or optgroup is required");

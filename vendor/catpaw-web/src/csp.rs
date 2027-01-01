@@ -21,8 +21,42 @@ pub(crate) struct State {
     policies: RefCell<Vec<Policy>>,
     metas: RefCell<HashSet<NodeId>>,
     policy_names: RefCell<HashSet<String>>,
+    nonce_slots: RefCell<HashMap<NodeId, (Option<String>, String)>>,
     style_elements: RefCell<HashMap<NodeId, (String, bool)>>,
     pub(crate) cssom_write: Cell<bool>,
+}
+
+/// The cryptographic nonce is an internal slot. An IDL assignment must
+/// never publish it as a CSS-selectable content attribute.
+pub fn set_nonce(page: &PageState, node: NodeId, value: String) {
+    let attr = page.dom.borrow().attr(node, "nonce").map(str::to_owned);
+    page.scripts
+        .csp
+        .nonce_slots
+        .borrow_mut()
+        .insert(node, (attr, value));
+    page.scripts.csp.style_elements.borrow_mut().remove(&node);
+}
+
+pub fn nonce_attribute_set(page: &PageState, node: NodeId) {
+    page.scripts.csp.nonce_slots.borrow_mut().remove(&node);
+    page.scripts.csp.style_elements.borrow_mut().remove(&node);
+}
+
+pub fn nonce(page: &PageState, node: NodeId) -> String {
+    let dom = page.dom.borrow();
+    let attr = dom.attr(node, "nonce");
+    slot_nonce(page, node, attr).unwrap_or_else(|| attr.unwrap_or_default().to_owned())
+}
+
+fn slot_nonce(page: &PageState, node: NodeId, attr: Option<&str>) -> Option<String> {
+    let mut slots = page.scripts.csp.nonce_slots.borrow_mut();
+    let (previous, value) = slots.get(&node)?;
+    if previous.as_deref() == attr {
+        return Some(value.clone());
+    }
+    slots.remove(&node);
+    None
 }
 
 /// Worker response headers establish a new policy list. Local scripts
@@ -469,7 +503,8 @@ pub(crate) fn style_element(page: &PageState, id: NodeId, raw: &str, nonce: Opti
     {
         return *result;
     }
-    let allowed = inline(page, "style-src-elem", raw, nonce);
+    let slot = slot_nonce(page, id, nonce);
+    let allowed = inline(page, "style-src-elem", raw, slot.as_deref().or(nonce));
     elements.insert(id, (raw.to_string(), allowed));
     allowed
 }

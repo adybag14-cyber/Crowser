@@ -157,7 +157,8 @@
   }
   for(const name of ["navigationType","destination","canIntercept","userInitiated","hashChange","signal",
                      "formData","downloadRequest","info","hasUAVisualTransition","sourceElement"]){
-    Object.defineProperty(NavigateEvent.prototype,name,{get(){return data(eventData,this)[name]},enumerable:true,configurable:true});
+    const field={get [name](){return data(eventData,this)[name]}};
+    Object.defineProperty(NavigateEvent.prototype,name,Object.getOwnPropertyDescriptor(field,name));
   }
 
   class NavigationPrecommitController {

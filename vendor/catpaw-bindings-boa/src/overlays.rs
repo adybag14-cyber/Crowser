@@ -89,6 +89,149 @@ fn install_reflectors(ctx: &Context, proto: &JsObject, iface: I) {
 }
 
 pub(super) fn install(ctx: &Context, proto: &JsObject, iface: I) {
+    if matches!(iface, I::Window | I::WorkerGlobalScope | I::WorkerNavigator) {
+        cookie_api::install_storage(ctx, proto, iface);
+    }
+    if let Some((name, tag)) = match iface {
+        I::HTMLDataListElement => Some(("options", "option")),
+        I::HTMLMapElement => Some(("areas", "area")),
+        _ => None,
+    } {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            if let Some(value) = cached(this, name, ctx) {
+                return Ok(value);
+            }
+            let id = with_cx(ctx, |cx| catpaw_web::reflect::descendants(cx, node, tag));
+            let value = runtime(ctx).wrap_object(id, ctx)?;
+            cache(this, name, &value, ctx);
+            Ok(value)
+        });
+        proto.insert_property(
+            JsString::from(name),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, &format!("get {name}"), 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if iface == I::HTMLProgressElement {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            Ok(with_cx(ctx, |cx| catpaw_web::reflect::progress_position(cx, node)).into())
+        });
+        proto.insert_property(
+            js_string!("position"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get position", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if matches!(
+        iface,
+        I::HTMLInputElement
+            | I::HTMLButtonElement
+            | I::HTMLSelectElement
+            | I::HTMLTextAreaElement
+            | I::HTMLOutputElement
+            | I::HTMLMeterElement
+            | I::HTMLProgressElement
+    ) {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            if iface == I::HTMLInputElement
+                && with_cx(ctx, |cx| {
+                    cx.dom()
+                        .attr(node, "type")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
+                })
+            {
+                return Ok(JsValue::null());
+            }
+            if let Some(value) = cached(this, "labels", ctx) {
+                return Ok(value);
+            }
+            let list = with_cx(ctx, |cx| catpaw_web::reflect::labels(cx, node));
+            let value = runtime(ctx).wrap_object(list, ctx)?;
+            cache(this, "labels", &value, ctx);
+            Ok(value)
+        });
+        proto.insert_property(
+            js_string!("labels"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get labels", 0, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
+    if iface == I::HTMLElement {
+        for (index, name) in ["offsetLeft", "offsetTop", "offsetWidth", "offsetHeight"]
+            .into_iter()
+            .enumerate()
+        {
+            let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+                let node = this_node(this, iface, ctx)?;
+                catpaw_web::frames::offsets(&runtime(ctx).page, node)[index].into_js(ctx)
+            });
+            proto.insert_property(
+                JsString::from(name),
+                PropertyDescriptor::builder()
+                    .get(function(ctx, get, &format!("get {name}"), 0, false))
+                    .enumerable(true)
+                    .configurable(true)
+                    .build(),
+            );
+        }
+    }
+    if iface == I::Document {
+        for name in ["elementFromPoint", "elementsFromPoint"] {
+            let get = NativeFunction::from_copy_closure(move |this, args, ctx| {
+                require_args(args, 2, name)?;
+                let doc = this_node(this, iface, ctx)?;
+                let x = arg(args, 0).to_number(ctx)?;
+                let y = arg(args, 1).to_number(ctx)?;
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(type_error("Expected finite coordinates"));
+                }
+                let hits =
+                    catpaw_web::frames::document_hits(&runtime(ctx).page, doc, x as f32, y as f32);
+                if name == "elementFromPoint" {
+                    ret(Ok(hits.into_iter().next()), ctx)
+                } else {
+                    ret(Ok(hits), ctx)
+                }
+            });
+            proto.insert_property(
+                JsString::from(name),
+                method_descriptor(function(ctx, get, name, 2, false)),
+            );
+        }
+    }
+    if matches!(iface, I::HTMLElement | I::SVGElement) {
+        let get = NativeFunction::from_copy_closure(move |this, _, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            catpaw_web::csp::nonce(&runtime(ctx).page, node).into_js(ctx)
+        });
+        let set = NativeFunction::from_copy_closure(move |this, args, ctx| {
+            let node = this_node(this, iface, ctx)?;
+            let value = string_from_js(arg(args, 0), ctx)?;
+            catpaw_web::csp::set_nonce(&runtime(ctx).page, node, value);
+            Ok(JsValue::undefined())
+        });
+        proto.insert_property(
+            js_string!("nonce"),
+            PropertyDescriptor::builder()
+                .get(function(ctx, get, "get nonce", 0, false))
+                .set(function(ctx, set, "set nonce", 1, false))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+        );
+    }
     if iface == I::HTMLFrameElement {
         // Frames share the iframe child navigable and same-origin checks.
         use catpaw_web::{Web, generated::HTMLIFrameElementImpl};

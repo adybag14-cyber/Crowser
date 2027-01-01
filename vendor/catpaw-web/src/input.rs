@@ -1235,6 +1235,14 @@ fn step(text: &[u16], at: usize, forward: bool) -> usize {
 fn move_caret(cx: &mut Cx<'_>, el: NodeId, kind: Editable, key: &Key) {
     if kind == Editable::Content {
         cx.page.input.all_selected.set(None);
+        if !key.modifiers.shift
+            && !key.modifiers.alt
+            && !key.modifiers.ctrl
+            && !key.modifiers.meta
+            && matches!(key.key.as_str(), "ArrowLeft" | "ArrowRight")
+        {
+            let _ = crate::selection::collapse_horizontal(cx, el, key.key == "ArrowRight");
+        }
         return;
     }
     let text = control_value(cx, el, kind)

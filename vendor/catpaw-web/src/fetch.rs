@@ -116,7 +116,9 @@ fn with_headers<R>(
             .page
             .with::<HeadersObject, _>(this, |h| f(&mut h.list, Guard::None)),
         HeaderStore::Request(owner) => cx.page.with::<RequestObject, _>(owner, |r| {
-            let guard = if r.mode == RequestMode::NoCors {
+            let guard = if r.immutable {
+                Guard::Immutable
+            } else if r.mode == RequestMode::NoCors {
                 Guard::RequestNoCors
             } else {
                 Guard::Request
@@ -373,6 +375,7 @@ fn copy_request(cx: &Cx<'_>, this: ObjectId, body_stream: Option<ObjectId>) -> F
             return Err(Exception::type_error("The request's body has been used"));
         }
         Ok(RequestObject {
+            immutable: r.immutable,
             blob: r.blob.clone(),
             method: r.method.clone(),
             url: r.url.clone(),
@@ -582,7 +585,9 @@ impl web::BodyImpl for Web {
 
 // ---- Request ---------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct RequestObject {
+    immutable: bool,
     blob: Option<crate::file_api::BlobEntry>,
     method: String,
     url: Url,
@@ -652,6 +657,7 @@ fn build_request(
                 )));
             }
             RequestObject {
+                immutable: false,
                 blob: crate::file_api::resolve_blob(cx.page, &url),
                 method: "GET".to_string(),
                 url,
@@ -685,6 +691,7 @@ fn build_request(
                 }
             }
             Ok(RequestObject {
+                immutable: false,
                 blob: source.blob.clone(),
                 method: source.method.clone(),
                 url: source.url.clone(),
@@ -934,6 +941,7 @@ impl web::RequestImpl for Web {
 
 // ---- Response --------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct ResponseObject {
     kind: ResponseType,
     url: Option<Url>,
@@ -1357,5 +1365,247 @@ impl Web {
             cx.script.reject_promise(&promise, e);
         }
         Ok(promise)
+    }
+}
+
+/// Cache API storage is distinct from the HTTP freshness cache. A stored
+/// pair contains no object handles, streams or callbacks from its creator.
+pub mod cache_storage {
+    use super::*;
+    use indexmap::IndexMap;
+    use std::cell::RefCell;
+    use std::rc::Weak;
+
+    #[derive(Default, Clone)]
+    pub struct Storage(Rc<RefCell<IndexMap<Vec<u16>, Cache>>>);
+    #[derive(Default, Clone)]
+    pub struct Cache(Rc<RefCell<Vec<Rc<Pair>>>>);
+    pub struct Pair {
+        request: RequestObject,
+        response: ResponseObject,
+    }
+
+    // A worker inherits the owner's partitioned storage key. Use the
+    // identity of the shared catalog, never just the serialized origin.
+    type Shelf = (Weak<crate::indexed_db::Catalog>, Storage);
+    thread_local! {
+        static SHELVES: RefCell<Vec<Shelf>> = const {RefCell::new(Vec::new())};
+    }
+
+    pub fn storage(page: &PageState) -> Fallible<Storage> {
+        if page.storage_denied || page.storage_origin().is_none() || !page.storage_api_available() {
+            return Err(Exception::security("Cache storage is unavailable"));
+        }
+        Ok(SHELVES.with_borrow_mut(|shelves| {
+            shelves.retain(|(key, _)| key.strong_count() != 0);
+            let key = Rc::downgrade(&page.indexed);
+            if let Some((_, s)) = shelves.iter().find(|(k, _)| k.ptr_eq(&key)) {
+                return s.clone();
+            }
+            let s = Storage::default();
+            shelves.push((key, s.clone()));
+            s
+        }))
+    }
+
+    impl Storage {
+        pub fn open(&self, name: Vec<u16>) -> Cache {
+            self.0.borrow_mut().entry(name).or_default().clone()
+        }
+        pub fn has(&self, name: &[u16]) -> bool {
+            self.0.borrow().contains_key(name)
+        }
+        pub fn delete(&self, name: &[u16]) -> bool {
+            self.0.borrow_mut().shift_remove(name).is_some()
+        }
+        pub fn keys(&self) -> Vec<Vec<u16>> {
+            self.0.borrow().keys().cloned().collect()
+        }
+        pub fn find(&self, cx: &Cx<'_>, name: Option<&[u16]>, query: &Query) -> Option<ObjectId> {
+            self.0
+                .borrow()
+                .iter()
+                .filter(|(key, _)| name.is_none_or(|n| n == *key))
+                .find_map(|(_, cache)| cache.find(cx, query))
+        }
+    }
+
+    // A lookup never reads, locks or even copies the request's body.
+    struct Key {
+        url: Url,
+        method: String,
+        headers: HeaderList,
+    }
+
+    pub struct Query {
+        request: Option<Key>,
+        ignore_search: bool,
+        ignore_method: bool,
+        ignore_vary: bool,
+    }
+
+    pub fn query(
+        cx: &Cx<'_>,
+        id: Option<ObjectId>,
+        ignore_search: bool,
+        ignore_method: bool,
+        ignore_vary: bool,
+    ) -> Fallible<Query> {
+        let request = id
+            .map(|id| {
+                request(cx, id, |r| Key {
+                    url: r.url.clone(),
+                    method: r.method.clone(),
+                    headers: r.headers.clone(),
+                })
+            })
+            .transpose()?;
+        Ok(Query {
+            request,
+            ignore_search,
+            ignore_method,
+            ignore_vary,
+        })
+    }
+
+    impl Pair {
+        fn matches(&self, url: &Url, headers: &HeaderList, search: bool, vary: bool) -> bool {
+            let end = if search {
+                url::Position::AfterPath
+            } else {
+                url::Position::AfterQuery
+            };
+            if self.request.url[..end] != url[..end] {
+                return false;
+            }
+            vary || self.response.kind == ResponseType::Opaque
+                || self.vary().all(|field| {
+                    header_get(headers, field) == header_get(&self.request.headers, field)
+                })
+        }
+        fn vary(&self) -> impl Iterator<Item = &str> {
+            self.response
+                .headers
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("vary"))
+                .flat_map(|(_, v)| v.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        }
+        fn selected(&self, q: &Query) -> bool {
+            q.request.as_ref().is_none_or(|r| {
+                (q.ignore_method || r.method == "GET")
+                    && self.matches(&r.url, &r.headers, q.ignore_search, q.ignore_vary)
+            })
+        }
+        pub fn set_body(&mut self, body: Option<Vec<u8>>) {
+            self.response.body = body;
+        }
+    }
+
+    /// Snapshot metadata before consuming a response. Subsequent changes
+    /// to the caller's headers must not modify the stored key or value.
+    pub fn prepare(cx: &Cx<'_>, req: ObjectId, res: ObjectId) -> Fallible<Pair> {
+        let mut request = request(cx, req, |r| {
+            (r.method == "GET" && matches!(r.url.scheme(), "http" | "https")).then(|| r.clone())
+        })?
+        .ok_or_else(|| Exception::type_error("A cache key must be an HTTP(S) GET request"))?;
+        request.headers_object = None;
+        request.body_stream = None;
+        request.signal = None;
+        request.immutable = true;
+        request.blob = None;
+        let mut response = response(cx, res, |r| ResponseObject {
+            kind: r.kind,
+            url: r.url.clone(),
+            redirected: r.redirected,
+            status: r.status,
+            status_text: r.status_text.clone(),
+            headers: r.headers.clone(),
+            body: None,
+            body_used: r.body_used,
+            body_stream: r.body_stream,
+            from_network: true,
+            headers_object: None,
+        })?;
+        if response.status == 206
+            || response.body_used
+            || response
+                .body_stream
+                .take()
+                .is_some_and(|id| crate::streams::is_disturbed_or_locked(cx, id))
+        {
+            return Err(Exception::type_error(
+                "Cannot cache a partial response or an unusable body",
+            ));
+        }
+        let pair = Pair { request, response };
+        if pair.response.kind != ResponseType::Opaque && pair.vary().any(|v| v == "*") {
+            return Err(Exception::type_error("Vary: * cannot be cached"));
+        }
+        Ok(pair)
+    }
+
+    impl Cache {
+        pub fn find(&self, cx: &Cx<'_>, q: &Query) -> Option<ObjectId> {
+            self.0
+                .borrow()
+                .iter()
+                .find(|e| e.selected(q))
+                .map(|e| cx.page.alloc(e.response.clone()))
+        }
+        pub fn all(&self, cx: &Cx<'_>, q: &Query, keys: bool) -> Vec<ObjectId> {
+            self.0
+                .borrow()
+                .iter()
+                .filter(|e| e.selected(q))
+                .map(|e| {
+                    if keys {
+                        cx.page.alloc(e.request.clone())
+                    } else {
+                        cx.page.alloc(e.response.clone())
+                    }
+                })
+                .collect()
+        }
+        pub fn delete(&self, q: &Query) -> bool {
+            let mut rows = self.0.borrow_mut();
+            let before = rows.len();
+            rows.retain(|e| !e.selected(q));
+            before != rows.len()
+        }
+        pub fn commit(&self, pairs: Vec<Pair>) -> Fallible<()> {
+            // Stage the complete batch before publishing it. Existing body
+            // bytes are shared until the transaction succeeds.
+            let mut rows = self.0.borrow().clone();
+            for (i, pair) in pairs.iter().enumerate() {
+                if pairs[..i].iter().any(|other| {
+                    other.matches(&pair.request.url, &pair.request.headers, false, false)
+                }) {
+                    return Err(Exception::invalid_state("Duplicate request in cache batch"));
+                }
+                rows.retain(|old| {
+                    !old.matches(&pair.request.url, &pair.request.headers, false, false)
+                });
+            }
+            rows.extend(pairs.into_iter().map(Rc::new));
+            let mut budget = 64usize * 1024 * 1024;
+            for pair in &rows {
+                let size = pair.request.url.as_str().len()
+                    + pair.response.body.as_ref().map_or(0, Vec::len)
+                    + pair
+                        .request
+                        .headers
+                        .iter()
+                        .chain(&pair.response.headers)
+                        .map(|(n, v)| n.len() + v.len())
+                        .sum::<usize>();
+                budget = budget
+                    .checked_sub(size)
+                    .ok_or_else(|| Exception::quota_exceeded("Cache size limit exceeded"))?;
+            }
+            *self.0.borrow_mut() = rows;
+            Ok(())
+        }
     }
 }

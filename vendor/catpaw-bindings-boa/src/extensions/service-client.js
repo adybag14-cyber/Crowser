@@ -58,14 +58,45 @@
     }
   }
   events(ServiceWorker,clients,["statechange","error"]);
+  const preloadManagers=new WeakMap();
+  function preloadState(manager,active) {
+    check(manager,preloadManagers);
+    const reg=preloadManagers.get(manager);
+    if(active&&!reg.active)throw new DOMException("No active service worker","InvalidStateError");
+    return states.get(reg).preload;
+  }
+  function changePreload(manager,key,value) {
+    const preload=preloadState(manager,true);
+    const state=states.get(preloadManagers.get(manager));
+    state.host.postMessage(["preload",key,value]);
+    preload[key]=value;
+  }
+  class NavigationPreloadManager {
+    constructor(key=undefined,reg) {
+      if(key!==marker)throw new TypeError("Illegal constructor");
+      preloadManagers.set(this,reg);
+    }
+    async enable(){changePreload(this,"enabled",true);}
+    async disable(){changePreload(this,"enabled",false);}
+    async getState(){return {...preloadState(this,false)};}
+    async setHeaderValue(value){
+      if(!arguments.length)throw new TypeError("Missing header value");
+      const text=String(value);
+      if(/[\0\r\n\u0100-\uffff]/.test(text))throw new TypeError("Invalid header value");
+      changePreload(this,"headerValue",text);
+    }
+  }
+  events(NavigationPreloadManager,preloadManagers,[]);
   class ServiceWorkerRegistration extends EventTarget {
     constructor(key=undefined,url,scope,options){
       super();
       if(key!==marker)throw new TypeError("Illegal constructor");
       const host=launch(url,scope,options);
       const worker=new ServiceWorker(marker,this);
-      const state={url,scope,host,worker,status:"installing",options};
+      const state={url,scope,host,worker,status:"installing",options,
+        preload:{enabled:false,headerValue:"true"}};
       states.set(this,state);
+      if(options.updateViaCache!=="imports")host.postMessage(["cache-mode",options.updateViaCache]);
       host.onerror=e=>{
         worker.dispatchEvent(new Event("error"));
         finish(this);
@@ -89,12 +120,17 @@
             const target=new URL(url);
             if(destination==="iframe" && (target.origin!==location.origin||!target.href.startsWith(reg.scope)))return null;
             const response=await dispatchFetch(reg,{url:target.href,method:"GET",headers:[],
-              mode:destination==="iframe"?"navigate":"no-cors",destination});
+              mode:destination==="iframe"?"navigate":"no-cors",destination,
+              preload:destination==="iframe"&&state.preload.enabled?state.preload.headerValue:null});
             return response===null?null:encodeResponse(response);
           });
           container.dispatchEvent(new Event("controllerchange"));
+        }else if(type==="preload"){
+          if(value==="enabled"||value==="headerValue")state.preload[value]=detail;
         }else if(type==="unregister"){
           this.unregister();
+        }else if(type==="update"){
+          this.update().catch(()=>worker.dispatchEvent(new Event("error")));
         }else if(type==="fetch"||type==="fetch-error"){
           const task=pending.get(value);
           if(!task||task.reg!==this)return;
@@ -103,6 +139,10 @@
           else task.resolve(detail);
         }
       };
+    }
+    get navigationPreload(){
+      const state=states.get(this);
+      return state.manager??=new NavigationPreloadManager(marker,this);
     }
     get scope(){return states.get(this).scope;}
     get installing(){const s=states.get(this);return s.status==="installing"?s.worker:null;}
@@ -133,8 +173,8 @@
     };
     if(!["classic","module"].includes(options.type) || !["imports","all","none"].includes(options.updateViaCache))
       throw new TypeError("Invalid registration options");
-    const url=new URL(input,document.baseURI);
-    const scope=options?.scope===undefined?new URL("./",url):new URL(String(options.scope),document.baseURI);
+    const url=new URL(input,globalThis.document?.baseURI??location.href);
+    const scope=options?.scope===undefined?new URL("./",url):new URL(String(options.scope),globalThis.document?.baseURI??location.href);
     url.hash="";scope.hash="";
     const old=registrations.get(scope.href);
     if(!update && old){
@@ -166,7 +206,7 @@
     }
     async getRegistration(url=""){
       check(this,containers);
-      const href=new URL(url,document.baseURI);
+      const href=new URL(url,globalThis.document?.baseURI??location.href);
       if(href.origin!==location.origin)throw new DOMException("Origin mismatch","SecurityError");
       return [...registrations.values()].filter(reg=>href.href.startsWith(reg.scope))
         .sort((a,b)=>b.scope.length-a.scope.length)[0];
@@ -189,7 +229,7 @@
     });
   }
   const fetchNetwork=globalThis.fetch.bind(globalThis);
-  globalThis.fetch=async function fetch(input,options){
+  if(typeof document!=="undefined")globalThis.fetch=async function fetch(input,options){
     const reg=controlled;
     if(!reg || !reg.active)return fetchNetwork(input,options);
     const request=new Request(input,options);
@@ -200,5 +240,5 @@
     const body=[204,205,304].includes(result.status)||request.method==="HEAD"?null:new Uint8Array(result.data);
     return new Response(body,{status:result.status,statusText:result.statusText,headers:result.headers});
   };
-  return {ServiceWorker,ServiceWorkerRegistration,ServiceWorkerContainer,container};
+  return {ServiceWorker,ServiceWorkerRegistration,ServiceWorkerContainer,NavigationPreloadManager,container};
 })
