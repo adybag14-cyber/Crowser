@@ -246,7 +246,7 @@ def check_network(call, context, evaluate, events, resume_fetch):
                     if command=="continueResponse":
                         assert code==202
                     data = {**request, "dataType":"response", **collector}
-                    assert call("network.getData",data)==string(content)
+                    assert call("network.getData",data)=={"bytes":string(content)}
                     call("network.disownData", data)
                     call("network.getData", data, "no such network data")
                 call("network.removeIntercept", intercept)
@@ -549,7 +549,8 @@ def check(binary):
 
             assert call("session.status")["ready"]
             call("browsingContext.getTree",error="invalid session id")
-            caps={"capabilities":{"alwaysMatch":{"browserName":"crowser"}}}
+            # Keep alerts open for the explicit handleUserPrompt check.
+            caps={"capabilities":{"alwaysMatch":{"browserName":"crowser","unhandledPromptBehavior":{"alert":"ignore"}}}}
             assert call("session.new",caps)["capabilities"]["browserName"]=="crowser"
             call("session.new",caps,error="session not created")
             assert not call("session.status")["ready"]
@@ -644,6 +645,25 @@ def check(binary):
             call("browsingContext.navigate",dict(target,url="data:text/html,<p>data</p><script>window.seen=[];const d=Object.defineProperty;Object.defineProperty=(o,k,v)=>{seen.push(k);return d(o,k,v)};Array.prototype.toJSON=()=>null;</script>"))
             data=evaluate("[{a:1},document.querySelector('p')]")["result"]["value"]
             assert data[0]["value"][0][0]=="a" and data[1]["type"]=="node"
+            assert evaluate("seen.length")["result"]["value"]==0
+            # The same realm must keep using native accessors and collection methods.
+            data=evaluate("""(() => {
+                const p=document.querySelector('p');
+                p.id='example';
+                const a=p.attributes[0], items=new Map([['id',a]]);
+                const trap=()=>{seen[seen.length]='override';throw Error('page override')};
+                Array.prototype.push=WeakMap.prototype.get=String.prototype.slice=trap;
+                Object.getPrototypeOf(items.entries()).next=trap;
+                d(Node.prototype,'nodeType',{get:trap});
+                d(Attr.prototype,'nodeValue',{get:trap});
+                d(RegExp.prototype,'global',{get:trap});
+                return [p,items,a,/ok/gi];
+            })()""")["result"]["value"]
+            assert data[0]["value"]["attributes"]=={"id":"example"}
+            attr=data[1]["value"][0][1]
+            assert attr["type"]=="node" and attr["value"]["nodeType"]==2
+            assert attr["value"]["nodeValue"]=="example" and attr["sharedId"]==data[2]["sharedId"]
+            assert data[3]=={"type":"regexp","value":{"pattern":"ok","flags":"gi"}}
             assert evaluate("seen.length")["result"]["value"]==0
             call("browsingContext.navigate",dict(target,url="data:text/html,<iframe srcdoc='child'></iframe>"))
             sub=call("browsingContext.getTree",dict(root=second))["contexts"][0]["children"][0]["context"]

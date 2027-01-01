@@ -5,6 +5,9 @@
   const getDescriptor=Object.getOwnPropertyDescriptor;
   const objectPrototype=Object.prototype, arrayPrototype=Array.prototype;
   const thisWindow=globalThis;
+  // The command prelude reads userActivation. Resolve its lazy window-event
+  // bindings here, before page scripts can replace the installation intrinsics.
+  void thisWindow.navigator?.userActivation;
   let parentWindow, topWindow;
   const contextOf=(v,own)=>{
     if(v===thisWindow)return own;
@@ -33,55 +36,86 @@
     return stringify(clean(value));
   }
   const keys=Object.keys, define=Object.defineProperty, is=Object.is;
-  const isArray=Array.isArray, tag=Function.call.bind(Object.prototype.toString);
+  // Uncurry while the realm is pristine. Neither method lookup nor iteration
+  // during conversion should dispatch through a page-modified prototype.
+  const uncurry=fn=>Function.call.bind(fn);
+  const getter=(ctor,key)=>uncurry(getDescriptor(ctor.prototype,key).get);
+  const isArray=Array.isArray, tag=uncurry(objectPrototype.toString);
+  const push=uncurry(arrayPrototype.push), includes=uncurry(arrayPrototype.includes);
+  const slice=uncurry(String.prototype.slice), lower=uncurry(String.prototype.toLowerCase);
+  const finite=Number.isFinite, isView=ArrayBuffer.isView;
   const str=String, Big=BigInt, Num=Number, rex=RegExp, date=Date;
   const NativeMap=Map, NativeSet=Set, Weak=WeakRef;
   const handles=new NativeMap(), nodes=new NativeMap(), nodeIds=new WeakMap();
   const settle=Promise.resolve.bind(Promise), then=Promise.prototype.then;
-  const entries=Map.prototype.entries, values=Set.prototype.values;
-  const get=Function.call.bind(Map.prototype.get), set=Function.call.bind(Map.prototype.set);
-  const hasKey=Function.call.bind(Map.prototype.has), remove=Function.call.bind(Map.prototype.delete);
-  const map=Function.call.bind(Array.prototype.map), create=Object.create;
-  const iso=Function.call.bind(Date.prototype.toISOString);
-  const split=Function.call.bind(String.prototype.split);
+  const eachMap=uncurry(Map.prototype.forEach), eachSet=uncurry(Set.prototype.forEach);
+  const size=getter(Map,"size"), add=uncurry(Set.prototype.add);
+  const weakGet=uncurry(WeakMap.prototype.get), weakSet=uncurry(WeakMap.prototype.set);
+  const deref=uncurry(Weak.prototype.deref);
+  const get=uncurry(Map.prototype.get), set=uncurry(Map.prototype.set);
+  const hasKey=uncurry(Map.prototype.has), remove=uncurry(Map.prototype.delete);
+  const map=uncurry(Array.prototype.map), create=Object.create;
+  const iso=uncurry(Date.prototype.toISOString);
+  const split=uncurry(String.prototype.split), max=Math.max;
+  const exec=uncurry(rex.prototype.exec), source=getter(rex,"source");
+  // RegExp.prototype.flags itself performs overridable property reads.
+  const flagGetters=map(["hasIndices","global","ignoreCase","multiline","dotAll","unicode","unicodeSets","sticky"],
+    name=>getter(rex,name));
+  const flags=value=>{
+    let result="";
+    for(let i=0;i<flagGetters.length;i++)if(flagGetters[i](value))result+="dgimsuvy"[i];
+    return result;
+  };
+  const instanceOf=uncurry(Function.prototype[Symbol.hasInstance]);
   const nativeNode=typeof Node==="function"?Node:null;
-  const nodeType=nativeNode && getDescriptor(nativeNode.prototype,"nodeType")?.get;
-  // Attr is represented by a platform object and has a distinct native
-  // nodeType accessor. Node.prototype's getter accepts only DOM tree IDs.
+  const nativeShadow=typeof ShadowRoot==="function"?ShadowRoot:null;
+  // Attr lives outside the DOM arena and needs its own native accessors.
   const nativeAttr=typeof Attr==="function"?Attr:null;
-  const attrType=nativeAttr && getDescriptor(nativeAttr.prototype,"nodeType")?.get;
-  function isNode(value){
-    if(!nativeNode || !(value instanceof nativeNode))return false;
-    const getter=nativeAttr && value instanceof nativeAttr ? attrType : nodeType;
-    try{return (getter?apply(getter,value,[]):value.nodeType)>0;}catch{return false;}
+  const dom=nativeNode && {
+    nodeType:getter(Node,"nodeType"), nodeValue:getter(Node,"nodeValue"),
+    childNodes:getter(Node,"childNodes"), nodeCount:getter(NodeList,"length"),
+    localName:getter(Element,"localName"), namespaceURI:getter(Element,"namespaceURI"),
+    attributes:getter(Element,"attributes"), attrCount:getter(NamedNodeMap,"length"),
+    shadowRoot:getter(Element,"shadowRoot"), mode:getter(ShadowRoot,"mode"),
+    elementCount:getter(HTMLCollection,"length")
+  };
+  const attr=nativeAttr && {
+    nodeType:getter(Attr,"nodeType"), nodeValue:getter(Attr,"nodeValue"),
+    localName:getter(Attr,"localName"), namespaceURI:getter(Attr,"namespaceURI"),
+    name:getter(Attr,"name"), value:getter(Attr,"value")
+  };
+  function nodeType(value){
+    if(!nativeNode || !instanceOf(nativeNode,value))return 0;
+    try{return (nativeAttr && instanceOf(nativeAttr,value) ? attr : dom).nodeType(value);}
+    catch{return 0;}
   }
   // Platform objects have no serializable properties unless BiDi defines
   // a more specific remote value. An inherited Node prototype alone does
   // not confer a node's internal slots.
   const getPrototypeOf=Object.getPrototypeOf, toStringTag=Symbol.toStringTag;
   function isPlatform(value,label){
-    if(!label || label==="Object" || (nativeNode && value instanceof nativeNode))return false;
+    if(!label || label==="Object" || (nativeNode && instanceOf(nativeNode,value)))return false;
     const proto=getPrototypeOf(value);
     return proto && getDescriptor(proto,toStringTag)?.value===label &&
       getDescriptor(proto,"constructor")?.value?.name===label;
   }
-  const nativeShadow=typeof ShadowRoot==="function"?ShadowRoot:null;
   const pending=[];
   let deep=false;
-  const extract=Function.call.bind(Array.prototype.splice);
+  const extract=uncurry(Array.prototype.splice);
   const clearPending=()=>extract(pending,0);
   const signal=Symbol("BiDi conversion");
   const fail=(error,message)=>{throw {[signal]:true,error,message}};
   const invalid=what=>fail("invalid argument","Invalid "+what);
   const record=x=>typeof x==="object"&&x!==null&&!isArray(x);
-  const has=Function.call.bind(Object.prototype.hasOwnProperty);
+  const has=uncurry(Object.prototype.hasOwnProperty);
   let sequence=0, salt="";
   const idPrefix=context=>context+"-"+salt;
   function decode(x,messages,serialize,depth=0) {
     if (!record(x) || depth>128) invalid("local value");
     if (has(x,"sharedId")) {
       if (typeof x.sharedId!=="string") invalid("sharedId");
-      const node=get(nodes,x.sharedId)?.deref();
+      const ref=get(nodes,x.sharedId);
+      const node=ref && deref(ref);
       if (!node) fail("no such node","No such node");
       return node;
     }
@@ -109,13 +143,16 @@
         break;
       case "array":case "set": {
         if(!isArray(v)) invalid(x.type);
-        const items=map(v,inner);
-        return x.type==="set"?new NativeSet(items):items;
+        if(x.type==="array")return map(v,inner);
+        const items=new NativeSet();
+        for(let i=0;i<v.length;i++)add(items,inner(v[i]));
+        return items;
       }
       case "object":case "map": {
         if(!isArray(v))invalid(x.type);
         const obj=x.type==="map"?new NativeMap():{};
-        for(const pair of v) {
+        for(let i=0;i<v.length;i++) {
+          const pair=v[i];
           if(!isArray(pair)||pair.length!==2) invalid("mapping");
           const key=typeof pair[0]==="string"?pair[0]:inner(pair[0]);
           const value=inner(pair[1]);
@@ -135,15 +172,17 @@
         try{return new rex(v.pattern,v.flags);}catch{invalid("regexp");}
         break;
       case "channel":
-        if(!record(v)||typeof v.channel!=="string"||(has(v,"ownership")&&!["root","none"].includes(v.ownership)))invalid("channel");
+        if(!record(v)||typeof v.channel!=="string"||(has(v,"ownership")&&!includes(["root","none"],v.ownership)))invalid("channel");
         return data=>{
           if(messages.length>=1024)fail("unknown error","Channel queue is full");
-          messages.push({channel:v.channel,data:serialize(data,v.serializationOptions||{},v.ownership==="root")});
+          push(messages,{channel:v.channel,data:serialize(data,v.serializationOptions||{},v.ownership==="root")});
         };
       default: invalid("local value type");
     }
   }
 
+  // HTMLAllCollection has legacy typeof "undefined" but is a platform object.
+  const typeOf=v=>typeof v==="undefined" && v!==undefined?"object":typeof v;
   function serialize(root,config,own,session) {
     const refs=new NativeMap(), objectLimit=config.maxObjectDepth??Infinity;
     const nodeLimit=config.maxDomDepth===null?Infinity:(config.maxDomDepth??0), shadows=config.includeShadowTree??"none";
@@ -151,25 +190,26 @@
     function visit(value,depth,domDepth) {
       if(++visits>200000||depth>160)fail("unknown error","Remote result exceeds serialization budget");
       if(depth>26) deep=true;
-      let type=typeof value;
+      let type=typeOf(value);
       if(value===null)return {type:"null"};
       if(type==="undefined")return {type};
       if(type==="boolean"||type==="string")return {type,value};
-      if(type==="number")return {type,value:is(value,-0)?"-0":Num.isFinite(value)?value:str(value)};
+      if(type==="number")return {type,value:is(value,-0)?"-0":finite(value)?value:str(value)};
       if(type==="bigint")return {type,value:str(value)};
       const known=get(refs,value);
       if(known) {
         known.internalId??=session+"-ref-"+(++sequence);
-        const result={type:known.type,internalId:known.internalId};
+        const result={__proto__:null,type:known.type,internalId:known.internalId};
         if(known.sharedId)result.sharedId=known.sharedId;
         return result;
       }
-      let label="",windowContext;
+      let label="",windowContext,kind;
       if(type==="object"){
         windowContext=contextOf(value,session);
-        if(!windowContext)try{label=tag(value).slice(8,-1);}catch{}
+        if(!windowContext)kind=nodeType(value);
+        if(!windowContext && !kind)try{label=slice(tag(value),8,-1);}catch{}
         if(windowContext)type="window";
-        else if(isNode(value))type="node";
+        else if(kind)type="node";
         else if(isArray(value)) type="array";
         else if(label==="Set")type="set";
         else if(label==="Map")type="map";
@@ -178,65 +218,68 @@
         else if(label==="NodeList")type="nodelist";
         else if(label==="HTMLCollection")type="htmlcollection";
         else if(label==="ArrayBuffer"||label==="SharedArrayBuffer")type="arraybuffer";
-        else if(typeof ArrayBuffer!=="undefined"&&ArrayBuffer.isView(value))type="typedarray";
-        else if(["Error","DOMException"].includes(label))type="error";
+        else if(isView(value))type="typedarray";
+        else if(includes(["Error","DOMException"],label))type="error";
         else if(label==="AsyncGenerator")type="generator";
-        else if(["Promise","WeakMap","WeakSet","Generator","Proxy"].includes(label))type=label.toLowerCase();
+        else if(includes(["Promise","WeakMap","WeakSet","Generator","Proxy"],label))type=lower(label);
       }
-      const out={type};
+      const out={__proto__:null,type};
       set(refs,value,out);
       const inner=item=>visit(item,depth+1,0);
       if(type==="node") {
-        let nodeId=nodeIds.get(value);
+        let nodeId=weakGet(nodeIds,value);
         if(!nodeId) {
           nodeId=idPrefix(session)+"-node-"+(++sequence);
-          nodeIds.set(value,nodeId);
-          if(nodes.size>4096)for(const [id,ref] of nodes)if(!ref.deref())remove(nodes,id);
+          weakSet(nodeIds,value,nodeId);
+          if(size(nodes)>4096)eachMap(nodes,(ref,id)=>{if(!deref(ref))remove(nodes,id);});
           set(nodes,nodeId,new Weak(value));
         }
         out.sharedId=nodeId;
-        const data={nodeType:value.nodeType,childNodeCount:value.childNodes.length};
-        if(value.nodeType===1) {
-          data.localName=value.localName;
-          data.namespaceURI=value.namespaceURI;
+        const children=dom.childNodes(value);
+        const data={__proto__:null,nodeType:kind,childNodeCount:dom.nodeCount(children)};
+        const access=kind===2?attr:dom;
+        if(kind===1 || kind===2){
+          data.localName=access.localName(value);
+          data.namespaceURI=access.namespaceURI(value);
+        }
+        if(kind===1){
           data.attributes=create(null);
-          for(const attr of value.attributes)data.attributes[attr.name]=attr.value;
-          const shadow=value.shadowRoot;
+          const attrs=dom.attributes(value);
+          for(let i=0,n=dom.attrCount(attrs);i<n;i++){
+            const item=attrs[i];
+            data.attributes[attr.name(item)]=attr.value(item);
+          }
+          const shadow=dom.shadowRoot(value);
           data.shadowRoot=shadow?visit(shadow,depth+1,domDepth):null;
         }
-        if(value.nodeType===2) {
-          data.localName=value.localName;
-          data.namespaceURI=value.namespaceURI;
-        }
-        if(value.nodeValue!==null)data.nodeValue=value.nodeValue;
-        const isShadow=nativeShadow&&value instanceof nativeShadow;
-        if(isShadow)data.mode=value.mode;
-        if(domDepth<nodeLimit && (!isShadow||shadows==="all"||(shadows==="open"&&value.mode==="open"))){
+        const text=access.nodeValue(value);
+        if(text!==null)data.nodeValue=text;
+        const isShadow=nativeShadow&&instanceOf(nativeShadow,value);
+        if(isShadow)data.mode=dom.mode(value);
+        if(domDepth<nodeLimit && (!isShadow||shadows==="all"||(shadows==="open"&&data.mode==="open"))){
           data.children=[];
-          for(const child of value.childNodes)data.children.push(visit(child,depth+1,domDepth+1));
+          for(let i=0;i<data.childNodeCount;i++)push(data.children,visit(children[i],depth+1,domDepth+1));
         }
         out.value=data;
       }else if(type==="window")out.value={context:windowContext};
-      else if(type==="regexp")out.value={pattern:value.source,flags:value.flags};
+      else if(type==="regexp")out.value={pattern:source(value),flags:flags(value)};
       else if(type==="date")out.value=iso(value);
       else if(depth<objectLimit) {
         switch(type){
           case "array":case "htmlcollection":case "nodelist": {
             const list=[];
-            for(let i=0;i<value.length;i++)list.push(inner(value[i]));
+            const n=type==="array"?value.length:type==="nodelist"?dom.nodeCount(value):dom.elementCount(value);
+            for(let i=0;i<n;i++)push(list,inner(value[i]));
             out.value=list; break;
           }
           case "set": {
             out.value=[];
-            for(const item of apply(values,value,[]))out.value.push(inner(item));
+            eachSet(value,item=>push(out.value,inner(item)));
             break;
           }
           case "map": {
             out.value=[];
-            for(const pair of apply(entries,value,[])){
-              const k=pair[0], v=pair[1];
-              out.value.push([typeof k==="string"?k:inner(k),inner(v)]);
-            }
+            eachMap(value,(v,k)=>push(out.value,[typeof k==="string"?k:inner(k),inner(v)]));
             break;
           }
           case "object": {
@@ -245,7 +288,7 @@
             const names=keys(value);
             for(let i=0;i<names.length;i++){
               const key=names[i];
-              out.value.push([key,inner(value[key])]);
+              push(out.value,[key,inner(value[key])]);
             }
             break;
           }
@@ -254,9 +297,9 @@
       return out;
     }
     const value=visit(root,0,0);
-    if(own&&root!==null&&["object","function","symbol"].includes(typeof root)) {
+    if(own&&root!==null&&includes(["object","function","symbol"],typeOf(root))) {
       const id=idPrefix(session)+"-handle-"+(++sequence);
-      if(handles.size>=16384)fail("unsupported operation","Remote handle limit reached");
+      if(size(handles)>=16384)fail("unsupported operation","Remote handle limit reached");
       set(handles,id,root);
       value.handle=id;
     }
@@ -278,9 +321,9 @@
       // postorder list. This keeps the JSON decoder's recursion guard on.
       const parts=[];
       const flatten=value=>{
-        if(typeof value!=="object"||value===null)return parts.push([0,value])-1;
-        if(isArray(value))return parts.push([1,map(value,flatten)])-1;
-        return parts.push([2,map(keys(value),key=>[key,flatten(value[key])])])-1;
+        if(typeof value!=="object"||value===null)return push(parts,[0,value])-1;
+        if(isArray(value))return push(parts,[1,map(value,flatten)])-1;
+        return push(parts,[2,map(keys(value),key=>[key,flatten(value[key])])])-1;
       };
       flatten(result);
       return encode({parts});
@@ -293,11 +336,12 @@
       const callFrames=[];
       let stack="";
       try{stack=str(e?.stack||"");}catch{}
-      for(const line of split(stack,"\n")){
-        const m=/^\s*at (.*?) \((.*):(\d+):(\d+)\)$/.exec(line);
+      const lines=split(stack,"\n");
+      for(let i=0;i<lines.length;i++){
+        const m=exec(/^\s*at (.*?) \((?:(?:unknown|eval) at )?(.*):(\d+):(\d+)\)$/,lines[i]);
         if(!m)continue;
-        callFrames.push({functionName:m[1],url:m[2].replace(/^(?:unknown|eval) at /,"")||url,
-          lineNumber:Math.max(0,+m[3]-1),columnNumber:Math.max(0,+m[4]-1)});
+        push(callFrames,{functionName:m[1],url:m[2]||url,
+          lineNumber:max(0,+m[3]-1),columnNumber:max(0,+m[4]-1)});
       }
       return complete({realm,type:"exception",exceptionDetails:{text,exception,
         lineNumber:callFrames[0]?.lineNumber||0,columnNumber:callFrames[0]?.columnNumber||0,stackTrace:{callFrames}}});
@@ -308,7 +352,7 @@
     };
     try{
       if(options.action==="script.disown"){
-        for(const handle of options.handles)remove(handles,handle);
+        for(let i=0;i<options.handles.length;i++)remove(handles,options.handles[i]);
         return complete({});
       }
       if(thrown)return error(value);
