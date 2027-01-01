@@ -193,6 +193,27 @@ pub(crate) fn build(
     }
 }
 
+/// Construct just one validated in-flow subtree. Use the same handling
+/// of anonymous boxes, inline owners and line shaping as a full build.
+pub(crate) fn append_block(
+    tree: &mut LayoutTree,
+    input: &crate::BuildInput<'_>,
+    parent: BoxId,
+    node: NodeId,
+    style: Arc<ComputedValues>,
+    shaped: Option<&mut ShapedCache>,
+) -> BoxId {
+    let mut builder = Builder {
+        tree,
+        dom: input.dom,
+        styles: input.styles,
+        shaped,
+    };
+    let id = builder.make_box(node, style, Some(parent));
+    builder.fill(id, node);
+    id
+}
+
 struct Builder<'a> {
     tree: &'a mut LayoutTree,
     dom: &'a Dom,
@@ -334,6 +355,25 @@ impl Builder<'_> {
             self.tree
                 .skipping
                 .insert(el, visibility == ContentVisibility::Auto);
+            return;
+        }
+        // A single text child needs neither a flow-item buffer nor
+        // anonymous block / table fixup.
+        if b.kind == BoxKind::Block
+            && matches!(
+                b.style.clone_display().inside(),
+                DisplayInside::Flow | DisplayInside::FlowRoot
+            )
+            && self.tree.generated.is_empty()
+            && let Some(text) = self.dom.first_child(el)
+            && self.dom.last_child(el) == Some(text)
+            && self.dom.node(text).as_text().is_some()
+            && self
+                .dom
+                .element(el)
+                .is_some_and(|e| e.shadow_root.is_none() && &*e.name.local != "slot")
+        {
+            self.make_inline_root(container, [InlineItem::Text(text)]);
             return;
         }
         let mut items = Vec::new();
@@ -832,8 +872,12 @@ impl Builder<'_> {
         children.push(anon);
     }
 
-    fn make_inline_root(&mut self, container: BoxId, items: Vec<InlineItem>) {
-        self.own_items(container, &items);
+    fn make_inline_root(
+        &mut self,
+        container: BoxId,
+        items: impl IntoIterator<Item = InlineItem> + AsRef<[InlineItem]>,
+    ) {
+        self.own_items(container, items.as_ref());
         let context = InlineContext::build(
             self.tree,
             self.dom,

@@ -156,6 +156,8 @@ impl PartialEq for Op {
     }
 }
 
+const MAX_SPAN_OPS: usize = 32;
+
 /// What an inline formatting context pushes to Parley, in order: equal
 /// records shape to equal layouts (the fonts do not change).
 #[derive(Clone)]
@@ -465,9 +467,8 @@ impl Ops {
                     || text_style(a, brush) == text_style(b, brush)))
     }
 
-    // Secondary reuse is deliberately limited to a single complete
-    // text run. Pseudo-elements, inline boxes, initial letters, ruby
-    // and layouts with additional brush owners take the normal path.
+    // The single-run shortcut can reuse the entire operation buffer.
+    // Mixed spans must first record all owners and style boundaries.
     fn plain_text(&self) -> Option<(Brush, Option<&Arc<ComputedValues>>)> {
         if self.annotated
             || self.shifts.is_some()
@@ -492,9 +493,28 @@ impl Ops {
         (!is_initial(brush) && brush != self.root.1).then_some((brush, style))
     }
 
+    /// Bound the record size and the cost of checking a brush map. A
+    /// short unannotated sequence of spans can be rebound even if every
+    /// DOM node was recreated. Match all operations before accepting it.
+    fn simple_spans(&self) -> bool {
+        !self.annotated
+            && self.shifts.is_none()
+            && self.clear_breaks.is_empty()
+            && self.emphasis_under.is_empty()
+            && !self.text.is_empty()
+            && self.text.len() <= 256
+            && self.text.is_ascii()
+            && self.items.len() <= MAX_SPAN_OPS
+            && !is_initial(self.root.1)
+            && self.items.iter().all(|op| match op {
+                Op::Span(_, brush, TextSource::Element) => !is_initial(*brush),
+                Op::Text(_) | Op::Pop | Op::Edge(..) => true,
+                _ => false,
+            })
+    }
+
     fn content_hash(&self) -> Option<u64> {
-        self.plain_text()?;
-        Some(Self::hash_text(&self.text))
+        (self.plain_text().is_some() || self.simple_spans()).then(|| Self::hash_text(&self.text))
     }
 
     fn hash_text(text: &str) -> u64 {
@@ -506,7 +526,7 @@ impl Ops {
     fn rebind(&self, next: &Self, layout: &mut parley::Layout<Brush>) -> bool {
         let (Some((old, style)), Some((new, next_style))) = (self.plain_text(), next.plain_text())
         else {
-            return false;
+            return self.rebind_spans(next, layout);
         };
         if self.text != next.text
             || self.break_language != next.break_language
@@ -522,6 +542,38 @@ impl Ops {
         self.update_brushes(layout, old, new, next.root.1)
     }
 
+    fn rebind_spans(&self, next: &Self, layout: &mut parley::Layout<Brush>) -> bool {
+        if !self.simple_spans()
+            || !next.simple_spans()
+            || self.text != next.text
+            || self.items.len() != next.items.len()
+            || self.break_language != next.break_language
+            || !Self::matches_style(&self.root.0, &next.root.0, self.root.1)
+        {
+            return false;
+        }
+        let mut owners = [(self.root.1, next.root.1); MAX_SPAN_OPS + 1];
+        let mut len = 1;
+        for (old, new) in self.items.iter().zip(&next.items) {
+            match (old, new) {
+                (Op::Span(a, x, _), Op::Span(b, y, _)) if Self::matches_style(a, b, *x) => {
+                    if owners[..len].iter().any(|(a, b)| (*a == *x) != (*b == *y)) {
+                        return false;
+                    }
+                    owners[len] = (*x, *y);
+                    len += 1;
+                }
+                // Edge widths are resolved again before line layout.
+                (Op::Edge(_, a), Op::Edge(_, b)) if a == b => {}
+                _ if old == new => {}
+                _ => return false,
+            }
+        }
+        Self::remap(layout, |b| {
+            owners[..len].iter().find(|(old, _)| *old == b).map(|p| p.1)
+        })
+    }
+
     fn update_brushes(
         &self,
         layout: &mut parley::Layout<Brush>,
@@ -529,15 +581,28 @@ impl Ops {
         new: Brush,
         root: Brush,
     ) -> bool {
-        let known = |b: Brush| b == old || b == self.root.1;
+        Self::remap(layout, |b| {
+            if b == old {
+                Some(new)
+            } else {
+                (b == self.root.1).then_some(root)
+            }
+        })
+    }
+
+    fn remap(layout: &mut parley::Layout<Brush>, owner: impl Fn(Brush) -> Option<Brush>) -> bool {
         if layout.styles().iter().any(|s| {
-            !known(s.brush)
-                || s.underline.as_ref().is_some_and(|d| !known(d.brush))
-                || s.strikethrough.as_ref().is_some_and(|d| !known(d.brush))
+            owner(s.brush).is_none()
+                || s.underline
+                    .as_ref()
+                    .is_some_and(|d| owner(d.brush).is_none())
+                || s.strikethrough
+                    .as_ref()
+                    .is_some_and(|d| owner(d.brush).is_none())
         }) {
             return false;
         }
-        layout.remap_brushes(|b| if *b == old { new } else { root });
+        layout.remap_brushes(|b| owner(*b).expect("checked brush"));
         true
     }
 
@@ -571,7 +636,16 @@ impl Ops {
     /// atomic boxes, in order.
     fn shape(&self, fonts: &mut Fonts, boxes: &[BoxId]) -> (parley::Layout<Brush>, String) {
         let Fonts { font_cx, layout_cx } = fonts;
-        let mut root = text_style(&self.root.0, self.root.1);
+        // A sole text node normally has exactly the block's style.
+        // Resolve it once, with the text brush. Preserve the full Ops
+        // record for ownership comparisons and later rebinding.
+        let (brush, items) = match self.plain_text() {
+            Some((brush, Some(style))) if Arc::ptr_eq(style, &self.root.0) => {
+                (brush, &self.items[1..2])
+            }
+            _ => (self.root.1, self.items.as_slice()),
+        };
+        let mut root = text_style(&self.root.0, brush);
         root.locale = self.break_language.and_then(|s| s.parse().ok());
         root.punctuation_placement = match self.break_language {
             Some("zh-Hant") => parley::PunctuationPlacement::Centered,
@@ -616,23 +690,35 @@ impl Ops {
         let mut modes = HashMap::new();
         let mut text_start = 0;
         let mut boxes = boxes.iter();
-        for op in &self.items {
+        let mut preceding_span = None;
+        for op in items {
             match op {
                 Op::Span(style, brush, source) => {
                     let space = policy(style);
                     if space != base {
                         modes.insert((brush.node, *source as u8), space);
                     }
-                    let mut span = text_style(style, *brush);
-                    span.brush = *brush;
-                    span.punctuation_placement = root.punctuation_placement;
-                    span.locale = root.locale;
-                    builder.push_tagged_span(span, *source as u8);
+                    // Consecutive opens (possibly separated by a margin
+                    // edge) use the current span's resolved font and
+                    // features when only the text owner differs.
+                    if preceding_span == Some((style.heap_ptr(), *source)) {
+                        builder.push_style_modification_span(&[StyleProperty::Brush(*brush)]);
+                    } else {
+                        let mut span = text_style(style, *brush);
+                        span.punctuation_placement = root.punctuation_placement;
+                        span.locale = root.locale;
+                        builder.push_tagged_span(span, *source as u8);
+                    }
+                    preceding_span = Some((style.heap_ptr(), *source));
                 }
                 Op::BrushSpan(brush) => {
+                    preceding_span = None;
                     builder.push_style_modification_span(&[StyleProperty::Brush(*brush)]);
                 }
-                Op::Pop => builder.pop_style_span(),
+                Op::Pop => {
+                    preceding_span = None;
+                    builder.pop_style_span();
+                }
                 Op::Text(end) => {
                     builder.push_text(&self.text[text_start..*end]);
                     text_start = *end;
@@ -701,6 +787,18 @@ impl ShapedCache {
             entries: Vec::with_capacity(count),
             heads: FxHashMap::with_capacity_and_hasher(count, Default::default()),
             by_text: FxHashMap::with_capacity_and_hasher(count, Default::default()),
+        }
+    }
+
+    /// Do not turn a long-lived page into a history of removed text.
+    /// Only small, fully laid-out records survive a removal-only edit.
+    pub(crate) fn remember(&mut self, from: BoxId, context: InlineContext) {
+        if self.entries.len() < 512
+            && context.line_inputs.is_some()
+            && context.boxes.is_empty()
+            && context.ops.simple_spans()
+        {
+            self.insert(from, context);
         }
     }
 
@@ -845,7 +943,7 @@ impl InlineContext {
         dom: &Dom,
         styles: &StyleEngine,
         container: BoxId,
-        items: Vec<InlineItem>,
+        items: impl IntoIterator<Item = InlineItem> + AsRef<[InlineItem]>,
         mut shaped: Option<&mut ShapedCache>,
     ) -> Self {
         let root_style = tree.boxes[container].style.clone();
@@ -859,7 +957,7 @@ impl InlineContext {
             .unwrap_or_else(|| dom.document());
         let first = styles.pseudo_style(root_node, catpaw_style::Pseudo::FirstLetter);
         if let Some(cache) = shaped.as_deref_mut()
-            && let [InlineItem::Text(node)] = items.as_slice()
+            && let [InlineItem::Text(node)] = items.as_ref()
             && first.is_none()
             && !tree.ruby.contains_key(node)
             && dom.parent_element(*node) == Some(root_node)
@@ -985,8 +1083,7 @@ impl InlineContext {
                 kept_lines: found.line_inputs.is_some(),
             };
         }
-        let fonts = tree.fonts.clone();
-        let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fonts = tree.fonts.lock().unwrap_or_else(|e| e.into_inner());
         let (layout, text) = ops.shape(&mut fonts, &boxes);
         Self {
             layout,

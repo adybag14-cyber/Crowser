@@ -26,6 +26,53 @@ use crate::{
     resolve_calc_value,
 };
 
+impl crate::LayoutBox {
+    /// A definite height on a text-only leaf does not affect its lines,
+    /// intrinsic content height or baselines. Seed just the final cache
+    /// entry for that height. The parent must still supply matching
+    /// constraints, including the same width and percentage bases.
+    pub(crate) fn update_size_cache(&mut self, previous: &ComputedValues) {
+        let mut old = std::mem::replace(&mut self.cache, taffy::Cache::new());
+        let Some(context) = &self.inline else { return };
+        let Some(mut input) = context.flow_input else {
+            return;
+        };
+        let before = previous.get_position();
+        let after = self.style.get_position();
+        if !self.children.is_empty()
+            || input.known_dimensions.height.is_none()
+            || before.width != after.width
+            || before.min_width != after.min_width
+            || before.max_width != after.max_width
+            || self.layout.padding.vertical_axis_sum() != 0.
+            || self.layout.border.vertical_axis_sum() != 0.
+        {
+            return;
+        }
+        let style = TaffyStyloStyle(&*self.style, Axes::Horizontal, false, None, None);
+        let Some(height) = style.size().height.into_option() else {
+            return;
+        };
+        if !style.min_size().height.is_auto()
+            || !style.max_size().height.is_auto()
+            || style.aspect_ratio().is_some()
+        {
+            return;
+        }
+        let Some(mut output) = old.get(&input) else {
+            return;
+        };
+        input.known_dimensions.height = Some(height);
+        output.size.height = height;
+        output.scrollable_overflow_rect.bottom = if context.text.is_empty() {
+            height
+        } else {
+            height.max(context.height)
+        };
+        self.cache.store(&input, output);
+    }
+}
+
 pub(crate) fn perform_layout(tree: &mut LayoutTree) {
     let Some(root) = tree.root else {
         return;

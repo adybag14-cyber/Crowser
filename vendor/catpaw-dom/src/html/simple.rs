@@ -35,15 +35,17 @@ fn space(c: char) -> bool {
     matches!(c, ' ' | '\n' | '\t' | '\x0c')
 }
 
-fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
-    if input.contains(['&', '\r', '\0']) {
+fn scan(mut input: &str) -> Option<(Vec<Item<'_>>, usize)> {
+    if input.bytes().any(|b| matches!(b, b'&' | b'\r' | 0)) {
         return None;
     }
     let mut items = Vec::new();
+    let mut nodes = 0;
     let mut open = Vec::new();
     while !input.is_empty() {
         let Some(tag) = input.strip_prefix('<') else {
             let end = input.find('<').unwrap_or(input.len());
+            nodes += 1;
             items.push(Item::Text(&input[..end]));
             input = &input[end..];
             continue;
@@ -103,9 +105,10 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
             input = tail;
         }
         open.push(name);
+        nodes += 1;
         items.push(Item::Start(name, attributes));
     }
-    open.is_empty().then_some(items)
+    open.is_empty().then_some((items, nodes))
 }
 
 pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<NodeId> {
@@ -114,7 +117,8 @@ pub(super) fn parse(dom: &mut Dom, source: &str, context: NodeId) -> Option<Node
     if !element.is_html() || !(name == "body" || grouping(name)) {
         return None;
     }
-    let items = scan(source)?;
+    let (items, nodes) = scan(source)?;
+    dom.reserve_nodes(nodes + 1);
     let root = dom.create_fragment(FragmentKind::Plain);
     let mut parent = root;
     for item in items {

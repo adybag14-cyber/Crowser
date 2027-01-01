@@ -11,8 +11,8 @@
 //! answer for the inputs the root had last time; if the root is asked for
 //! a layout with other inputs, the caches of the whole subtree are dropped
 //! and it is laid out afresh (see `LayoutTree::forget_carried_over`).
-//! In-flow blocks are never carried over by themselves, as floats around
-//! them may have moved.
+//! In-flow blocks can also be independent in a float-free flow. Simple
+//! child-list edits preserve those boxes in place (see `flow_blocks`).
 
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -153,18 +153,14 @@ pub(crate) fn count_reused(tree: &mut LayoutTree) {
             }
         }
     }
-    let roots: Vec<BoxId> = tree
-        .boxes
-        .iter()
-        .filter(|(_, b)| b.transplanted)
-        .map(|(id, _)| id)
-        .collect();
-    for root in roots {
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            reused.laid_out += 1;
-            stack.extend(tree.boxes[id].children.iter().copied());
-        }
+    let mut stack = Vec::new();
+    for (_, b) in tree.boxes.iter().filter(|(_, b)| b.transplanted) {
+        reused.laid_out += 1;
+        stack.extend(b.children.iter().copied());
+    }
+    while let Some(id) = stack.pop() {
+        reused.laid_out += 1;
+        stack.extend(tree.boxes[id].children.iter().copied());
     }
     tree.reused = reused;
 }
@@ -285,10 +281,7 @@ impl Reuse {
                         child_box.positioning,
                         Positioning::Static | Positioning::Relative
                     );
-                stack.push((
-                    child,
-                    lays_out_children_alone || positioned || block_child,
-                ));
+                stack.push((child, lays_out_children_alone || positioned || block_child));
             }
         }
     }

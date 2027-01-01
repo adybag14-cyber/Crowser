@@ -8,6 +8,7 @@
 //! nothing a selector or the cascade reads (an attribute set to the value
 //! it had, bookkeeping) restyles nothing.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use catpaw_dom::{Attr, Change, Dom, NodeId, NodeKind};
@@ -24,6 +25,15 @@ use style_dom::ElementState;
 use crate::engine::{StyleEngine, element_state};
 use crate::node::CatNode;
 use crate::table::StyleTable;
+
+/// Invalidate a parent's structural selectors once against the final tree.
+/// Only edge selectors need the identities of individual incoming children.
+#[derive(Default)]
+struct ChildEdits {
+    needs_traversal: bool,
+    elements_changed: bool,
+    incoming: Vec<NodeId>,
+}
 
 /// What refreshing a slot found changed.
 #[derive(Default)]
@@ -123,38 +133,80 @@ impl StyleEngine {
                 // Track connected styled nodes removed during this batch so
                 // a DOM detach+reinsert under the same parent (insertBefore /
                 // appendChild move) keeps its computed style data.
-                let mut removed_from: std::collections::HashMap<NodeId, NodeId> =
-                    std::collections::HashMap::new();
+                let mut removed_from = HashMap::new();
+                let mut parents = HashMap::<NodeId, ChildEdits>::new();
                 for &change in changes {
                     match change {
                         Change::Removed { parent, node } => {
-                            if dom.contains(node)
-                                && dom.is_connected(node)
-                                && self
-                                    .table
-                                    .slot(node)
-                                    .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
-                            {
+                            if dom.contains(node) && !dom.is_connected(node) {
+                                for id in dom.shadow_including_tree(node) {
+                                    self.table.remove(id);
+                                }
+                            } else if self.table.contains(node) {
                                 removed_from.entry(node).or_insert(parent);
                             }
-                            self.removed(dom, parent, node);
+                            parents.entry(parent).or_default().elements_changed |=
+                                !dom.contains(node) || dom.is_element(node);
                         }
-                        Change::Inserted { parent, node } => {
-                            if removed_from.get(&node) == Some(&parent)
-                                && dom.contains(node)
-                                && dom.parent(node) == Some(parent)
+                        Change::Inserted { parent, node } | Change::Moved { parent, node } => {
+                            // A fragment may have held this subtree on its way
+                            // to the document. Only its final parent needs it.
+                            if !dom.contains(node)
+                                || dom.parent(node) != Some(parent)
+                                || !dom.is_connected(node)
+                            {
+                                continue;
+                            }
+                            // All previously connected elements have a slot,
+                            // including display:none descendants. If the
+                            // parent itself is new, its pending insertion
+                            // will visit this entire final subtree.
+                            if dom.is_element(parent) && !self.table.contains(parent) {
+                                continue;
+                            }
+                            let edits = parents.entry(parent).or_default();
+                            if !dom.is_element(node) {
+                                continue;
+                            }
+                            edits.elements_changed = true;
+                            let moved = matches!(change, Change::Moved { .. })
+                                || removed_from.get(&node) == Some(&parent);
+                            let keep = moved
                                 && self
                                     .table
                                     .slot(node)
-                                    .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
-                            {
-                                self.moved(dom, parent, node);
-                            } else {
-                                self.inserted(dom, parent, node);
+                                    .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst));
+                            if !keep {
+                                self.refresh_inserted(dom, node);
+                                edits.needs_traversal = true;
+                            }
+                            if self.table.slot(parent).is_some_and(|slot| {
+                                slot.selector_flags
+                                    .get()
+                                    .contains(ElementSelectorFlags::HAS_EDGE_CHILD_SELECTOR)
+                            }) {
+                                edits.incoming.push(node);
                             }
                         }
-                        other => self.apply(dom, other),
+                        // Attribute writes while constructing a detached
+                        // element precede the insertion that creates its
+                        // slot. That insertion reads the final attributes.
+                        Change::Data(node)
+                            if dom.contains(node)
+                                && dom.is_element(node)
+                                && !self.table.contains(node) => {}
+                        Change::Data(node) => self.data_changed(dom, node),
+                        Change::Freed(id) => self.table.remove(id),
                     }
+                }
+                // Removing the last container need not trigger a style
+                // traversal. Retire its query state along with its slot.
+                if !parents.is_empty() {
+                    self.size_containers
+                        .retain(|&id| dom.contains(id) && dom.is_connected(id));
+                }
+                for (parent, edits) in parents {
+                    self.children_changed(dom, parent, edits);
                 }
             }
             None => self.refresh_all(dom),
@@ -180,16 +232,6 @@ impl StyleEngine {
         }
     }
 
-    fn apply(&mut self, dom: &Dom, change: Change) {
-        match change {
-            Change::Inserted { parent, node } => self.inserted(dom, parent, node),
-            Change::Removed { parent, node } => self.removed(dom, parent, node),
-            Change::Moved { parent, node } => self.moved(dom, parent, node),
-            Change::Data(node) => self.data_changed(dom, node),
-            Change::Freed(id) => self.table.remove(id),
-        }
-    }
-
     /// Brings an element's slot up to date with its attributes and state,
     /// and says what changed.
     fn refresh_slot(&mut self, dom: &Dom, id: NodeId) -> SlotChange {
@@ -199,13 +241,13 @@ impl StyleEngine {
         let state = element_state(dom, id);
         let url_data = &self.url_data;
         let quirks = self.quirks_mode;
-        let lock = self.table.lock().clone();
-        let (slot, _) = self.table.ensure(id);
+        let (slot, lock) = self.table.ensure_with_lock(id);
         let mut change = SlotChange::default();
         if slot.state != state {
             change.state = Some(std::mem::replace(&mut slot.state, state));
         }
-        if slot.attrs.as_slice() != el.attrs.as_slice() || matches!(&*el.name.local, "td" | "th") {
+        let attrs_changed = slot.attrs.as_slice() != el.attrs.as_slice();
+        if attrs_changed || matches!(&*el.name.local, "td" | "th") {
             let css = crate::hints::declarations(dom, id);
             if slot.hint.as_ref().map(|x| x.0.as_str()).unwrap_or_default() != css {
                 change.hints = true;
@@ -219,9 +261,7 @@ impl StyleEngine {
             }
         }
         let style = el.attr("style").filter(|_| dom.inline_style_allowed(id));
-        if slot.attrs.as_slice() != el.attrs.as_slice()
-            || slot.style_attribute.is_some() != style.is_some()
-        {
+        if attrs_changed || slot.style_attribute.is_some() != style.is_some() {
             if attr_of(&slot.attrs, "style") != style
                 || slot.style_attribute.is_some() != style.is_some()
             {
@@ -256,63 +296,22 @@ impl StyleEngine {
         change
     }
 
-    /// `node` came into `parent`: its elements get fresh slots and no
-    /// style (they are styled from scratch), and what its coming affects
-    /// around it is restyled.
-    fn inserted(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
-        if !dom.contains(node) || !dom.is_connected(node) {
-            return;
-        }
+    /// A new or reparented subtree inherits from its final parent.
+    fn refresh_inserted(&mut self, dom: &Dom, node: NodeId) {
         for id in dom.shadow_including_tree(node) {
             if !dom.is_element(id) {
                 continue;
             }
             self.refresh_slot(dom, id);
-            if let Some(slot) = self.table.slot_mut(id) {
+            if let Some(slot) = self.table.slot_mut(id)
+                && *slot.has_data.get_mut()
+            {
                 slot.clear_data();
             }
             if let Some(shadow) = dom.element(id).and_then(|e| e.shadow_root) {
                 self.known_shadows.insert(shadow);
             }
         }
-        // Where it went since is logged too.
-        if dom.parent(node) == Some(parent) {
-            self.children_changed(dom, parent, node, true);
-        }
-    }
-
-    /// `node` moved to a new position within the same `parent`: its
-    /// ancestor chain and inherited styles did not change, so keep its
-    /// existing style data when already styled and only invalidate what
-    /// sibling/edge/relative/direction rules depend on.
-    fn moved(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
-        if !dom.contains(node) || !dom.is_connected(node) {
-            return;
-        }
-        if dom.parent(node) != Some(parent) {
-            return;
-        }
-        if dom.is_element(node)
-            && !self
-                .table
-                .slot(node)
-                .is_some_and(|slot| slot.has_data.load(Ordering::SeqCst))
-        {
-            self.inserted(dom, parent, node);
-            return;
-        }
-        self.children_changed(dom, parent, node, true);
-    }
-
-    /// `node` left `parent`: it keeps no style (unless it came back, which
-    /// the journal says later), and what its going affects is restyled.
-    fn removed(&mut self, dom: &Dom, parent: NodeId, node: NodeId) {
-        if dom.contains(node) && !dom.is_connected(node) {
-            for id in dom.shadow_including_tree(node) {
-                self.table.remove(id);
-            }
-        }
-        self.children_changed(dom, parent, node, false);
     }
 
     /// A child came into or left `parent`. New children have no style, so
@@ -320,7 +319,7 @@ impl StyleEngine {
     /// matching `:empty`, and its other children `:first-child`,
     /// `:nth-child()` or a sibling combinator, as the selector flags left
     /// by matching say.
-    fn children_changed(&mut self, dom: &Dom, parent: NodeId, child: NodeId, inserted: bool) {
+    fn children_changed(&mut self, dom: &Dom, parent: NodeId, edits: ChildEdits) {
         self.relative_changed(dom, parent);
         self.direction_changed(dom, parent);
         if !self.styled || !dom.contains(parent) {
@@ -340,7 +339,7 @@ impl StyleEngine {
             // The root element came or went (or something else at the top
             // whose kind is gone with it): start over.
             NodeKind::Document(_) if parent == dom.document() => {
-                if !dom.contains(child) || dom.is_element(child) {
+                if edits.elements_changed {
                     self.invalidate();
                 }
                 return;
@@ -372,11 +371,18 @@ impl StyleEngine {
             return;
         }
         let flags = slot.selector_flags.get();
-        self.pending = true;
-        mark_dirty(dom, &self.table, parent);
+        // Removal and same-parent moves need no traversal of clean
+        // siblings. Structural dependencies below set their own hints.
+        if edits.needs_traversal {
+            self.pending = true;
+            mark_dirty(dom, &self.table, parent);
+        }
         if flags.contains(ElementSelectorFlags::HAS_EMPTY_SELECTOR) {
             self.restyle_subtree(dom, parent);
             self.restyle_later_siblings(dom, parent);
+        }
+        if !edits.elements_changed {
+            return;
         }
         if flags.contains(ElementSelectorFlags::MAY_HAVE_TREE_COUNTING_FUNCTION)
             && !self.animations.sets.read().is_empty()
@@ -388,8 +394,7 @@ impl StyleEngine {
             | ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF
             | ElementSelectorFlags::MAY_HAVE_TREE_COUNTING_FUNCTION;
         if flags.intersects(all) {
-            let children: Vec<NodeId> = dom.child_elements(parent).collect();
-            for el in children {
+            for el in dom.child_elements(parent) {
                 self.restyle_subtree(dom, el);
             }
         } else if flags.contains(ElementSelectorFlags::HAS_EDGE_CHILD_SELECTOR) {
@@ -399,7 +404,7 @@ impl StyleEngine {
                 dom.child_elements(parent).next(),
                 dom.child_elements(parent).last(),
             ];
-            if inserted && dom.parent(child) == Some(parent) {
+            for child in edits.incoming {
                 let element_sibling = |mut next: Option<NodeId>, forward: bool| {
                     while let Some(n) = next {
                         if dom.is_element(n) {

@@ -150,8 +150,20 @@ impl StyleTable {
     /// Ensure the element has one dense record. A recycled DOM index
     /// can have a newer generation if the change journal rolled over.
     pub fn ensure(&mut self, id: NodeId) -> (&mut StyleSlot, bool) {
+        let (index, fresh) = self.ensure_index(id);
+        (&mut self.slots[index].1, fresh)
+    }
+
+    /// Borrow the lock alongside the slot so ordinary elements need no
+    /// reference counting on the shared stylesheet lock.
+    pub(crate) fn ensure_with_lock(&mut self, id: NodeId) -> (&mut StyleSlot, &SharedRwLock) {
+        let (index, _) = self.ensure_index(id);
+        (&mut self.slots[index].1, &self.lock)
+    }
+
+    fn ensure_index(&mut self, id: NodeId) -> (usize, bool) {
         if let Some(&pos) = self.indices.get(id) {
-            return (&mut self.slots[pos as usize].1, false);
+            return (pos as usize, false);
         }
         let pos = self.slots.len();
         self.indices.insert(id, pos as u32);
@@ -162,8 +174,7 @@ impl StyleTable {
                 .retain(|(key, _)| self.indices.contains_key(*key));
             self.reindex();
         }
-        let pos = self.indices[id] as usize;
-        (&mut self.slots[pos].1, true)
+        (self.indices[id] as usize, true)
     }
 
     fn reindex(&mut self) {
