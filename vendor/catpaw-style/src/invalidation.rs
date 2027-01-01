@@ -26,6 +26,12 @@ use crate::engine::{StyleEngine, element_state};
 use crate::node::CatNode;
 use crate::table::StyleTable;
 
+/// No descendant element can contribute metadata or need a style slot.
+fn text_leaf(dom: &Dom, node: NodeId) -> bool {
+    dom.first_child(node)
+        .is_none_or(|child| dom.last_child(node) == Some(child) && dom.node(child).is_text())
+}
+
 /// Invalidate a parent's structural selectors once against the final tree.
 /// Only edge selectors need the identities of individual incoming children.
 #[derive(Default)]
@@ -108,18 +114,23 @@ impl StyleEngine {
         }
         self.resolved.clear();
         let journal = self.synced.and_then(|synced| dom.changes_since(synced));
-        let check_metadata = journal.is_none_or(|changes| {
-            changes.iter().any(|change| match *change {
-                Change::Data(id) => dom.contains(id) && dom.is_html_element(id, "meta"),
-                Change::Inserted { node, .. }
-                | Change::Removed { node, .. }
-                | Change::Moved { node, .. } => {
-                    !dom.contains(node)
-                        || dom.traverse(node).any(|id| dom.is_html_element(id, "meta"))
-                }
-                Change::Freed(_) => true,
-            })
-        });
+        let check_metadata = dom.has_meta()
+            && journal.is_none_or(|changes| {
+                changes.iter().any(|change| match *change {
+                    Change::Data(id) => dom.contains(id) && dom.is_html_element(id, "meta"),
+                    Change::Inserted { node, .. }
+                    | Change::Removed { node, .. }
+                    | Change::Moved { node, .. } => {
+                        !dom.contains(node)
+                            || dom.is_html_element(node, "meta")
+                            || (!text_leaf(dom, node)
+                                && dom
+                                    .descendants(node)
+                                    .any(|id| dom.is_html_element(id, "meta")))
+                    }
+                    Change::Freed(_) => true,
+                })
+            });
         if check_metadata {
             let prefer_dark = self.stylist.device().color_scheme()
                 == style::queries::values::PrefersColorScheme::Dark;
@@ -139,9 +150,13 @@ impl StyleEngine {
                     match change {
                         Change::Removed { parent, node } => {
                             if dom.contains(node) && !dom.is_connected(node) {
-                                for id in dom.shadow_including_tree(node) {
-                                    if dom.is_element(id) {
-                                        self.table.remove(id);
+                                if !dom.has_shadow_roots() && text_leaf(dom, node) {
+                                    self.table.remove(node);
+                                } else {
+                                    for id in dom.shadow_including_tree(node) {
+                                        if dom.is_element(id) {
+                                            self.table.remove(id);
+                                        }
                                     }
                                 }
                             } else if self.table.contains(node) {
@@ -314,6 +329,30 @@ impl StyleEngine {
 
     /// A new or reparented subtree inherits from its final parent.
     fn refresh_inserted(&mut self, dom: &Dom, node: NodeId) {
+        // Most generated lists consist entirely of new text leaves.
+        // Their class and data attributes produce neither inline declarations
+        // nor presentation hints. Preserve a full snapshot for future changes.
+        if !dom.has_shadow_roots()
+            && let Some(el) = dom.element(node)
+            && el.is_html()
+            && matches!(
+                &*el.name.local,
+                "div" | "span" | "section" | "article" | "main"
+            )
+            && text_leaf(dom, node)
+            && el.attrs.iter().all(|a| {
+                a.name.ns.is_empty()
+                    && a.name.prefix.is_none()
+                    && (&*a.name.local == "class" || a.name.local.starts_with("data-"))
+            })
+        {
+            let (slot, fresh) = self.table.ensure(node);
+            if fresh {
+                slot.state = element_state(dom, node);
+                slot.attrs = el.attrs.to_vec();
+                return;
+            }
+        }
         for id in dom.shadow_including_tree(node) {
             if !dom.is_element(id) {
                 continue;

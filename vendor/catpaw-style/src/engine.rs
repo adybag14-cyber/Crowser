@@ -181,6 +181,7 @@ pub struct StyleEngine {
     /// The author stylesheets in cascade order, each with the key it was
     /// set under.
     author_sheets: Vec<(u64, DocumentStyleSheet)>,
+    simple_sheets: bool,
     /// Styles resolved on demand, until the document next changes.
     pub(crate) resolved: UndisplayedStyleCache,
     /// The arena version the slots reflect, once they were made.
@@ -324,6 +325,7 @@ impl StyleEngine {
             url_data,
             quirks_mode: QuirksMode::NoQuirks,
             author_sheets: Vec::new(),
+            simple_sheets: true,
             shadow_sheets: HashMap::new(),
             shadow_parsed: HashMap::new(),
             shadow_rules: HashMap::new(),
@@ -411,6 +413,7 @@ impl StyleEngine {
     /// Relative URLs in imported declarations use their own sheet's
     /// final response URL, even if the document has a different base.
     pub fn add_author_stylesheet_at(&mut self, css: &str, base: &Url) {
+        self.simple_sheets &= sibling_invariant(css);
         let data = UrlExtraData(Arc::new(base.clone()));
         let sheet = make_stylesheet(
             css,
@@ -467,6 +470,8 @@ impl StyleEngine {
         }
         let lock = self.table.lock().clone();
         let guard = lock.read();
+        self.simple_sheets =
+            roots.is_empty() && sheets.iter().all(|(_, css)| sibling_invariant(css));
         let stays = |key: &u64| sheets.iter().any(|(k, _)| k == key);
         // The sheets that stay, in their old order and in their new one.
         let kept_before: Vec<u64> = self
@@ -1076,6 +1081,14 @@ impl StyleEngine {
     /// style data is styled, the others as their restyle hints, snapshots
     /// and dirty bits say. Returns the elements whose style changed.
     fn traverse(&mut self, dom: &Dom, root: NodeId) -> TraversalResult {
+        let share = self.simple_sheets
+            && self.quirks_mode == QuirksMode::NoQuirks
+            && dom.quirks_mode() == catpaw_dom::QuirksMode::NoQuirks
+            && !dom.document_data().is_xml
+            && !dom.has_shadow_roots()
+            && !self.has_effect_sets()
+            && self.size_containers.is_empty()
+            && !self.refresh_keyframes;
         let traversal_flags = if std::mem::take(&mut self.refresh_keyframes) {
             TraversalFlags::ForCSSRuleChanges
         } else {
@@ -1119,6 +1132,7 @@ impl StyleEngine {
             if token.should_traverse() {
                 let traversal = RecalcStyle {
                     context,
+                    siblings: share.then(Mutex::default),
                     result: Mutex::default(),
                 };
                 style::driver::traverse_dom(&traversal, token, None);
@@ -1523,10 +1537,63 @@ struct TraversalResult {
     containers: Vec<NodeId>,
 }
 
+/// A deliberately narrow positive grammar for author sheets. No escapes,
+/// comments, at-rules, nesting, attributes, pseudo-classes, sibling selectors
+/// or functions (including attr(), var() and sibling-index()). Unknown syntax
+/// uses Stylo's normal selector revalidation and sharing cache.
+fn sibling_invariant(mut css: &str) -> bool {
+    while !css.trim().is_empty() {
+        let Some((selector, rest)) = css.split_once('{') else {
+            return false;
+        };
+        let Some((declarations, tail)) = rest.split_once('}') else {
+            return false;
+        };
+        if !selector.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b".#-_*>, ".contains(&b)
+        }) {
+            return false;
+        }
+        for decl in declarations
+            .split(';')
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            let Some((property, value)) = decl.split_once(':') else {
+                return false;
+            };
+            if !matches!(
+                property.trim(),
+                "display"
+                    | "position"
+                    | "box-sizing"
+                    | "width"
+                    | "height"
+                    | "margin"
+                    | "padding"
+                    | "font"
+                    | "font-size"
+                    | "line-height"
+                    | "color"
+                    | "background-color"
+            ) || !value.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b".#-%/,".contains(&b)
+            }) {
+                return false;
+            }
+        }
+        css = tail;
+    }
+    true
+}
+
 /// The traversal: style each element in pre-order.
 struct RecalcStyle<'a> {
     context: SharedStyleContext<'a>,
     result: Mutex<TraversalResult>,
+    // Entries live only for this traversal. The exact same parent implies
+    // the same inherited values and the same ancestor selector matches.
+    siblings: Option<Mutex<[Option<CatNode>; 4]>>,
 }
 
 #[allow(unsafe_code)]
@@ -1540,7 +1607,27 @@ impl DomTraversal<CatNode> for RecalcStyle<'_> {
         if let Some(el) = node.as_element() {
             // SAFETY: the traversal has exclusive access to the style table.
             let mut data = unsafe { style::dom::TElement::ensure_data(&el) };
-            recalc_style_at(self, context, el, &mut data, note_child);
+            let candidates = self
+                .siblings
+                .as_ref()
+                .filter(|_| !data.has_styles() && el.shareable_leaf());
+            let shared = candidates.and_then(|cache| {
+                let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+                entries
+                    .iter()
+                    .flatten()
+                    .find_map(|&other| el.shared_style(other))
+            });
+            if let Some(styles) = shared {
+                data.styles = styles;
+            } else {
+                recalc_style_at(self, context, el, &mut data, note_child);
+                if let Some(cache) = candidates {
+                    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    entries.rotate_right(1);
+                    entries[0] = Some(el);
+                }
+            }
             // There is no layout pass to consume the damage: it is noted
             // here and cleared, so that the next traversal does not visit
             // the element for it.
@@ -2146,6 +2233,49 @@ mod tests {
         }
         // Only reordered sheets restyle from scratch.
         assert!(full_restyles < 60, "{full_restyles} restyles from scratch");
+    }
+
+    #[test]
+    fn sibling_sharing_matches_an_independent_cascade_after_edits() {
+        let css = ".row {display:block;height:18px} main > .even {color:blue}";
+        assert!(sibling_invariant(css));
+        for selector in [
+            ".row:first-child",
+            ".row:last-child",
+            ".row:only-child",
+            ".row:nth-child(2n)",
+            ".row + .row",
+            ".row ~ .row",
+            "[data-i]",
+            ".row:hover",
+            ".row:has(b)",
+            ".row::before",
+        ] {
+            assert!(!sibling_invariant(&format!("{selector} {{ color:red }}")));
+        }
+        let mut dom = parse_html(
+            "<!doctype html><main id=list><div class=row data-i=1>A</div><div class=row data-i=2>B</div><div class='row even'>C</div></main>",
+            &Default::default(),
+        ).dom;
+        let list = find(&dom, "list");
+        let a = dom.first_child(list).unwrap();
+        let b = dom.next_sibling(a).unwrap();
+        let mut engine = fresh_engine_with(&dom, &[(1, css)]);
+        assert!(Arc::ptr_eq(
+            &engine.primary_style(a).unwrap(),
+            &engine.primary_style(b).unwrap()
+        ));
+        for (name, value) in [
+            ("class", "row even"),
+            ("data-i", "updated"),
+            ("style", "height:30px"),
+        ] {
+            toggle(&mut dom, b, name, value);
+            engine.restyle(&dom);
+            // A comment disables the shortcut without changing the CSS.
+            let reference = fresh_engine_with(&dom, &[(2, &format!("/* full */ {css}"))]);
+            assert_eq!(styles_of(&engine, &dom), styles_of(&reference, &dom));
+        }
     }
 
     #[test]

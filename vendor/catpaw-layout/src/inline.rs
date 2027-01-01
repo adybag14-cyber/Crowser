@@ -784,6 +784,20 @@ pub(crate) struct ShapedCache {
     compatible: Option<(Arc<ComputedValues>, Arc<ComputedValues>)>,
 }
 
+// The shaping cache stores collapsed text. Both ends must be trimmed,
+// with at most one ordinary space between printable ASCII runs.
+fn simple_ascii(text: &str) -> bool {
+    let mut space = true;
+    for b in text.bytes() {
+        match b {
+            b'!'..=b'~' => space = false,
+            b' ' if !space => space = true,
+            _ => return false,
+        }
+    }
+    !space
+}
+
 impl ShapedCache {
     pub(crate) fn with_capacity(count: usize) -> Self {
         Self {
@@ -853,10 +867,7 @@ impl ShapedCache {
         if self.by_text.is_empty()
             || text.is_empty()
             || !root.clone_text_transform().is_empty()
-            || text.starts_with(' ')
-            || text.ends_with(' ')
-            || !text.bytes().all(|b| (b' '..=b'~').contains(&b))
-            || text.contains("  ")
+            || !simple_ascii(text)
             || !matches!(
                 root.get_inherited_text().text_emphasis_style,
                 style::values::computed::TextEmphasisStyle::None

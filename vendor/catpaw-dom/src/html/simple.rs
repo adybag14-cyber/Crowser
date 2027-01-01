@@ -55,6 +55,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
     let mut open = [""; MAX_DEPTH];
     let mut depth = 0usize;
     let mut active = 0;
+    let mut formatted = [false; MAX_DEPTH];
     while !input.is_empty() {
         let Some(tag) = input.strip_prefix('<') else {
             let end = input.find('<').unwrap_or(input.len());
@@ -69,7 +70,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
                 .strip_prefix(name)?
                 .trim_start_matches(space)
                 .strip_prefix('>')?;
-            active -= usize::from(formatting(name));
+            active -= usize::from(formatted[depth]);
             continue;
         }
         let end = tag
@@ -79,7 +80,8 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
         // Formatting elements always close at the top of the stack.
         // Keep blocks out of their scope and never exceed the tree
         // builder's limit of three identical active formatting entries.
-        if formatting(name) {
+        let format = formatting(name);
+        if format {
             active += 1;
             if active > 3 {
                 return None;
@@ -135,6 +137,7 @@ fn scan(mut input: &str) -> Option<Vec<Item<'_>>> {
         }
         items.push(Item::Start(depth, name, attributes));
         open[depth] = name;
+        formatted[depth] = format;
         depth += 1;
     }
     (depth == 0).then_some(items)
@@ -177,10 +180,14 @@ impl PlainFragment<'_> {
         for item in self.0 {
             let (depth, child) = match item {
                 Item::Start(depth, local, attrs) => {
-                    let mut data = ElementData::new(
-                        QualName::new(None, ns!(html), LocalName::from(local)),
-                        attrs,
-                    );
+                    let name = match local {
+                        "div" => markup5ever::local_name!("div"),
+                        "span" => markup5ever::local_name!("span"),
+                        "b" => markup5ever::local_name!("b"),
+                        "i" => markup5ever::local_name!("i"),
+                        _ => LocalName::from(local),
+                    };
+                    let mut data = ElementData::new(QualName::new(None, ns!(html), name), attrs);
                     data.script_force_async = false;
                     let child = dom.create_plain(NodeKind::Element(data));
                     parents[depth + 1] = child;
