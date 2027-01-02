@@ -13,7 +13,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 
-from dashboard_collect import HARNESS
+from dashboard_collect import HARNESS, verify_blood
 from dashboard_inputs import KINDS, PIN, RUN
 
 HERE = Path(__file__).parent
@@ -33,8 +33,8 @@ def load_report(folder):
     report = json.loads((folder / "comparison.json").read_bytes())
     require(report["run"] == RUN and set(report["groups"]) == set(KINDS),
             "A complete seven-group comparison is required")
-    require(report["versions"]["chrome"] == "159.0.8154.112" and
-            report["versions"]["blood"] == "0.1.12", "Wrong reference versions")
+    require(report["versions"]["chrome"] == "159.0.8154.112", "Wrong Chrome version")
+    verify_blood(report["versions"]["blood"], report["binaries"]["blood"])
     require(report["total"]["ids"] == 130328 and
             report["total"]["chrome_reported"] == 2286038, "Unexpected inventory size")
     return report
@@ -88,11 +88,15 @@ def outcomes(folder, report, states):
     return rows
 
 
-def inventory(before, after):
+def inventory(before, after, change_control=False):
     old, current = map(load_report, (before, after))
-    require(old["selection"] == current["selection"] and
-            old["binaries"]["blood"] == current["binaries"]["blood"],
-            "Mismatched reference runs")
+    require(old["selection"] == current["selection"], "Different URL selection")
+    if change_control:
+        require(old["versions"]["blood"] != current["versions"]["blood"],
+                "Use this option only for different Blood versions")
+    else:
+        require(old["binaries"]["blood"] == current["binaries"]["blood"],
+                "Mismatched Blood references")
     states = []
     previous = outcomes(before, old, states)
     latest = outcomes(after, current, states)
@@ -100,7 +104,10 @@ def inventory(before, after):
     data = []
     for key, row in latest.items():
         prior = previous[key]
-        require(row[:3] == prior[:3] and row[10:] == prior[10:],
+        # Only columns of earlier Crowser are appended to the new three-way
+        # table. The pinned Chrome reference must always match byte for byte.
+        fixed = 17 if change_control else 10
+        require(row[:3] == prior[:3] and row[fixed:] == prior[fixed:],
                 f"Reference changed at {key}")
         # Four blocks of seven fields. Indexes are also documented in the viewer.
         data.append(row + prior[3:10])
@@ -186,8 +193,10 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--subtests", action="store_true", help="Index a local subtests.jsonl.gz")
     parser.add_argument("--embed-names", action="store_true", help="Also bundle the named archive in the page")
+    parser.add_argument("--changed-blood",action="store_true",
+                        help="Use only the new Blood build in the viewer while comparing Crowser versions")
     args = parser.parse_args()
-    data = inventory(args.earlier, args.current)
+    data = inventory(args.earlier, args.current, args.changed_blood)
     names = attach_names(data, args.current, args.embed_names) if args.subtests or args.embed_names else ""
     render(data, args.output or args.current / "explorer.html", args.check, names)
 

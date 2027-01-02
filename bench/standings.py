@@ -128,6 +128,7 @@ def performance(v):
 def full_standings(version):
     """Check every URL and the released named-result archive before reporting."""
     from framework_goals import verified, rows
+    from current_controls import control_version
     from tree_memory import values
     from memory_report import LISTS, APPS
 
@@ -148,6 +149,9 @@ def full_standings(version):
             summary(report, audit) != (folder/"SUBTESTS.md").read_bytes()):
         raise ValueError("Changed named results")
     data = verified((ROOT/"js"/version/"current").resolve())
+    blood = control_version(data[0]["browsers"])
+    if blood != report["versions"]["blood"]:
+        raise ValueError("Blood version differs between applications and WPT")
     for browser in ("crowser", "blood"):
         if data[0]["browsers"][browser]["sha256"] != report["binaries"][browser]:
             raise ValueError(f"{browser} differs between WPT and application checks")
@@ -165,7 +169,7 @@ def full_standings(version):
     for title, count, suffix in (("Named checks","chrome_reported","_passes_on_set"),
                                  ("Complete URLs","ids","")):
         lines += [f"### {title}", "",
-                  "| Group | Total | Crowser | Blood 0.1.12 | Chrome 159 |",
+                  f"| Group | Total | Crowser | Blood {blood} | Chrome 159 |",
                   "| --- | ---: | ---: | ---: | ---: |"]
         for label, result in [(NAMES[k], report["groups"][k]) for k in KINDS]+[("Total", total)]:
             if result[count]:
@@ -184,7 +188,7 @@ def full_standings(version):
         f"The [three-browser trials](js/{version}/current/README.md) used local Chrome 151. "
         "The WebGL fallback expected by one application can fail when a browser provides WebGL. "
         "Times include protocol handling. A faster verdict requires the paired 95% interval to favor Crowser.", "",
-        "| Measurement | Crowser | Blood 0.1.12 | Chrome 151 |", "| --- | ---: | ---: | ---: |",
+        f"| Measurement | Crowser | Blood {blood} | Chrome 151 |", "| --- | ---: | ---: | ---: |",
         "| Application checks passed | "+" | ".join(f"{data[2][k]} / 92" for k in ENGINES)+" |", "",
         "| Measurement | Compared with | Faster | Slower | Inconclusive |",
         "| --- | --- | ---: | ---: | ---: |"]
@@ -199,9 +203,14 @@ def full_standings(version):
     lines += ["", "## Final process-tree memory", "",
               f"Median [proportional set size](js/{version}/current/PROCESS-MEMORY.md) in MiB "
               "across three fresh processes per workload and browser. Lower values use less memory.", "",
-              "| Task | Crowser | Blood 0.1.12 | Chrome 151 |", "| --- | ---: | ---: | ---: |"]
+              f"| Task | Crowser | Blood {blood} | Chrome 151 |", "| --- | ---: | ---: | ---: |"]
     for task in LISTS+APPS:
         lines.append(f"| {task} | "+" | ".join(f"{values(data[3][k],task)[2]:.2f}" for k in ENGINES)+" |")
+    if (folder / "CHANGES.md").is_file():
+        lines += ["", f"[URL and named gains and losses](wpt/{version}/CHANGES.md) · "
+                  f"[Encoding sensitivity](wpt/{version}/ENCODING.md) · "
+                  f"[CLI and HTTP](dev/{version}-cli-http.md) · "
+                  f"[Release memory comparison](js/{version}/MEMORY.md)"]
     lines += ["",f"[Paired releases](js/{version}/PAIRED.md) · "
               f"[Other paired actions](js/{version}/PAIRED-INTERACTIONS.md) · "
               "[Earlier benchmark history](0.3.1-dev.16.md)", "",

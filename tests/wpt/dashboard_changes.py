@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sqlite3
 
+from dashboard_collect import verify_blood
 from dashboard_compare import (NAMES, KINDS, RUN, HASHES, complete, decode, get_local, inventory,
                                local, named, observed)
 
@@ -66,8 +67,9 @@ def compare(lab, earlier, later, kinds=KINDS):
                 not selected <= set(report["groups"]) <= set(KINDS)):
             raise ValueError("Both reports must contain every requested group of the pinned run")
         versions[engine] = report["versions"]["crowser"]
-        if report["versions"]["chrome"] != "159.0.8154.112" or report["versions"]["blood"] != "0.1.12":
-            raise ValueError("Different control versions")
+        if report["versions"]["chrome"] != "159.0.8154.112":
+            raise ValueError("Different Chrome version")
+        verify_blood(report["versions"]["blood"], report["binaries"]["blood"])
     if before["binaries"]["blood"] != after["binaries"]["blood"]:
         raise ValueError("Different Blood control")
     versions.update(blood=before["versions"]["blood"], chrome=before["versions"]["chrome"])

@@ -23,7 +23,7 @@ The [older 50,743-URL selection](../../../tests/wpt/README.md) uses different ve
 
 ## Reproduction
 
-Use a disposable Linux x86-64 environment with Python 3.12, Node 24, bash, curl, tar, util-linux and iproute2. The commands below create a new lab containing the selected Crowser binary, Blood Browser 0.1.12 and a verified copy of the test tree. The private namespace limits navigation to the local WPT servers. Test processes run without root privileges.
+Use a disposable Linux x86-64 environment with Python 3.12, Node 24, bash, curl, tar, util-linux and iproute2. The commands below create a new lab containing the selected Crowser binary, Blood Browser 0.1.14 and a verified copy of the test tree. The private namespace limits navigation to the local WPT servers. Test processes run without root privileges.
 
 ```sh
 sudo bash tests/wpt/dashboard_prepare.sh /srv/crowser-wpt /path/to/crowser
@@ -58,7 +58,11 @@ sudo ./run_product.sh candidate wdspec rust-wdspec 3
 sudo ./run_product.sh candidate aamtest rust-aamtest 1
 ```
 
-For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. For 0.3.3, both browsers used 10 workers in isolated batches of up to 10,000 URLs for testharness, Test262, screen references and crash tests. Both used 4 workers for print. Crowser used 3 WebDriver workers and 1 accessibility worker. A single accessibility worker avoids ambiguous application names in the desktop registry. The local Blood 0.1.12 re-run used 5 WebDriver workers and 4 accessibility workers. See the [0.3.2 snapshot](../0.3.2/README.md) for the previous comparison.
+For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. Use 10 workers for testharness, Test262, screen references and crash tests, 4 for print, 3 for WebDriver and 1 for accessibility. A single accessibility worker avoids ambiguous application names in the desktop registry. Set the optional final batch argument to zero to process every remaining URL in one invocation.
+
+Node readline can split a test name on a Unicode line separator during a resume. If the runner stops on that parse error, run `python3 -B tests/wpt/escape_jsonl.py "$lab/results/NAME.jsonl"` from the checkout as the user that owns the inactive results file. It verifies every decoded value and keeps the original under its SHA-256 digest. Resume the same command with the same run identity. No passed or failed test is retried.
+
+The [0.3.3 snapshot](../0.3.3/README.md) used Blood 0.1.12. To reproduce its control set `BLOOD_VERSION=0.1.12` for preparation and specify that version in both collection and comparison. The earlier Blood protocol run used 5 WebDriver and 4 accessibility workers.
 
 The runner stores its raw files under `results/`. The release reports expose test identities, counts and status codes. They omit raw failure messages and server logs.
 
@@ -68,11 +72,11 @@ From the Crowser checkout, the collector validates browser identities, execution
 
 ```sh
 lab=/srv/crowser-wpt
-python3.12 -B tests/wpt/dashboard_collect.py --lab "$lab" --product blood --version 0.1.12 --binary "$lab/blood-browser" --label blood
+python3.12 -B tests/wpt/dashboard_collect.py --lab "$lab" --product blood --version 0.1.14 --binary "$lab/blood-browser" --label blood
 version=$("$lab/candidate" version | awk '{print $2}')
 python3.12 -B tests/wpt/dashboard_collect.py --lab "$lab" --product crowser --version "$version" --binary "$lab/candidate" --label rust
-python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --candidate "$version" --output dist/local-wpt
-python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --candidate "$version" --output dist/local-wpt --check --require-lead
+python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --blood 0.1.14 --candidate "$version" --output dist/local-wpt
+python3.12 -B tests/wpt/dashboard_compare.py --lab "$lab" --blood 0.1.14 --candidate "$version" --output dist/local-wpt --check --require-lead
 ```
 
 The lead check requires all seven categories and a higher score than each control on both complete URLs and matching named subtests. The separate `--require-coverage` check fails if either control passed any URL that Crowser missed. A full report here is still a local comparison with a public reference.
@@ -87,3 +91,18 @@ python3.12 -B tests/wpt/dashboard_changes.py --lab "$lab" --earlier dist/wpt-bef
 ```
 
 The [comparison script](../../../tests/wpt/dashboard_changes.py) reads the verified archives for both builds and the fixed Blood control. It counts newly reported and lost names separately from gains and losses in passing outcomes. The four-way intersection keeps only the subtests reported by both Crowser builds, Blood and Chrome. This supports a check for changes in coverage that could affect the apparent improvement. The visual cross-check excludes a URL for both local browsers if either passed with a blank image. Its counts stay separate from the main score.
+
+## Encoding sample
+
+The release also reports a 240-URL sample of the encoding group. This is a separate check on how sensitive large pages are to concurrency. Use fresh result labels. The diagnostic leaves the original scores intact.
+
+```sh
+cd "$lab"
+sudo ./isolate.sh blood-browser testharness encoding2-bb14 2 240 encoding/ 0
+sudo ./isolate.sh candidate testharness encoding2-rust034 2 240 encoding/ 0
+cd -
+python3.12 -B tests/wpt/dashboard_encoding.py "$current" --lab "$lab"
+python3.12 -B tests/wpt/dashboard_encoding.py "$current" --check
+```
+
+The commands assume the full reports use the same binary names as the sample. The checker matches the exact executable digests and rejects changes to any setting apart from the two workers, path prefix and sample count.

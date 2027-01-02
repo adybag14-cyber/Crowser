@@ -41,10 +41,22 @@ get "https://codeload.github.com/web-platform-tests/wpt/tar.gz/$pin" -o wpt.tar.
 mkdir suite
 tar -xzf wpt.tar.gz --strip-components=1 --no-same-owner -C suite
 
-get 'https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.12/blood-browser-linux-x64.gz' -o blood-browser-linux-x64.gz
-verify 8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c blood-browser-linux-x64.gz
+blood_version=${BLOOD_VERSION:-0.1.14}
+case "$blood_version" in
+  0.1.12)
+    archive_hash=8671c280575f8b568869f02c2dc51c84338bcbe4a8cd6ff359641ea9d3a6fd2c
+    binary_hash=d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08
+    ;;
+  0.1.14)
+    archive_hash=415e7da0b603b87ada0b6d73ee000b3125f3924b2be27360ba12cc6a5bdd13cd
+    binary_hash=54abd7f0cb42145f693a6f00c7dc41aefec8b1a920459214084040d1412be7ef
+    ;;
+  *) echo "Unsupported Blood control" >&2;exit 2;;
+esac
+get "https://github.com/context-dot-dev/blood-browser/releases/download/v$blood_version/blood-browser-linux-x64.gz" -o blood-browser-linux-x64.gz
+verify "$archive_hash" blood-browser-linux-x64.gz
 gzip -cd blood-browser-linux-x64.gz >blood-browser
-verify d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08 blood-browser
+verify "$binary_hash" blood-browser
 chmod +x blood-browser
 get 'https://raw.githubusercontent.com/context-dot-dev/blood-browser/7930f96fe879378198cea02b83ea434246986418/tests/lab/png.mjs' -o png.mjs
 verify 7f71e751014e2b694ecf3f5621f1f8046a73c926a64e1019271c3500f988557e png.mjs

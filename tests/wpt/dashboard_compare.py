@@ -10,7 +10,7 @@ import lzma
 from pathlib import Path
 import sqlite3
 
-from dashboard_collect import BLOOD, complete, inventory, validate_meta
+from dashboard_collect import BLOOD_RELEASES, complete, inventory, validate_meta, verify_blood
 from dashboard_inputs import HASHES, KINDS, RUN, sha
 from dashboard_names import decode
 
@@ -35,8 +35,8 @@ def local(lab,selection,kind,product,version):
     validate_meta(meta,kind,selection,meta["binary"],version)
     if (receipt["product"],receipt["version"])!=(product,version):
         raise ValueError("Product or version changed")
-    if product=="blood" and (meta["binary"]!=BLOOD or version!="0.1.12"):
-        raise ValueError("Expected the published Blood 0.1.12 binary")
+    if product == "blood":
+        verify_blood(version, meta["binary"])
     archive = root/(kind+".jsonl.xz")
     if sha(archive)!=receipt["archive_sha256"]:
         raise ValueError("Local outcomes changed")
@@ -217,13 +217,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lab",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--blood",choices=sorted(BLOOD_RELEASES),default="0.1.12")
     p.add_argument("--candidate",help="Crowser version. Omit for a control-only report.")
     p.add_argument("--groups",nargs="+",choices=KINDS,default=KINDS)
     p.add_argument("--check",action="store_true")
     p.add_argument("--require-lead",action="store_true")
     p.add_argument("--require-coverage",action="store_true")
     args = p.parse_args()
-    versions = {"chrome":"159.0.8154.112","blood":"0.1.12"}
+    versions = {"chrome":"159.0.8154.112","blood":args.blood}
     if args.candidate:
         versions["crowser"] = args.candidate
     groups = set(args.groups)

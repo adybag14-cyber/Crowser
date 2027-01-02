@@ -39,7 +39,10 @@ def render(before,after,additional=False):
     if tuple(job["id"] for job in raw["jobs"]) != JOBS:
         raise ValueError("Missing interaction")
     for name, version in zip(("before","after"),(before,after)):
-        main = result_check(ROOT/version/"interactions.json")
+        path = ROOT / version / "interactions.json"
+        if not path.is_file():
+            path = path.parent / "current" / path.name
+        main = result_check(path)
         if (main["browsers"]["crowser"] != raw["browsers"][name] or raw["browsers"][name]["product"]!="Crowser/"+version
                 or any(raw[k] != main[k] for k in ("sources","node","cpu","platform","arch","png"))):
             raise ValueError("Executable, machine or inputs changed")

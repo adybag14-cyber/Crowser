@@ -1,4 +1,4 @@
-"""Verify independent local trials against the pinned Blood 0.1.12 executable."""
+"""Verify independent local trials against pinned Blood releases."""
 from argparse import ArgumentParser
 from collections import Counter
 from pathlib import Path
@@ -8,6 +8,17 @@ from framework_report import OPERATIONS, load as load_frameworks
 from report import BASE, ENGINES, ROOT, app_check, interval, read, result_check
 
 CONTROL = "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08"
+
+
+CONTROLS = {CONTROL: "0.1.12",
+            "54abd7f0cb42145f693a6f00c7dc41aefec8b1a920459214084040d1412be7ef": "0.1.14"}
+
+
+def control_version(browsers):
+    version = CONTROLS.get(browsers["blood"]["sha256"])
+    if version is None:
+        raise ValueError("Unexpected Blood executable")
+    return version
 
 
 def scores(name, sets):
@@ -36,14 +47,18 @@ def scores(name, sets):
 def render(folder,version):
     comparisons = result_check(folder/"interactions.json")
     frameworks = load_frameworks(folder)
-    previous = result_check(ROOT/version/"interactions.json")
-    ref = load_frameworks(version)
     identities = comparisons["browsers"]
+    blood = control_version(identities)
+    # New trials use the original fixtures and Chrome binary directly,
+    # without a separate run against the first Blood release.
+    reference = version if blood == "0.1.12" else BASE
+    previous = result_check(ROOT/reference/"interactions.json")
+    ref = load_frameworks(reference)
     if (comparisons["runs"] != 48 or frameworks["runs"] != 12
             or identities["crowser"]["product"]!="Crowser/"+version
-            or identities["blood"]["sha256"]!=CONTROL or ref["manifest"]!=frameworks["manifest"]):
+            or ref["manifest"]!=frameworks["manifest"]):
         raise ValueError("Different control, workload or trial count")
-    for key in ("crowser","chrome"):
+    for key in (("crowser","chrome") if reference == version else ("chrome",)):
         if identities[key]!=previous["browsers"][key]:
             raise ValueError(f"Changed {key} executable")
     interactions = []
@@ -56,7 +71,7 @@ def render(folder,version):
         for op in OPERATIONS:
             steps.append((app["id"]+" "+op,{k:[s["ns"][k][op] for s in app["samples"]]
                          for k in ENGINES if k not in app["errors"]}))
-    lines=[f"# Crowser {version} with Blood 0.1.12 and Chrome 151","",
+    lines=[f"# Crowser {version} with Blood {blood} and Chrome 151","",
            "These timings use isolated Linux processes and the same local fixtures. Chrome is the local headless shell. "
            "The public Chrome 159 WPT report has no timing role. Ratios above 1 favor Crowser. "
            "The verdict requires the full paired 95% bootstrap interval to lie on one side of 1.",""]

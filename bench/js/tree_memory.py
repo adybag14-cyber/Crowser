@@ -38,6 +38,10 @@ def validate_tree(folder,engine,interactions,apps):
             or data["engine"]!=engine):
         raise ValueError("Mismatched process tree driver")
     validate(data,interactions,apps,engine)
+    return verify_samples(data)
+
+
+def verify_samples(data):
     for trial in data["trials"]:
         peak=peak_pss=0
         for r in [trial["empty"], trial["loaded"], *trial["samples"], trial["navigated"], trial["disposed"]]:
@@ -64,8 +68,8 @@ def values(data,kind):
 def render(folder):
     interactions=result_check(folder/"interactions.json")
     apps=frameworks(folder)
-    if interactions["browsers"]["blood"]["sha256"]!="d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08":
-        raise ValueError("Unexpected Blood release")
+    from current_controls import control_version
+    control_version(interactions["browsers"])
     data={k:validate_tree(folder,k,interactions,apps) for k in ENGINES}
     lines=["# Browser process tree memory","",
            "Each figure is a median over three fresh processes, in MiB. Each browser performed the same 96 replacements of a 1,000-row list or eight cycles of four framework operations. The driver verified rows and geometry before sampling.","",

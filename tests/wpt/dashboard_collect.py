@@ -12,6 +12,17 @@ import zlib
 from dashboard_inputs import DEST, KINDS, PIN, RUN, sha
 
 BLOOD = "d524402e482037fadcc42c19e8c83285f8bb3b5443ee7105deafb7d771e08c08"
+BLOOD_RELEASES = {
+    "0.1.12": BLOOD,
+    "0.1.14": "54abd7f0cb42145f693a6f00c7dc41aefec8b1a920459214084040d1412be7ef",
+}
+
+
+def verify_blood(version, digest):
+    if version not in BLOOD_RELEASES or digest != BLOOD_RELEASES[version]:
+        raise ValueError("Blood release and executable digest do not match")
+
+
 SCRIPTS = Path(__file__).parent
 HARNESS = ("testharness","test262","wdspec","aamtest")
 BRIDGE = ("OK","ERROR","TIMEOUT","PRECONDITION_FAILED")
@@ -168,8 +179,8 @@ def main():
         if not item or any(c not in "0123456789abcdefghijklmnopqrstuvwxyz.-_" for c in item) or ".." in item:
             parser.error("Invalid run name or version")
     digest = sha(args.binary)
-    if args.product=="blood" and (args.version!="0.1.12" or digest!=BLOOD):
-        raise ValueError("Expected Blood 0.1.12")
+    if args.product == "blood":
+        verify_blood(args.version, digest)
     selection,tests = inventory(args.lab)
     output = args.lab/"normalized"/(args.product+"-"+args.version)
     output.mkdir(exist_ok=True,parents=True)

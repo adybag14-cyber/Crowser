@@ -487,4 +487,11 @@ python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests
 python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests --check
 ```
 
+For a change of Blood versions, pass `--changed-blood` to both explorer commands. This keeps the Chrome checks fixed and uses the current Blood values. The [release comparison script](dashboard_delta.py) verifies the complete CSV and named archives without needing the original lab.
+
+```sh
+python3 -B tests/wpt/dashboard_delta.py "$prior" "$current"
+python3 -B tests/wpt/dashboard_delta.py "$prior" "$current" --check
+```
+
 Open `explorer.html` and choose **Load subtest names** to read the matching `subtests.jsonl.gz`. The browser verifies the compressed digest and uses offsets to open individual URLs. It does not send the data to a server. If you want a single larger HTML file, replace `--subtests` with `--embed-names --output "$current/standalone.html"` in both explorer commands.

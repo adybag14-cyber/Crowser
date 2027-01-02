@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from statistics import median
 
-from current_controls import CONTROL
+from current_controls import control_version
 from framework_report import FRAMEWORKS, OPERATIONS, load
 from memory_report import LISTS, APPS
 from report import BASE, ROOT, ENGINES, app_check, interval, read, result_check
@@ -16,8 +16,10 @@ def verified(folder):
     identities = timings["browsers"]
     if timings["runs"] != 48 or frameworks["runs"] != 12:
         raise ValueError("Expected complete current-control trials")
-    if identities["blood"]["sha256"] != CONTROL:
-        raise ValueError("Unexpected Blood control")
+    control_version(identities)
+    if (identities["chrome"] != read(ROOT / BASE / "interactions.json")["browsers"]["chrome"]
+            or frameworks["manifest"] != read(ROOT / BASE / "frameworks.json")["manifest"]):
+        raise ValueError("Unexpected Chrome build or framework bundle")
     reference = read(ROOT / BASE / "crowser-apps.json")
     scores = {key: app_check(folder / (key+"-apps.json"), key, reference,
                             identities[key]["sha256"])[0] for key in ENGINES}
@@ -99,7 +101,7 @@ def render(root, baseline, candidate):
                   "## Application results and evidence", ""])
     for product in ENGINES:
         browser = current[0]["browsers"][product]
-        label = "Blood 0.1.12" if product == "blood" else browser["product"]
+        label = "Blood " + control_version(current[0]["browsers"]) if product == "blood" else browser["product"]
         lines.append(f"- {label} passed {current[2][product]}/92. SHA-256 `{browser['sha256']}`")
     lines += ["", "The Blood executable advertises a Chrome-compatible product string over DevTools. "
               "The report identifies it by its pinned executable digest."]

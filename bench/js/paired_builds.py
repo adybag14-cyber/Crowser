@@ -40,7 +40,10 @@ def render(before, after, additional=False):
     if data["runs"] < 12 or data["runs"] % 2:
         raise ValueError("Expected balanced rounds")
     for label, version in [("before",before),("after",after)]:
-        other = json.loads((ROOT/version/"frameworks.json").read_bytes())
+        folder = ROOT / version
+        if not (folder / "frameworks.json").is_file():
+            folder = folder / "current"
+        other = json.loads((folder / "frameworks.json").read_bytes())
         if (other["driver"] != DRIVER or other["manifest"] != data["manifest"]
                 or other["browsers"]["crowser"] != data["browsers"][label]
                 or data["browsers"][label]["product"] != "Crowser/"+version):
@@ -70,7 +73,8 @@ def render(before, after, additional=False):
     lines.extend(["", f"The trial ran on {data['cpu']} with {data['node']} on {data['platform']}. "
                   "These results compare specific workloads on this machine. "
                   f"[Samples]({name}) · [Generator](../paired_builds.py) · "
-                  "[Three-browser study](FRAMEWORKS.md)", ""])
+                  ("[Three-browser study](FRAMEWORKS.md)" if (ROOT / after / "frameworks.json").is_file()
+                   else "[Three-browser study](current/README.md)"), ""])
     return "\n".join(lines)
 
 
