@@ -699,9 +699,8 @@ fn current_blocks(page: &PageState) -> bool {
 /// Only defer the first full layout. Once ink, fragments, scrolling or
 /// positioning are observed, use the usual incremental tree. Do not drain
 /// the style engine's journal or advance the full layout's version.
-fn block_rect(page: &PageState, node: NodeId) -> Option<(Rect, NodeId)> {
+fn block_rect(page: &PageState, node: NodeId) -> Option<(Rect, NodeId, f32)> {
     if page.layouts.tree.borrow().is_some()
-        || page.dom.borrow().len() < 128
         || !page.layouts.scroll_offsets.borrow().is_empty()
         || window_scroll(page) != (0., 0.)
     {
@@ -734,7 +733,7 @@ fn block_rect(page: &PageState, node: NodeId) -> Option<(Rect, NodeId)> {
 }
 
 pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
-    if let Some((rect, _)) = block_rect(page, node) {
+    if let Some((rect, _, _)) = block_rect(page, node) {
         return vec![rect];
     }
     if let Some(rects) = with_frame_layout(page, node, |_, tree, dom, id| tree.node_rects(dom, id))
@@ -841,8 +840,23 @@ fn document_scroll_size(page: &PageState, tree: &LayoutTree, dom: &Dom) -> (f32,
     (width, height)
 }
 
+/// The deferred border box is also the content box, independent of
+/// box-sizing. More complicated cases need the fully resolved value.
+pub(crate) fn used_size(page: &PageState, node: NodeId) -> Option<(f32, f32)> {
+    if let Some((rect, _, _)) = block_rect(page, node) {
+        return Some((rect.width, rect.height));
+    }
+    with_measurement(page, node, false, |tree, _| {
+        Some(tree.used_size(tree.box_of(node)?))
+    })
+}
+
 /// `clientWidth`/`clientHeight`, `clientTop`/`clientLeft`.
 pub(crate) fn client_box(page: &PageState, node: NodeId) -> Rect {
+    if let Some((rect, _, _)) = block_rect(page, node) {
+        // Block geometry requires zero borders, padding and no scrollbar.
+        return Rect::new(0., 0., rect.width, rect.height);
+    }
     with_measurement(page, node, false, |tree, dom| {
         if is_viewport_element(dom, node) {
             let v = viewport(page);
@@ -1747,10 +1761,10 @@ pub(crate) struct Offsets {
 }
 
 pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
-    if let Some((r, body)) = block_rect(page, node) {
+    if let Some((r, parent, origin)) = block_rect(page, node) {
         return Offsets {
-            parent: Some(body),
-            top: r.y,
+            parent: Some(parent),
+            top: r.y - origin,
             left: r.x,
             width: r.width,
             height: r.height,
@@ -2401,6 +2415,28 @@ pub(crate) mod tests {
         assert_eq!(builds(&page), 1);
         assert_eq!(edited, bounding_client_rect(&page, last));
         assert_eq!(offsets(&page, section).height, 80. * 26. - 17.);
+    }
+
+    #[test]
+    fn relative_blocks_retain_offset_parent_and_origin() {
+        let page = page_with(
+            "<!doctype html><style>body{margin:0}article{position:relative;width:208px}div{height:17px}</style><div></div><article id=a><div></div><div id=b>wrapped</div></article>",
+        );
+        let b = find(&page, "b");
+        let parent = find(&page, "a");
+        assert_eq!(offsets(&page, b).parent, Some(parent));
+        assert_eq!(offsets(&page, b).top, 17.);
+        assert_eq!(used_size(&page, b), Some((208., 17.)));
+        assert_eq!(client_box(&page, parent), Rect::new(0., 0., 208., 34.));
+        assert_eq!(
+            bounding_client_rect(&page, b),
+            Rect::new(0., 34., 208., 17.)
+        );
+        assert_eq!(builds(&page), 0);
+        set_attr(&page, parent, "style", "top:5px");
+        assert_eq!(bounding_client_rect(&page, b).y, 39.);
+        assert_eq!(builds(&page), 1);
+        assert_eq!(offsets(&page, b).top, 17.);
     }
 
     #[test]

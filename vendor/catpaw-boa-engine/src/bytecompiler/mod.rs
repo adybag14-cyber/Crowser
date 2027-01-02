@@ -571,6 +571,8 @@ pub struct ByteCompiler<'ctx> {
 
     /// Used to determine if a we emitted a `CreateUnmappedArgumentsObject` opcode
     pub(crate) emitted_mapped_arguments_object_opcode: bool,
+    /// Local register, undefined until the first use of the object.
+    deferred_arguments: Option<u32>,
 
     pub(crate) interner: &'ctx mut Interner,
     spanned_source_text: SpannedSourceText,
@@ -699,6 +701,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             annex_b_function_names: Vec::new(),
             in_with,
             emitted_mapped_arguments_object_opcode: false,
+            deferred_arguments: None,
 
             global_lexs: Vec::new(),
             global_fns: Vec::new(),
@@ -783,7 +786,22 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
 
         if binding.local() {
-            return BindingKind::Local(self.local_binding_registers.get(binding).copied());
+            let slot = self.local_binding_registers.get(binding).copied();
+            if let Some(dst) = slot
+                && self.deferred_arguments == slot
+            {
+                let index = self.next_opcode_location();
+                self.bytecode
+                    .emit_jump_if_not_undefined(Self::DUMMY_ADDRESS, dst.into());
+                if self.emitted_mapped_arguments_object_opcode {
+                    self.bytecode.emit_realize_mapped_arguments(dst.into());
+                } else {
+                    self.bytecode
+                        .emit_create_unmapped_arguments_object(dst.into());
+                }
+                self.patch_jump(Label { index });
+            }
+            return BindingKind::Local(slot);
         }
 
         if let Some(index) = self.bindings_map.get(&binding.locator()) {
@@ -1757,6 +1775,28 @@ impl<'ctx> ByteCompiler<'ctx> {
 
                     match access.field() {
                         PropertyAccessField::Const(ident) => {
+                            if let Some(slot) = compiler.deferred_arguments
+                                && let Expression::Identifier(name) = access.target()
+                                && name.sym() == Sym::ARGUMENTS
+                                && compiler.resolve_identifier_expect(*ident)
+                                    == StaticJsStrings::LENGTH
+                                && compiler.local_binding_registers.get(
+                                    &compiler.lexical_scope.get_identifier_reference(
+                                        compiler.resolve_identifier_expect(*name),
+                                    ),
+                                ) == Some(&slot)
+                            {
+                                let index = compiler.ic.len() as u32;
+                                compiler
+                                    .ic
+                                    .push(InlineCache::new(StaticJsStrings::LENGTH.clone()));
+                                compiler.bytecode.emit_arguments_length(
+                                    dst.variable(),
+                                    slot.into(),
+                                    index.into(),
+                                );
+                                return;
+                            }
                             compiler.compile_expr_operand(access.target(), |compiler, object| {
                                 compiler.emit_get_named_operand(dst, None, object, ident.sym());
                             });
@@ -2170,6 +2210,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.local_binding_registers
             .get(&binding)
             .copied()
+            .filter(|&r| self.deferred_arguments != Some(r))
             .map(Into::into)
     }
 

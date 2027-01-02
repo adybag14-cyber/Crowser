@@ -182,19 +182,30 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                 }
             }
         }
-        O::CreateUnmappedArgumentsObject | O::CreateMappedArgumentsObject if !construct => {
+        O::CreateUnmappedArgumentsObject
+        | O::CreateMappedArgumentsObject
+        | O::RealizeMappedArguments
+            if !construct =>
+        {
             use crate::builtins::function::arguments::{MappedArguments, UnmappedArguments};
             let args = if run.stack.is_empty() {
                 frame.arguments_range()
             } else {
                 fp + 2..rp
             };
-            let obj = if op == O::CreateMappedArgumentsObject {
+            let obj = if op != O::CreateUnmappedArgumentsObject {
                 let env = match run.stack.last() {
                     None => &frame.environments,
                     Some(a) => a.scope.as_deref()?,
                 }
                 .current_declarative_ref(frame.realm.environment())?;
+                // A nested lexical environment must not become the
+                // owner of aliased formal parameters.
+                if op == O::RealizeMappedArguments
+                    && (!env.is_function() || !code.has_function_scope())
+                {
+                    return None;
+                }
                 MappedArguments::new(
                     &stack[fp + 1].as_object()?,
                     &code.mapped_arguments_binding_indices,
@@ -301,13 +312,21 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                 PrivateElement::Accessor { .. } => return None,
             };
         }
+        O::ArgumentsLength if stack[y].is_undefined() => {
+            let argc = if run.stack.is_empty() {
+                frame.argument_count
+            } else {
+                u32::try_from(rp - fp - 2).ok()?
+            };
+            stack[x] = argc.into();
+        }
         O::GetLengthProperty if stack[y].is_string() => {
             stack[x] = stack[y].with_string(|s| JsValue::from(s.len() as u32))?;
         }
-        O::GetPropertyByName | O::GetLengthProperty => {
+        O::GetPropertyByName | O::GetLengthProperty | O::ArgumentsLength => {
             let ic = &code.ic[c];
             let base = &stack[y];
-            stack[x] = local::load(base, ic, op == O::GetLengthProperty).or_else(|| {
+            let value = local::load(base, ic, op == O::GetLengthProperty).or_else(|| {
                 if base.is_string() {
                     // Primitive string indices and length have exotic own semantics.
                     let key = crate::property::PropertyKey::from(ic.name.clone());
@@ -327,15 +346,22 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                 let receiver = base.as_object()?;
                 let key = crate::property::PropertyKey::from(ic.name.clone());
                 let global = frame.realm.global_object();
-                let value = lookup_data(global, &receiver, &key, false, Some(ic))?;
-                if value.is_undefined()
-                    && op == O::GetPropertyByName
-                    && let Some(miss) = compiled(code)?.missing.get(c)
-                {
-                    miss.remember(global, &receiver, &key);
-                }
-                Some(value)
+                lookup_data(global, &receiver, &key, false, Some(ic))
             })?;
+            // The interpreter may have warmed the prototype path before
+            // this site became hot. Learn misses from either lookup path.
+            if value.is_undefined()
+                && op == O::GetPropertyByName
+                && let Some(receiver) = base.as_object()
+                && let Some(miss) = compiled(code)?.missing.get(c)
+            {
+                miss.remember(
+                    frame.realm.global_object(),
+                    &receiver,
+                    &ic.name.clone().into(),
+                );
+            }
+            stack[x] = value;
         }
         O::DefineOwnPropertyByName => {
             code.ic[c].define_data(&stack[x], &stack[y]).then_some(())?;
@@ -511,6 +537,26 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
         }
         O::PrepareNamedCall => {
             let method = local::load(&stack[x], &code.ic[b], false).or_else(|| {
+                if stack[x].is_string() {
+                    let name = &code.ic[b].name;
+                    let key = crate::property::PropertyKey::from(name.clone());
+                    if !matches!(key, crate::property::PropertyKey::String(_))
+                        || name == &boa_string::StaticJsStrings::LENGTH
+                    {
+                        return None;
+                    }
+                    return read_data(
+                        frame.realm.global_object(),
+                        frame
+                            .realm
+                            .intrinsics()
+                            .constructors()
+                            .string()
+                            .prototype_ref(),
+                        &key,
+                        false,
+                    );
+                }
                 lookup_data(
                     frame.realm.global_object(),
                     &stack[x].as_object()?,
@@ -1001,29 +1047,6 @@ fn transfer(
         fuel: u64::from(left) | (u64::from(room) << 32),
         next: target,
     }
-}
-
-pub(super) extern "C" fn push_binding(
-    run: &mut Run<'_>,
-    value: &JsValue,
-    pair: u32,
-) -> *mut JsValue {
-    run.publish();
-    let result = push_binding_inner(run, value, pair);
-    run.refresh_values();
-    result
-}
-
-#[inline]
-fn push_binding_inner(run: &mut Run<'_>, value: &JsValue, pair: u32) -> *mut JsValue {
-    let rp = run.stack.last().map_or(run.vm.frame().rp, |a| a.rp);
-    let stack = &mut run.vm.stack.stack;
-    if pair == 0 {
-        stack.push(value.clone());
-    } else {
-        stack.extend([JsValue::undefined(), value.clone()]);
-    }
-    stack[rp as usize..].as_mut_ptr()
 }
 
 /// New pushes new.target before the usual limit checks. Keep that extra

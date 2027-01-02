@@ -46,6 +46,7 @@ pub(super) fn copy_address() -> usize {
 
 unsafe extern "C" {
     static boa_copy_value: u8;
+    static boa_init_value: u8;
     static boa_enter_cached: u8;
     static boa_return_cached: u8;
 }
@@ -131,6 +132,39 @@ boa_copy_value:
 18:
     jmp {assign}
 .size boa_copy_value,.-boa_copy_value
+
+// An append has no old owner. Keep the common scalar and object paths
+// short and let the normal copy path handle strings and unusual counts.
+.p2align 4
+.hidden boa_init_value
+.globl boa_init_value
+.type boa_init_value,@function
+boa_init_value:
+    endbr64
+    mov rax,[rsi]
+    movzx edx,word ptr [rsi+6]
+    sub edx,0x7ffc
+    je 10f
+    cmp edx,3
+    jbe 11f
+    mov [rdi],rax
+    ret
+10:
+    mov rcx,rax
+    shl rcx,16
+    shr rcx,16
+    mov edx,[rcx]
+    inc edx
+    test edx,0x7fffffff
+    jz 11f
+    mov [rcx],edx
+    mov [rdi],rax
+    ret
+11:
+    movabs rax,{undefined}
+    mov [rdi],rax
+    jmp boa_copy_value
+.size boa_init_value,.-boa_init_value
 
 .p2align 4
 .hidden boa_enter_cached
@@ -469,16 +503,36 @@ impl Asm {
             }
             self.bytes(&[0x49, 0x8b, 0x14, 0x24, 0x48, 0x8d, 0x3c, 0xc2]); // rdi=base+8*len
             self.reg_addr(r, false);
-            self.bytes(&[0x48, 0xb8]);
-            self.wide(NULL | 1);
             if take {
+                self.bytes(&[0x48, 0xb8]);
+                self.wide(NULL | 1);
                 self.bytes(&[0x48, 0x8b, 0x0e, 0x48, 0x89, 0x06, 0x48, 0x89, 0x0f]);
             } else {
-                self.bytes(&[0x48, 0x89, 0x07]);
-                self.copy();
+                self.call((&raw const boa_init_value).addr());
             }
             self.bytes(&[0x49, 0xff, 0x44, 0x24, LEN]);
         }
+        self.bytes(super::DEC);
+    }
+
+    // rax points to a live, initialized lexical binding. No allocation
+    // is needed if the stack has capacity. Leave the typed path the entire
+    // operation on overflow. Publish the new length only after the copy.
+    pub(super) fn push_lexical(&mut self, pair: bool) {
+        const LEN: u8 = offset_of!(State, len) as u8;
+        const CAP: u8 = offset_of!(State, cap) as u8;
+        let count = 1 + u8::from(pair);
+        self.bytes(&[0x48, 0x89, 0xc6, 0x49, 0x8b, 0x44, 0x24, LEN]);
+        self.bytes(&[0x48, 0x8d, 0x50, count, 0x49, 0x3b, 0x54, 0x24, CAP]);
+        self.exit(0x87);
+        self.bytes(&[0x49, 0x8b, 0x14, 0x24, 0x48, 0x8d, 0x3c, 0xc2]);
+        if pair {
+            self.bytes(&[0x48, 0xb8]);
+            self.wide(NULL | 1);
+            self.bytes(&[0x48, 0x89, 0x07, 0x48, 0x83, 0xc7, 8]);
+        }
+        self.call((&raw const boa_init_value).addr());
+        self.bytes(&[0x49, 0x83, 0x44, 0x24, LEN, count]);
         self.bytes(super::DEC);
     }
 

@@ -2677,12 +2677,12 @@ generate_opcodes! {
     ResourceError { stack:RegisterOperand, error:RegisterOperand },
     /// Invoke disposers until completion or an await is required.
     DrainResources { stack:RegisterOperand, value:RegisterOperand, pending:RegisterOperand },
-    /// Reserved [`Opcode`].
-    Reserved5 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved6 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved7 => Reserved,
+    /// Read a parameter and preserve its argument for later materialization.
+    CopyArgument { index: IndexOperand, dst: RegisterOperand },
+    /// Read the original count or the materialized object's length.
+    ArgumentsLength {dst:RegisterOperand, value:RegisterOperand, ic_index:IndexOperand},
+    /// Materialize a mapped arguments object in its function environment.
+    RealizeMappedArguments { dst:RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved8 => Reserved,
     /// Reserved [`Opcode`].

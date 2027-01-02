@@ -25582,3 +25582,137 @@ fn repeated_property_reads_respect_layout_and_prototype_mutation() {
         serde_json::json!([5120, 9, 1, 5120, 65, 1, true, 102, 103, 9, 4, 7, 42, 99, 83])
     );
 }
+
+#[test]
+fn compiled_argument_transfers_preserve_values_and_captured_receivers() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=> {
+          const object={key:"survived"}, token=Symbol("key"), text="letters".repeat(12).slice(2);
+          function test(a,b,c,d,e) {
+            return [a===object,b===token,c===text,d===500n,e===undefined];
+          }
+          const pair=(a,b)=>a===text && b===object;
+          function hot(values) {
+            const [a,b,c,d]=values;
+            for(let i=0;i<512;i++) {
+              if(!pair(c,a)) throw Error("pair");
+              const list=i%2?test(a,b,c,d):test(a,b,c,d,undefined,6);
+              if(!list.every(Boolean))throw Error("range");
+            }
+          }
+          hot([object,token,text,500n]);
+          function Box(a,b,c){this.initial=[a===token,b===text,c===object,arguments.length];}
+          let result;
+          for(let i=0;i<128;i++)result=new Box(token,text,object,7);
+          let fn=function(a,b){'use strict';return this===undefined && a===token && b===object};
+          function capture(){return fn(token,object)}
+          for(let i=0;i<512;i++)if(!capture())throw Error("receiver");
+          fn=()=>7;
+          return [capture(),test(object,token,text),result.initial];
+        })()"#,
+    ]);
+    assert_eq!(
+        value,
+        serde_json::json!([7, [true, true, true, false, true], [true, true, true, 4]])
+    );
+}
+
+#[test]
+fn deferred_arguments_retain_mapping_identity_and_changes_to_length() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+          const keep=x=>x;
+          function alias(a,b){
+            const count=arguments.length;
+            if(count<3)return count;
+            a='new';
+            let seen;
+            {
+              let block=7;
+              const check=()=>block;
+              const actual=keep(arguments);
+              seen=[actual[0],actual[1],actual[2],actual.length,check()];
+              actual[1]='other';
+              Object.defineProperty(actual,'length',{get(){return b+this[2]}});
+              seen.push(keep(arguments)===actual,b,arguments.length);
+            }
+            return seen;
+          }
+          function strict(a,b){
+            'use strict';
+            let count=arguments.length;
+            if(count<3)return count;
+            a=200;
+            const item=keep(arguments);
+            item[1]=90;
+            delete item.length;
+            return [item[0],b,arguments[1],arguments.length===undefined,count];
+          }
+          function indexed(one,two){let n=arguments.length;const out=[];for(let i=0;i<n;i++)out.push(arguments[i]);return out}
+          function duplicate(a,a){let n=arguments.length; a=8;return [n,arguments[0],arguments[1]]}
+          function escaped(a){let n=arguments.length;return ()=>[n,arguments.length,arguments[0]]}
+          function rebind(a){let n=arguments.length;arguments=undefined;try{return arguments.length}catch{return n}}
+          function dynamic(a){let n=arguments.length;eval('arguments.length=17');return n+arguments.length}
+          for(let i=0;i<512;i++){
+             if(alias(i)!==1||alias(i,2)!==2||strict(i)!==1||strict()!==0||indexed(i,2)[0]!==i)throw Error("arity");
+          }
+          return [alias(1,2,3),strict(4,5,6),indexed(1,2,3,4),duplicate(1,2),escaped(6,7)(),rebind(1,2),dynamic(1)];
+        })()"#,
+    ]);
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["new", 2, 3, 3, 7, true, "other", "other3"],
+            [4, 5, 90, true, 3],
+            [1, 2, 3, 4],
+            [2, 1, 8],
+            [2, 2, 6],
+            2,
+            18
+        ])
+    );
+}
+
+#[test]
+fn array_and_string_lookups_observe_later_prototype_edits() {
+    let values = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+          function read(x){return x.extra}
+          function call(x){return x.indexOf('xy',1)}
+          const list=[[],{a:4},[2],{b:5},{c:3},[4,5]];
+          for(let i=0;i<2048;i++){
+            if(read(list[i%list.length])!==undefined||call("xxy")!==1)throw Error("unexpected value");
+          }
+          const log=[];
+          Object.defineProperty(Array.prototype,'extra',{configurable:true,get(){return this.length+11}});
+          log.push(read(list[0]),read(list[5]),read(list[3])===undefined);
+          delete Array.prototype.extra;
+          list[0].extra="own";
+          log.push(read(list[0]),read(list[2])===undefined);
+          const original=String.prototype.indexOf;
+          Object.defineProperty(String.prototype,'indexOf',{configurable:true,get(){
+            log.push('getter');return function(a,b){'use strict';return [this,a,b]}
+          }});
+          log.push(call("test"));
+          Object.defineProperty(String.prototype,'indexOf',{configurable:true,writable:true,value:original});
+          log.push(call("zxy"));
+          return log;
+        })()"#,
+    ]);
+    assert_eq!(
+        values,
+        serde_json::json!([11, 13, true, "own", true, "getter", ["test", "xy", 1], 1])
+    );
+}

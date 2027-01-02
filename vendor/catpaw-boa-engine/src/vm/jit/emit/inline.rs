@@ -260,7 +260,22 @@ impl Asm {
             self.bind(hit);
             return;
         }
-        self.receiver(base, false);
+        if missing.is_some() {
+            // Arrays use ordinary lookup for named data properties.
+            // The cache excludes numeric indices and accessors.
+            self.load_object(base);
+            self.bytes(&[0x48, 0xb8]);
+            self.wide(std::ptr::from_ref(&ORDINARY_VTABLE).addr() as u64);
+            self.bytes(&[0x49, 0x39, 0x40, VTABLE as u8]);
+            let ordinary = self.rel(EQ);
+            self.bytes(&[0x48, 0xb8]);
+            self.wide(std::ptr::from_ref(&ARRAY_EXOTIC_INTERNAL_METHODS).addr() as u64);
+            self.bytes(&[0x49, 0x39, 0x40, VTABLE as u8]);
+            self.exit(NE);
+            self.bind(ordinary);
+        } else {
+            self.receiver(base, false);
+        }
         let mut appended = None;
         {
             self.bytes(&[0x41, 0x80, 0x78, SHAPE as u8, 1]); // Shared
@@ -346,8 +361,14 @@ impl Asm {
         self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8]);
         let first = self.rel(EQ);
         self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8 + 4]);
+        let second = self.rel(EQ);
+        self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8 + 8]);
+        let third = self.rel(EQ);
+        self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8 + 12]);
         self.exit(NE);
-        self.bind(first);
+        for hit in [first, second, third] {
+            self.bind(hit);
+        }
         self.bytes(&[0x48, 0xb8]);
         self.wide(PROTOTYPE_EPOCH.with(|epoch| epoch.as_ptr().addr() as u64));
         self.bytes(&[

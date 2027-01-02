@@ -216,6 +216,70 @@ impl Asm {
         self.bytes(DEC);
     }
 
+    // Positional parameters are initialized once. Check *all* destinations
+    // before taking any owner. Constructor frames and live destinations
+    // use the typed transfer.
+    pub(super) fn plain_arguments(&mut self, index: u8, dst: &[u8]) {
+        self.frame_base(true);
+        self.bytes(&[0x48, 0xb8]);
+        self.wide(NULL | 1);
+        for reg in dst {
+            self.bytes(&[0x49, 0x39, 0x85]);
+            self.imm(u32::from(*reg) * 8);
+            self.exit(NE);
+        }
+        // Omitted trailing positions already contain undefined. Check
+        // the count between copies, with no further possible side exit.
+        let mut partial = Vec::new();
+        for (i, &reg) in dst.iter().enumerate() {
+            self.bytes(&[0x81, 0xfa]);
+            self.imm(u32::from(index) + i as u32);
+            partial.push(self.rel(0x86));
+            let offset = (u32::from(index) + i as u32 + 2) * 8;
+            self.bytes(&[0x48, 0x8b, 0x8e]);
+            self.imm(offset);
+            self.bytes(&[0x48, 0x89, 0x86]);
+            self.imm(offset);
+            self.bytes(&[0x49, 0x89, 0x8d]);
+            self.imm(u32::from(reg) * 8);
+        }
+        for branch in partial {
+            self.bind(branch);
+        }
+        self.bytes(DEC);
+    }
+
+    pub(super) fn arguments_length(&mut self, dst: u8, object: u8) {
+        // The untouched local is undefined. After materialization even
+        // length can be an accessor and must use normal property lookup.
+        self.bytes(&[0x48, 0xb8]);
+        self.wide(NULL | 1);
+        self.bytes(&[0x49, 0x39, 0x85]);
+        self.imm(u32::from(object) * 8);
+        self.exit(NE);
+        self.frame_base(true);
+        self.bytes(&[0x89, 0xd0, 0x85, 0xc0]);
+        self.exit(0x88);
+        self.box_int(INT);
+        self.store(dst, false);
+    }
+
+    pub(super) fn copy_argument(&mut self, index: u8, dst: u8) {
+        self.frame_base(true);
+        self.bytes(&[0x81, 0xfa]);
+        self.imm(u32::from(index));
+        let absent = self.rel(0x86);
+        self.reg_addr(dst, true);
+        self.bytes(&[0x48, 0x81, 0xc6]);
+        self.imm(8 * (u32::from(index) + 2));
+        self.copy();
+        self.bytes(DEC);
+        let done = self.rel(0);
+        self.bind(absent);
+        self.constant(dst, NULL | 1);
+        self.bind(done);
+    }
+
     pub(super) fn argument(&mut self, index: u8, dst: u8) {
         // Check the destination first. On a miss the typed helper still
         // owns the argument. No clone is required on the move path.

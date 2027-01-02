@@ -68,3 +68,85 @@ impl Operation for CreateUnmappedArgumentsObject {
     const INSTRUCTION: &'static str = "INST - CreateUnmappedArgumentsObject";
     const COST: u8 = 4;
 }
+
+/// Deferred arguments keep their original positional values, even if
+/// the body assigns new values to the formal parameters before access.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CopyArgument;
+impl CopyArgument {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (index, dst): (super::IndexOperand, RegisterOperand),
+        context: &mut Context,
+    ) {
+        let frame = context.vm.frame();
+        let value = context
+            .vm
+            .stack
+            .get_argument(frame, usize::from(index))
+            .cloned()
+            .unwrap_or_default();
+        context.vm.set_register(dst.into(), value);
+    }
+}
+impl Operation for CopyArgument {
+    const NAME: &'static str = "CopyArgument";
+    const INSTRUCTION: &'static str = "INST - CopyArgument";
+    const COST: u8 = 2;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArgumentsLength;
+impl ArgumentsLength {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (dst, object, index): (RegisterOperand, RegisterOperand, super::IndexOperand),
+        context: &mut Context,
+    ) -> crate::JsResult<()> {
+        if context.vm.get_register(object.into()).is_undefined() {
+            let count = context.vm.frame().argument_count;
+            context.vm.set_register(dst.into(), count.into());
+            Ok(())
+        } else {
+            super::GetLengthProperty::operation((dst, object, index), context)
+        }
+    }
+}
+impl Operation for ArgumentsLength {
+    const NAME: &'static str = "ArgumentsLength";
+    const INSTRUCTION: &'static str = "INST - ArgumentsLength";
+    const COST: u8 = 4;
+}
+
+/// The first ordinary read may occur inside a nested lexical environment.
+/// Resolve the function rather than using the current block for aliases.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RealizeMappedArguments;
+impl RealizeMappedArguments {
+    #[inline(always)]
+    pub(crate) fn operation(dst: RegisterOperand, context: &mut Context) {
+        let frame = context.vm.frame();
+        let function = context
+            .vm
+            .stack
+            .get_function(frame)
+            .expect("arguments function");
+        let (env, _) = frame
+            .environments
+            .outer_function_environment(false)
+            .expect("non-local parameter environment");
+        let obj = MappedArguments::new(
+            &function,
+            &frame.code_block().mapped_arguments_binding_indices,
+            context.vm.stack.get_arguments(frame),
+            &env,
+            &frame.realm,
+        );
+        context.vm.set_register(dst.into(), obj.into());
+    }
+}
+impl Operation for RealizeMappedArguments {
+    const NAME: &'static str = "RealizeMappedArguments";
+    const INSTRUCTION: &'static str = "INST - RealizeMappedArguments";
+    const COST: u8 = 8;
+}

@@ -217,6 +217,8 @@ impl CodeBlock {
                 | Instruction::DrainResources { .. }
                 | Instruction::GetArgumentRange { .. }
                 | Instruction::GetArgumentPair { .. }
+                | Instruction::CopyArgument { .. }
+                | Instruction::RealizeMappedArguments { .. }
                 | Instruction::GetArgument { .. } => {
                     graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
                     graph.add_edge(previous_pc, pc, None, Color::None, EdgeStyle::Line);
@@ -260,6 +262,7 @@ impl CodeBlock {
                     graph.add_edge(previous_pc, pc, None, Color::None, EdgeStyle::Line);
                 }
                 Instruction::GetPropertyByNameWithThis { .. }
+                | Instruction::ArgumentsLength { .. }
                 | Instruction::GetLengthProperty { .. }
                 | Instruction::GetPropertyByName { .. }
                 | Instruction::GetPropertyByValue { .. }
@@ -438,10 +441,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved5
-                | Instruction::Reserved6
-                | Instruction::Reserved7
-                | Instruction::Reserved8
+                Instruction::Reserved8
                 | Instruction::Reserved9
                 | Instruction::Reserved10
                 | Instruction::Reserved11

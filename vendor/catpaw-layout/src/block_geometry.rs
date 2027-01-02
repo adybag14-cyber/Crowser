@@ -13,10 +13,11 @@ use style::values::specified::box_::{DisplayInside, DisplayOutside, Overflow};
 use stylo_taffy::{Axes, TaffyStyloStyle};
 use taffy::{CoreStyle, LengthPercentage, LengthPercentageAuto};
 
-/// Measurable ordinary blocks in document coordinates. All have the body
-/// as their offset parent. The root and body themselves are not exposed.
+/// Measurable ordinary blocks in document coordinates. A relatively
+/// positioned container with auto insets keeps its normal flow position
+/// but becomes the offset parent. Omit root and body from the results.
 pub struct BlockGeometry {
-    rects: NodeTable<Rect>,
+    rects: NodeTable<(Rect, NodeId)>,
     body: NodeId,
 }
 
@@ -37,7 +38,9 @@ fn plain(style: &ComputedValues) -> bool {
     let wrapper = TaffyStyloStyle(style, Axes::Horizontal, false, None, None);
     let min = wrapper.min_size();
     let max = wrapper.max_size();
-    b.position == Position::Static
+    (b.position == Position::Static
+        || (b.position == Position::Relative
+            && zero(wrapper.inset(), LengthPercentageAuto::auto())))
         && !b.float.is_floating()
         && !style.writing_mode.is_vertical()
         && style.writing_mode.is_bidi_ltr()
@@ -78,11 +81,17 @@ impl BlockGeometry {
             rects: NodeTable::default(),
             body,
         };
-        result.flow(dom, styles, root, Rect::new(0., 0., width, 0.), 0)?;
+        result.flow(dom, styles, root, Rect::new(0., 0., width, 0.), 0, body)?;
         Some(result)
     }
-    pub fn get(&self, node: NodeId) -> Option<(Rect, NodeId)> {
-        Some((*self.rects.get(node)?, self.body))
+    pub fn get(&self, node: NodeId) -> Option<(Rect, NodeId, f32)> {
+        let &(bounds, parent) = self.rects.get(node)?;
+        let origin = if parent == self.body {
+            0.
+        } else {
+            self.rects.get(parent)?.0.y
+        };
+        Some((bounds, parent, origin))
     }
 
     /// An auto-height block can only contain other measured blocks.
@@ -95,6 +104,7 @@ impl BlockGeometry {
         node: NodeId,
         mut bounds: Rect,
         depth: usize,
+        offset_parent: NodeId,
     ) -> Option<f32> {
         if depth > 48 {
             return None;
@@ -158,6 +168,11 @@ impl BlockGeometry {
         if let Some(w) = width {
             bounds.width = w;
         }
+        let anchor = if depth > 1 && style.get_box().position == Position::Relative {
+            node
+        } else {
+            offset_parent
+        };
         let mut total = 0.;
         for child in dom.children(node) {
             match dom.kind(child) {
@@ -204,14 +219,14 @@ impl BlockGeometry {
                 }
                 NodeKind::Element(_) => {
                     let at = Rect::new(bounds.x, bounds.y + total, bounds.width, 0.);
-                    total += self.flow(dom, styles, child, at, depth + 1)?;
+                    total += self.flow(dom, styles, child, at, depth + 1, anchor)?;
                 }
                 _ => return None,
             }
         }
         bounds.height = height.unwrap_or(total);
         if depth > 1 {
-            self.rects.insert(node, bounds);
+            self.rects.insert(node, (bounds, offset_parent));
         }
         Some(bounds.height)
     }

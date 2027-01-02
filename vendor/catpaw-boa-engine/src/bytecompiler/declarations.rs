@@ -22,6 +22,60 @@ use boa_interner::{JStrRef, Sym};
 #[cfg(feature = "annex-b")]
 use boa_ast::operations::annex_b_function_declarations_names;
 
+/// A local arguments binding can be deferred if it is never written.
+/// Restrict the optimization to property reads and direct call arguments.
+/// Reject declaration, assignment, pattern and update targets. Captured
+/// bindings, with and direct eval are excluded by the scope analysis.
+fn arguments_reads(body: &FunctionBody) -> bool {
+    use boa_ast::{
+        Expression,
+        expression::{
+            Call, Identifier,
+            access::{PropertyAccess, PropertyAccessField},
+        },
+        visitor::{VisitWith, Visitor},
+    };
+    use std::ops::ControlFlow::{self, Break, Continue};
+    #[derive(Default)]
+    struct Reads {
+        properties: bool,
+    }
+    impl<'ast> Visitor<'ast> for Reads {
+        type BreakTy = ();
+        fn visit_identifier(&mut self, id: &'ast Identifier) -> ControlFlow<()> {
+            if id.sym() == Sym::ARGUMENTS {
+                Break(())
+            } else {
+                Continue(())
+            }
+        }
+        fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
+            if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = node
+                && matches!(access.target(),Expression::Identifier(id) if id.sym()==Sym::ARGUMENTS)
+            {
+                if let PropertyAccessField::Expr(key) = access.field() {
+                    self.visit_expression(key)?;
+                } else {
+                    self.properties = true;
+                }
+                return Continue(());
+            }
+            node.visit_with(self)
+        }
+        fn visit_call(&mut self, node: &'ast Call) -> ControlFlow<()> {
+            self.visit_expression(node.function())?;
+            for arg in node.args() {
+                if !matches!(arg,Expression::Identifier(id) if id.sym()==Sym::ARGUMENTS) {
+                    self.visit_expression(arg)?;
+                }
+            }
+            Continue(())
+        }
+    }
+    let mut reads = Reads::default();
+    body.visit_with(&mut reads).is_continue() && reads.properties
+}
+
 /// `GlobalDeclarationInstantiation ( script, env )`
 ///
 /// This diverges from the specification by separating the context from the compilation process.
@@ -1024,26 +1078,44 @@ impl ByteCompiler<'_> {
             let arguments = arguments.to_js_string(self.interner());
 
             // a. If strict is true or simpleParameterList is false, then
-            let value = self.register_allocator.alloc();
-            if strict || !formals.is_simple() {
-                // i. Let ao be CreateUnmappedArgumentsObject(argumentsList).
-                self.bytecode
-                    .emit_create_unmapped_arguments_object(value.variable());
-            }
-            // b. Else,
-            else {
-                // i. NOTE: A mapped argument object is only provided for non-strict functions
-                //          that don't have a rest parameter, any parameter
-                //          default value initializers, or any destructured parameters.
-                // ii. Let ao be CreateMappedArgumentsObject(func, formals, argumentsList, env).
-                self.bytecode
-                    .emit_create_mapped_arguments_object(value.variable());
-                self.emitted_mapped_arguments_object_opcode = true;
-            }
+            let binding = self
+                .lexical_scope
+                .get_identifier_reference(arguments.clone());
+            if !generator
+                && !self.is_async()
+                && !self.in_with
+                && binding.local()
+                && formals.is_simple()
+                && !formals.has_duplicates()
+                && !formals.as_ref().is_empty()
+                && arguments_reads(body)
+                && let super::BindingKind::Local(Some(slot)) = self.insert_binding(binding)
+            {
+                self.deferred_arguments = Some(slot);
+                self.emitted_mapped_arguments_object_opcode = !strict;
+                self.bytecode.emit_store_undefined(slot.into());
+            } else {
+                let value = self.register_allocator.alloc();
+                if strict || !formals.is_simple() {
+                    // i. Let ao be CreateUnmappedArgumentsObject(argumentsList).
+                    self.bytecode
+                        .emit_create_unmapped_arguments_object(value.variable());
+                }
+                // b. Else,
+                else {
+                    // i. NOTE: A mapped argument object is only provided for non-strict functions
+                    //          that don't have a rest parameter, any parameter
+                    //          default value initializers, or any destructured parameters.
+                    // ii. Let ao be CreateMappedArgumentsObject(func, formals, argumentsList, env).
+                    self.bytecode
+                        .emit_create_mapped_arguments_object(value.variable());
+                    self.emitted_mapped_arguments_object_opcode = true;
+                }
 
-            // e. Perform ! env.InitializeBinding("arguments", ao).
-            self.emit_binding(BindingOpcode::InitLexical, arguments, &value);
-            self.register_allocator.dealloc(value);
+                // e. Perform ! env.InitializeBinding("arguments", ao).
+                self.emit_binding(BindingOpcode::InitLexical, arguments, &value);
+                self.register_allocator.dealloc(value);
+            }
         }
 
         // 22. If argumentsObjectNeeded is true, then
@@ -1070,7 +1142,8 @@ impl ByteCompiler<'_> {
             // A non-captured parameter is already a register. Keep
             // dependent initializers (including TDZ), mapped arguments,
             // rest and destructuring on their full evaluation paths.
-            if !parameter.is_rest_param()
+            if self.deferred_arguments.is_none()
+                && !parameter.is_rest_param()
                 && let Some(tag) =
                     crate::vm::opcode::GetArgumentDefaults::literal(parameter.variable().init())
                 && let Binding::Identifier(ident) = parameter.variable().binding()
@@ -1105,8 +1178,15 @@ impl ByteCompiler<'_> {
             if parameter.is_rest_param() {
                 self.bytecode.emit_rest_parameter_init(value.variable());
             } else {
-                self.bytecode
-                    .emit_get_argument((i as u32).into(), value.variable());
+                if self.deferred_arguments.is_some() {
+                    // The object can still be requested after a parameter
+                    // is rebound. Keep the original argument vector intact.
+                    self.bytecode
+                        .emit_copy_argument((i as u32).into(), value.variable());
+                } else {
+                    self.bytecode
+                        .emit_get_argument((i as u32).into(), value.variable());
+                }
             }
 
             match parameter.variable().binding() {

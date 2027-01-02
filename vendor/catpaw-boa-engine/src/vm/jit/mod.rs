@@ -66,7 +66,7 @@ impl KeyCache {
 #[derive(Debug)]
 struct Missing {
     epoch: Cell<u64>,
-    layouts: [Cell<u32>; 2],
+    layouts: [Cell<u32>; 4],
     empty: JsValue,
 }
 impl Default for Missing {
@@ -89,7 +89,7 @@ impl Missing {
         let epoch = PROTOTYPE_EPOCH.get();
         if epoch == u64::MAX
             || !matches!(key, crate::property::PropertyKey::String(_))
-            || !receiver.is_ordinary()
+            || !(receiver.is_ordinary() || receiver.is_array())
             || crate::JsObject::equals(receiver, global)
         {
             return;
@@ -104,16 +104,20 @@ impl Missing {
         let mut parent = data.shape().prototype();
         for _ in 0..8 {
             let Some(prototype) = parent else {
-                self.layouts[1].set(if self.epoch.get() == epoch {
-                    self.layouts[0].get()
-                } else {
-                    0
-                });
+                for index in (1..self.layouts.len()).rev() {
+                    self.layouts[index].set(if self.epoch.get() == epoch {
+                        self.layouts[index - 1].get()
+                    } else {
+                        0
+                    });
+                }
                 self.layouts[0].set(layout);
                 self.epoch.set(epoch);
                 return;
             };
-            if !prototype.is_ordinary() || crate::JsObject::equals(&prototype, global) {
+            if !(prototype.is_ordinary() || prototype.is_array())
+                || crate::JsObject::equals(&prototype, global)
+            {
                 return;
             }
             let Ok(data) = prototype.try_borrow() else {

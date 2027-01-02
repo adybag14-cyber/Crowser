@@ -431,6 +431,7 @@ impl CodeBlock {
             | Instruction::This { dst }
             | Instruction::NewTarget { dst }
             | Instruction::ImportMeta { dst }
+            | Instruction::RealizeMappedArguments { dst }
             | Instruction::CreateMappedArgumentsObject { dst }
             | Instruction::CreateUnmappedArgumentsObject { dst }
             | Instruction::RestParameterInit { dst }
@@ -502,6 +503,7 @@ impl CodeBlock {
             | Instruction::StoreLiteral { index, dst }
             | Instruction::ThisForObjectEnvironmentName { index, dst }
             | Instruction::GetFunction { index, dst }
+            | Instruction::CopyArgument { index, dst }
             | Instruction::GetArgument { index, dst } => {
                 format!("index:{index}, dst:{dst}")
             }
@@ -761,7 +763,12 @@ impl CodeBlock {
             | Instruction::GetMethod { object, name_index } => {
                 format!("object:{object}, name_index:{name_index}")
             }
-            Instruction::GetLengthProperty {
+            Instruction::ArgumentsLength {
+                dst,
+                value,
+                ic_index,
+            }
+            | Instruction::GetLengthProperty {
                 dst,
                 value,
                 ic_index,
@@ -1017,10 +1024,7 @@ impl CodeBlock {
             | Instruction::PopPrivateEnvironment
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved5
-            | Instruction::Reserved6
-            | Instruction::Reserved7
-            | Instruction::Reserved8
+            Instruction::Reserved8
             | Instruction::Reserved9
             | Instruction::Reserved10
             | Instruction::Reserved11

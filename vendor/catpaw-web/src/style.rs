@@ -205,12 +205,9 @@ fn computed_value(cx: &Cx<'_>, element: NodeId, subject: Subject, property: &str
     }
     if pseudo.is_none()
         && matches!(property, "width" | "height")
-        && let Some(dimension) =
-            crate::layout::with_measurement(cx.page, element, false, |tree, _| {
-                let (width, height) = tree.used_size(tree.box_of(element)?);
-                Some(if property == "width" { width } else { height })
-            })
+        && let Some((width, height)) = crate::layout::used_size(cx.page, element)
     {
+        let dimension = if property == "width" { width } else { height };
         return format!("{dimension}px");
     }
     stylesheets::computed_value(cx.page, element, pseudo, property)

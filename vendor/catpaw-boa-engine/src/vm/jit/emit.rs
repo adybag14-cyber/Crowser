@@ -297,7 +297,7 @@ macro_rules! select {
 
 fn helper(op: O) -> Option<Helper> {
     Some(
-        select!(op; GetPrivateField,GetNameOrUndefined,CreateMappedArgumentsObject,CreateUnmappedArgumentsObject,In,CopyDataProperties,Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
+        select!(op; GetPrivateField,GetNameOrUndefined,ArgumentsLength,RealizeMappedArguments,CreateMappedArgumentsObject,CreateUnmappedArgumentsObject,In,CopyDataProperties,Add,Sub,Mul,Div,Mod,BitAnd,BitOr,BitXor,ShiftLeft,ShiftRight,UnsignedShiftRight,
         LessThan,LessThanOrEq,GreaterThan,GreaterThanOrEq,Eq,NotEq,StrictEq,StrictNotEq,Neg,Inc,Dec,
         CreateForInIterator,IteratorNext,IteratorDone,IteratorValue,IteratorReturn,
         SetAccumulator,SetRegisterFromAccumulator,PushValueToArray,DefVar,
@@ -500,6 +500,27 @@ impl Asm {
             O::BitwiseLiteral if valid(a) && valid(b) => {
                 let guards = self.exits.len();
                 self.bitwise(a, b, O::decode(c), (packed >> 24) as u32)?;
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::GetArgumentPair if valid(b) && valid(c) && b != c => {
+                let guards = self.exits.len();
+                self.plain_arguments(a, &[b, c]);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::GetArgumentRange
+                if (2..=8).contains(&c)
+                    && u32::from(b) + u32::from(c) <= regs
+                    && b.checked_add(c).is_some_and(|end| end <= 254) =>
+            {
+                let guards = self.exits.len();
+                let targets: Vec<_> = (b..b + c).collect();
+                self.plain_arguments(a, &targets);
+                self.slow(guards, helper(op)?, packed);
+            }
+            O::CopyArgument if valid(b) => self.copy_argument(a, b),
+            O::ArgumentsLength if valid(a) && valid(b) => {
+                let guards = self.exits.len();
+                self.arguments_length(a, b);
                 self.slow(guards, helper(op)?, packed);
             }
             O::GetArgument if valid(b) => {
@@ -789,11 +810,9 @@ impl Asm {
             {
                 self.bytes(&[0x31, 0xdb]); // unverified operand stack room
                 self.binding_address(index, locator.binding_index());
-                self.bytes(&[0x4c, 0x89, 0xe7, 0x48, 0x89, 0xc6, 0xba]); // rdi=run, rsi=slot
-                self.imm(u32::from(b));
-                self.call(helpers::push_binding as *const () as usize);
-                self.bytes(&[0x49, 0x89, 0xc5]);
-                self.bytes(DEC);
+                let guards = self.exits.len();
+                self.push_lexical(b != 0);
+                self.slow(guards, helper(op)?, packed);
             }
             O::GetName | O::SetName | O::GetNameOrUndefined if valid(a) => {
                 let binding = code.bindings.get(usize::from(b))?;

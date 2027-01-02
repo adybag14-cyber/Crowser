@@ -15,7 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use url::Url;
 
 use crate::bot_auth::{BotAuthConfig, BotAuthSigner};
@@ -74,6 +74,12 @@ pub enum NetError {
     #[error("replay: no recorded answer for {} {}", .0.method, .0.url)]
     Unrecorded(Box<Unrecorded>),
 }
+
+/// The page thread can be occupied by synchronous JavaScript for many
+/// seconds. Its connection tasks may not have polled a peer's close
+/// before the next navigation. Limit idle retention on checkout too,
+/// without replaying partially sent requests or changing their deadlines.
+const CONNECTION_IDLE: Duration = Duration::from_secs(3);
 
 impl NetError {
     /// Map the network failure chain to the transport category exposed
@@ -932,6 +938,8 @@ impl NetClient {
             .wrap_connector(transport.clone());
         let inner = Client::builder(TokioExecutor::new())
             .http1_title_case_headers(true)
+            .pool_timer(TokioTimer::new())
+            .pool_idle_timeout(CONNECTION_IDLE)
             .build(https.clone());
         let https_h1 = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls)
@@ -940,6 +948,8 @@ impl NetClient {
             .wrap_connector(transport);
         let h1 = Client::builder(TokioExecutor::new())
             .http1_title_case_headers(true)
+            .pool_timer(TokioTimer::new())
+            .pool_idle_timeout(CONNECTION_IDLE)
             .build(https_h1.clone());
         Ok(self.tls.get_or_init(|| TlsClients {
             inner,
@@ -1339,6 +1349,8 @@ impl NetClient {
             let plain = self.plain.get_or_init(|| {
                 Client::builder(TokioExecutor::new())
                     .http1_title_case_headers(true)
+                    .pool_timer(TokioTimer::new())
+                    .pool_idle_timeout(CONNECTION_IDLE)
                     .build(self.transport.clone())
             });
             // Only fetch-like destinations can need a replay for HTTP 421.
@@ -1554,13 +1566,28 @@ impl NetClient {
         // Stream successful identity GETs with no declared length,
         // including slowly arriving chunked responses. Cacheable results
         // and compressed bodies still require the complete representation.
-        let observer=observer.filter(|_|{
-            let h=&parts.headers;
-            let event=h.get(http::header::CONTENT_TYPE)
-                .and_then(|v|v.to_str().ok()).is_some_and(|v|v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/event-stream"));
-            let may_cache=h.contains_key(http::header::ETAG) || h.contains_key(http::header::LAST_MODIFIED)
-                || h.contains_key(http::header::EXPIRES) || h.get_all(http::header::CACHE_CONTROL).iter().any(|v|v.to_str().is_ok_and(|v|v.to_ascii_lowercase().contains("max-age")));
-            parts.status==StatusCode::OK && method==Method::GET && !h.contains_key(CONTENT_ENCODING)
+        let observer = observer.filter(|_| {
+            let h = &parts.headers;
+            let event = h
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("text/event-stream")
+                });
+            let may_cache = h.contains_key(http::header::ETAG)
+                || h.contains_key(http::header::LAST_MODIFIED)
+                || h.contains_key(http::header::EXPIRES)
+                || h.get_all(http::header::CACHE_CONTROL).iter().any(|v| {
+                    v.to_str()
+                        .is_ok_and(|v| v.to_ascii_lowercase().contains("max-age"))
+                });
+            parts.status == StatusCode::OK
+                && method == Method::GET
+                && !h.contains_key(CONTENT_ENCODING)
                 && (event || !h.contains_key(CONTENT_LENGTH) && !may_cache)
         });
         if let Some(notify) = observer {

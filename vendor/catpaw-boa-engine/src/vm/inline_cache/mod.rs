@@ -267,10 +267,8 @@ impl InlineCache {
         if let Some(extra) = self.extra.borrow_mut().as_mut() {
             extra.entries = ThinVec::new();
         }
-        // Keep two direct slots for a subsequent stable phase.
-        for item in &self.data[2..] {
-            item.set(DataSlot::default());
-        }
+        // Keep the existing own data slots. They use non-recycled
+        // layout stamps without GC edges even at a megamorphic site.
     }
 
     /// A previously verified constructor wrote all of these data fields
@@ -736,7 +734,7 @@ impl InlineCache {
             self.become_megamorphic();
         }
         if self.megamorphic.get() {
-            index = index.min(1);
+            index = index.min(PIC_CAPACITY - 1);
         }
         for i in (1..=index).rev() {
             self.data[i].set(self.data[i - 1].get());
@@ -747,8 +745,8 @@ impl InlineCache {
 
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {
         if self.megamorphic.get() {
-            // Immutable stamps hold no heap references. Two can
-            // still cover a later stable phase.
+            // Immutable stamps hold no heap references. Continue
+            // using the full fixed array for later stable phases.
             // Prototype, unique and accessor cases keep using full lookup.
             self.remember_data(shape, slot);
             return;
