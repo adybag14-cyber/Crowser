@@ -140,7 +140,7 @@ pub struct Context {
     /// Unique identifier for each parser instance used during the context lifetime.
     parser_identifier: u32,
 
-    data: HostDefined<dyn Any>,
+    pub(crate) data: HostDefined<dyn Any>,
 }
 
 impl std::fmt::Debug for Context {

@@ -40,6 +40,7 @@ pub(super) struct Run<'a> {
     pub spare: Iterators,
     pub vm: &'a mut Vm,
     pub stack: ArrayVec<Activation, 16>,
+    pub host_data: &'a crate::HostDefined<dyn std::any::Any>,
 }
 
 #[repr(C)]

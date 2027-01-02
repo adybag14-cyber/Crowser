@@ -102,10 +102,30 @@ impl IntrinsicObject for String {
             .method(Self::concat, js_string!("concat"), 1)
             .method(Self::repeat, js_string!("repeat"), 1)
             .method(Self::slice, js_string!("slice"), 2)
-            .method(Self::starts_with, js_string!("startsWith"), 1)
-            .method(Self::ends_with, js_string!("endsWith"), 1)
-            .method(Self::includes, js_string!("includes"), 1)
-            .method(Self::index_of, js_string!("indexOf"), 1)
+            .tagged_method(
+                Self::starts_with,
+                js_string!("startsWith"),
+                1,
+                crate::native_function::BuiltinFastTag::StringStartsWith,
+            )
+            .tagged_method(
+                Self::ends_with,
+                js_string!("endsWith"),
+                1,
+                crate::native_function::BuiltinFastTag::StringEndsWith,
+            )
+            .tagged_method(
+                Self::includes,
+                js_string!("includes"),
+                1,
+                crate::native_function::BuiltinFastTag::StringIncludes,
+            )
+            .tagged_method(
+                Self::index_of,
+                js_string!("indexOf"),
+                1,
+                crate::native_function::BuiltinFastTag::StringIndexOf,
+            )
             .method(Self::is_well_formed, js_string!("isWellFormed"), 0)
             .method(Self::last_index_of, js_string!("lastIndexOf"), 1)
             .method(Self::locale_compare, js_string!("localeCompare"), 1)

@@ -1362,6 +1362,29 @@ impl<'ctx> ByteCompiler<'ctx> {
                 _ => {}
             }
         }
+        // The property is only consumed as a condition. Branch on the
+        // borrowed value instead of retaining a temporary across the two
+        // control-flow successors. Keep length on the dedicated path.
+        if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = test
+            && let PropertyAccessField::Const(field) = access.field()
+            && let Some(local) = self.local_operand(access.target())
+            && !self.in_with
+            && !cfg!(any(feature = "trace", feature = "fuzz"))
+        {
+            let key = self.resolve_identifier_expect(*field);
+            if key != StaticJsStrings::LENGTH {
+                let ic = self.ic.len() as u32;
+                self.ic.push(InlineCache::new(key));
+                let index = self.next_opcode_location();
+                self.bytecode.emit_jump_if_property(
+                    Self::DUMMY_ADDRESS,
+                    local,
+                    ic.into(),
+                    u8::from(expected),
+                );
+                return Label { index };
+            }
+        }
         let mut index = Self::DUMMY_ADDRESS;
         self.compile_expr_operand(test, |compiler, value| {
             index = compiler.next_opcode_location();

@@ -1398,6 +1398,7 @@ impl Runtime {
             .get(trap_get)
             .host_lookup(legacy_lookup)
             .host_next(collection_next)
+            .host_probe(probe_data)
             .set(trap_set)
             .has(trap_has)
             .delete_property(trap_delete)
@@ -4003,6 +4004,39 @@ fn native_list_length(rt: &Runtime, iface: I, proto: &JsObject, key: &PropertyKe
 /// expando or prototype has changed. Only return an existing wrapper, so
 /// moving the iterator forward cannot race an author callback or GC.
 fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Option<JsValue>> {
+    let rt = &ctx.get_data::<RuntimeHandle>()?.0;
+    existing_entry(rt, target, index)
+}
+
+// Only the host data is available during compiled calls. Do not
+// synthesize a wrapper, invoke JS or keep a method across DOM mutations.
+fn probe_data(
+    target: &JsObject,
+    key: &PropertyKey,
+    data: &boa_engine::HostDefined<dyn std::any::Any>,
+) -> Option<Option<JsValue>> {
+    let rt = &data.get::<RuntimeHandle>()?.0;
+    match key {
+        PropertyKey::Index(index) => existing_entry(rt, target, index.get()),
+        PropertyKey::String(_) => {
+            let w = target.downcast_ref::<NodeWrapper>()?;
+            if w.iface != I::Document || !catpaw_web::known_unnamed_document(&rt.page, w.id) {
+                return None;
+            }
+            drop(w);
+            let proto = target.prototype()?;
+            let protos = rt.protos.try_borrow().ok()?;
+            if !JsObject::equals(protos[I::Document as usize].as_ref()?, &proto) {
+                return None;
+            }
+            let descriptor = proto.try_borrow().ok()?.properties().get(key)?;
+            Some(Some(descriptor.value()?.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn existing_entry(rt: &Runtime, target: &JsObject, index: u32) -> Option<Option<JsValue>> {
     let (id, iface) = {
         let wrapper = target.downcast_ref::<ObjectWrapper>()?;
         (wrapper.id, wrapper.iface)
@@ -4011,7 +4045,6 @@ fn collection_next(target: &JsObject, index: u32, ctx: &Context) -> Option<Optio
         return None;
     }
     let length = PropertyKey::String(js_string!("length"));
-    let rt = &ctx.get_data::<RuntimeHandle>()?.0;
     if rt.defs[iface as usize]?.exotic.as_ref()?.override_builtins {
         return None;
     }

@@ -194,6 +194,18 @@ impl Asm {
         self.bind(done);
     }
 
+    pub(super) fn test_property(&mut self, site: &InlineCache, base: u8, missing: usize) {
+        // The receiver remains rooted. ToBoolean cannot invoke script,
+        // even for objects. Keep the typed DDA and BigInt rules.
+        extern "C" fn truth(value: &JsValue) -> u32 {
+            u32::from(value.to_boolean())
+        }
+        self.named_address(site, base, false, false, false, Some(missing));
+        self.bytes(&[0x48, 0x89, 0xf7]);
+        self.call(truth as *const () as usize);
+        self.bytes(&[0x85, 0xc0]);
+    }
+
     pub(super) fn named(
         &mut self,
         site: &InlineCache,

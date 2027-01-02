@@ -135,8 +135,20 @@ pub(super) fn suspend(run: &mut Run<'_>, pc: u32) -> bool {
 }
 
 fn prepare(run: &mut Run<'_>, pc: u32) -> Option<()> {
-    let a = run.stack.last()?;
-    let code = &a.code;
+    // The outermost compiled frame already has a published VM frame.
+    // Use the same checked host dispatch for its calls. Only the pending
+    // native name needs to be restored if this call re-enters JS.
+    if !run.room() || run.len >= run.limit {
+        return None;
+    }
+    let vm = &mut *run.vm;
+    let (code, rp) = match run.stack.last() {
+        Some(a) => (&a.code, a.rp as usize),
+        None => {
+            let root = vm.frames.last()?;
+            (&root.code_block, root.rp as usize)
+        }
+    };
     let bytes = code.bytecode.bytes.get(pc as usize..)?;
     let op = O::decode(*bytes.first()?);
     let width = match op {
@@ -146,11 +158,9 @@ fn prepare(run: &mut Run<'_>, pc: u32) -> Option<()> {
         _ => return None,
     };
     let fields = bytes.get(1..width)?;
-    if fields.iter().any(|&r| r >= 254) || !run.room() || run.len >= run.limit {
+    if fields.iter().any(|&r| r >= 254) {
         return None;
     }
-    let vm = &mut *run.vm;
-    let rp = a.rp as usize;
     let stack = &mut vm.stack.stack;
     let mut sibling = false;
     let mut args = ArrayVec::new();
@@ -227,6 +237,9 @@ fn prepare(run: &mut Run<'_>, pc: u32) -> Option<()> {
     } else {
         vm.native_active_function.replace(target)
     };
+    if run.stack.is_empty() {
+        vm.frame_mut().pc = pc + width as u32;
+    }
     let d = vm.deferred.get_or_insert_with(Default::default);
     d.shadow = shadow;
     d.cause = op as u8;

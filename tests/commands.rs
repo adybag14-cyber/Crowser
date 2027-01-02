@@ -25716,3 +25716,237 @@ fn array_and_string_lookups_observe_later_prototype_edits() {
         serde_json::json!([11, 13, true, "own", true, "getter", ["test", "xy", 1], 1])
     );
 }
+
+#[test]
+fn hot_primitive_calls_preserve_string_units_and_fallbacks() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const owned=Object.prototype.hasOwnProperty;
+        function has(o,k){return owned.call(o,k)}
+        function search(s,n,p){return [s.indexOf(n,p),s.includes(n,p),s.startsWith(n,p),s.endsWith(n,p)]}
+        function parse(s){return Number(s)}
+        const item={a:4,b:undefined};
+        for(let i=0;i<1024;i++){
+          if(!has(item,'b')||has(item,'x')||parse(" 421 ")!==421||search("beta","ta",2)[0]!==2)throw Error("hot path");
+        }
+        let calls=0;
+        const wrapped=new Proxy(item,{getOwnPropertyDescriptor(t,k){calls++;return Object.getOwnPropertyDescriptor(t,k)}});
+        const key={toString(){calls++;return "a"}};
+        const values=[has(wrapped,key),calls,search("a😀b","b",3),search("abc","",Infinity),search("abc","bc",NaN),search("a😀b","\ude00",2),search("abc","ab",2.8)];
+        try{search("abc",/b/,1)}catch(e){values.push(e.name)}
+        values.push(parse({valueOf(){calls++;return 82}}),calls,Object.is(parse("-0"),-0));
+        owned.call=()=>92;
+        values.push(has(item,'x'));
+        return values;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        serde_json::json!([
+            true,
+            2,
+            [3, true, true, false],
+            [3, true, true, true],
+            [1, true, false, false],
+            [2, true, true, false],
+            [-1, false, false, true],
+            "TypeError",
+            82,
+            3,
+            true,
+            92
+        ])
+    );
+}
+
+#[test]
+fn property_branches_recheck_accessors_and_preserve_throw_order() {
+    let output = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+          function branch(obj){
+            if(obj.flag) return 1;
+            if(!obj.next)return 2;
+            return 3;
+          }
+          const obj={flag:true,next:false};
+          for(let i=0;i<2048;i++){obj.flag=i%2;if(branch(obj)!==(i%2?1:2))throw Error("branch")}
+          let reads=0;
+          const out=[branch({}),branch({flag:0n,next:3n}),branch({flag:NaN,next:""}),branch({flag:"0"}),branch({flag:[]}),branch({flag:document.all})];
+          Object.defineProperty(obj,"flag",{configurable:true,get(){reads++;return false}});
+          Object.defineProperty(obj,"next",{get(){reads++;throw Error("stop")}});
+          try{branch(obj)}catch(e){out.push([e.message,reads])}
+          delete obj.flag;
+          const proxy=new Proxy(obj,{get(t,k){reads++;return k==="next"}});
+          out.push(branch(proxy),reads);
+          function test(a,b){return [a===b,a==b,a!==b,a!=b]}
+          for(let i=0;i<1024;i++) {
+            const x="str"+i,y=("xx"+x).slice(2);
+            if(!test(x,y)[0]||test(x,y+"a")[1])throw Error("compare");
+          }
+          out.push(test("😀","a\ude00"), test("ö","ö"));
+          return out;
+        })()"#,
+    ]);
+    assert_eq!(
+        output,
+        serde_json::json!([
+            2,
+            3,
+            2,
+            1,
+            1,
+            2,
+            ["stop", 2],
+            3,
+            4,
+            [false, false, true, true],
+            [true, true, false, false]
+        ])
+    );
+}
+
+#[test]
+fn repeated_keyed_stores_observe_inherited_descriptors_and_extensibility() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const proto={}; const k=Symbol("dynamic");
+        function fill(o,key,n){'use strict';o[key]=n;return o}
+        function warm() {
+          for(let i=0;i<1024;i++){
+            const o=Object.create(proto);
+            fill(o,"a",i);fill(o,"b",i+1);fill(o,k,i+2);fill(o,"a",i+3);
+            if(o.a!==i+3||o.b!==i+1||o[k]!==i+2)throw Error("key");
+          }
+        }
+        warm();
+        const events=[];
+        Object.defineProperty(proto,"a",{set(x){events.push("setter",x)},configurable:true});
+        const a=fill(Object.create(proto),"a",42);
+        events.push(Object.hasOwn(a,"a"));
+        delete proto.a;
+        warm();
+        Object.defineProperty(proto,"a",{value:2,writable:false,configurable:true});
+        try{fill(Object.create(proto),"a",3)}catch(e){events.push(e.name)}
+        delete proto.a;
+        warm();
+        try{fill(Object.preventExtensions(Object.create(proto)),"a",2)}catch(e){events.push(e.name)}
+        const o=fill(Object.create(proto),"a",2);
+        Object.defineProperty(o,"a",{writable:false});
+        try{fill(o,"a",3)}catch(e){events.push(e.name)}
+        events.push(o.a,fill({},"9",8)[9]);
+        return events;
+    })()"#,
+    ]);
+    assert_eq!(
+        value,
+        serde_json::json!([
+            "setter",
+            42,
+            false,
+            "TypeError",
+            "TypeError",
+            "TypeError",
+            2,
+            8
+        ])
+    );
+}
+
+#[test]
+fn direct_host_calls_keep_reentry_exceptions_and_the_live_receiver() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><div data-n=3>one</div><div></div>",
+        "--script",
+        r#"(()=>{
+          const n=document.querySelector("div"), other=n.nextSibling;
+          let count=0,first=0;
+          function hot(q,run){
+            const body=q.textContent;
+            const name=q.getAttribute("data-n");
+            if(run)q.dispatchEvent(new Event("tick"));
+            return [body,name,q.nextSibling===other];
+          }
+          n.addEventListener("tick",()=>{
+            count++;first+=Number(hot(n,false)[1]);
+            if(count===200)n.textContent="two";
+          });
+          for(let i=0;i<512;i++)hot(n,true);
+          const result=hot(n,false);
+          n.getAttribute=function(key){if(this!==n)throw Error("receiver");return key};
+          result.push(hot(n,false)[1]);
+          delete n.getAttribute;
+          Object.defineProperty(n,"textContent",{get(){throw Error("getter")}});
+          try{hot(n,false)}catch(e){result.push(e.message)}
+          result.push(count,first);
+          return result;
+        })()"#,
+    ]);
+    assert_eq!(
+        value,
+        serde_json::json!(["two", "3", true, "data-n", "getter", 512, 1536])
+    );
+}
+
+#[test]
+fn compiled_host_reads_recheck_document_methods_and_collection_shapes() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><p>one</p><p>two</p>",
+        "--script",
+        r#"(()=>{
+           const doc=document;
+           const saved=Document.prototype.createElement;
+           const build=(d,name)=>d.createElement(name);
+           function read(list) {let text="";for(const node of list)text+=node.textContent;return text}
+           const nodes=doc.querySelectorAll("p"),live=doc.getElementsByTagName("p");
+           for(let i=0;i<512;i++){
+             if(build(doc,"i").nodeName!=="I"||read(nodes)!=="onetwo"||read(live)!=="onetwo")throw Error("wrapper");
+           }
+           const log=[];
+           Object.defineProperty(doc,"createElement",{get(){log.push("own");return function(n){return [this===doc,n]};},configurable:true});
+           log.push(build(doc,"x"));
+           delete doc.createElement;
+           Document.prototype.createElement=function(n){return n+"!"};
+           log.push(build(doc,"changed"));
+           Document.prototype.createElement=saved;
+           log.push(build(doc,"em").nodeName);
+           doc.body.firstElementChild.remove();
+           log.push(read(live),read(nodes));
+           Object.defineProperty(nodes,"length",{value:1,configurable:true});
+           log.push(read(nodes));
+           delete nodes.length;
+           const custom={[Symbol.iterator]:function*(){yield nodes[1]}};
+           log.push(read(custom),read(nodes));
+           return log;
+        })()"#,
+    ]);
+    assert_eq!(
+        value,
+        serde_json::json!([
+            "own",
+            [true, "x"],
+            "changed!",
+            "EM",
+            "two",
+            "onetwo",
+            "one",
+            "two",
+            "onetwo"
+        ])
+    );
+}

@@ -623,6 +623,26 @@ impl Operation for TestType {
     const COST: u8 = 3;
 }
 
+struct JumpIfProperty;
+impl JumpIfProperty {
+    #[inline(always)]
+    fn operation(
+        (address, object, ic, expected): (Address, RegisterOperand, IndexOperand, u8),
+        context: &mut Context,
+    ) -> crate::JsResult<()> {
+        let value = read_by_name::<false>(object, object, ic, context)?;
+        if value.to_boolean() == (expected != 0) {
+            context.vm.frame_mut().pc = address.into();
+        }
+        Ok(())
+    }
+}
+impl Operation for JumpIfProperty {
+    const NAME: &'static str = "JumpIfProperty";
+    const INSTRUCTION: &'static str = "INST - JumpIfProperty";
+    const COST: u8 = 6;
+}
+
 struct JumpIfType;
 impl JumpIfType {
     #[inline(always)]
@@ -2683,8 +2703,8 @@ generate_opcodes! {
     ArgumentsLength {dst:RegisterOperand, value:RegisterOperand, ic_index:IndexOperand},
     /// Materialize a mapped arguments object in its function environment.
     RealizeMappedArguments { dst:RegisterOperand },
-    /// Reserved [`Opcode`].
-    Reserved8 => Reserved,
+    /// Branch on the truthiness of an ordinary named property read.
+    JumpIfProperty {address:Address,object:RegisterOperand,ic_index:IndexOperand,expected:u8},
     /// Reserved [`Opcode`].
     Reserved9 => Reserved,
     /// Reserved [`Opcode`].

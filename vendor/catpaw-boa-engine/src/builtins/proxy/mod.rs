@@ -46,6 +46,12 @@ pub type HostLookup = fn(&JsObject, &PropertyKey, &mut Context) -> Option<JsResu
 /// nor the indexed access can run script.
 pub type HostNext = fn(&JsObject, u32, &Context) -> Option<Option<JsValue>>;
 
+/// Non-reentrant host reads during local execution. The target may only
+/// supply an existing data property or a live collection item. Return
+/// None to invoke normal lookup, Some(None) to end collection iteration.
+pub type HostProbe =
+    fn(&JsObject, &PropertyKey, &crate::HostDefined<dyn std::any::Any>) -> Option<Option<JsValue>>;
+
 #[derive(Debug, Clone, Trace, Finalize)]
 struct NativeLookup {
     realm: Realm,
@@ -54,6 +60,8 @@ struct NativeLookup {
     lookup: HostLookup,
     #[unsafe_ignore_trace]
     next: Option<HostNext>,
+    #[unsafe_ignore_trace]
+    probe: Option<HostProbe>,
 }
 
 /// Javascript `Proxy` object.
@@ -219,16 +227,45 @@ impl Proxy {
         next(target, index, ctx)
     }
 
+    /// A private proxy handler cannot be installed from JavaScript.
+    /// Never hold a borrow of the proxy across a reentrant lookup.
+    #[allow(dead_code)]
+    pub(crate) fn probe(
+        object: &JsObject,
+        key: &PropertyKey,
+        realm: &Realm,
+        host: &crate::HostDefined<dyn std::any::Any>,
+    ) -> Option<Option<JsValue>> {
+        let proxy = object.downcast_ref::<Self>()?;
+        let lookup = proxy.native_lookup.as_ref()?;
+        if &lookup.realm != realm {
+            return None;
+        }
+        let target = &proxy.data.as_ref()?.0;
+        if matches!(key, PropertyKey::String(_)) {
+            if !target.ordinary_name_lookup() {
+                return None;
+            }
+            let data = target.try_borrow().ok()?;
+            if data.pending_intrinsic || data.properties().contains_key(key) {
+                return None;
+            }
+        }
+        (lookup.probe?)(target, key, host)
+    }
+
     pub(crate) fn host_lookup(
         mut self,
         lookup: Option<HostLookup>,
         next: Option<HostNext>,
+        probe: Option<HostProbe>,
         realm: &Realm,
     ) -> Self {
         self.native_lookup = lookup.map(|lookup| NativeLookup {
             realm: realm.clone(),
             lookup,
             next,
+            probe,
         });
         self
     }

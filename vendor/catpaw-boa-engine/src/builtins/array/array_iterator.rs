@@ -125,12 +125,37 @@ impl ArrayIterator {
 
     /// A hole must not advance the cursor before a getter is consulted.
     #[cfg(not(any(feature = "trace", feature = "fuzz")))]
-    pub(crate) fn advance_dense(object: &JsObject) -> Option<Option<JsValue>> {
+    pub(crate) fn advance_dense(
+        object: &JsObject,
+        realm: &Realm,
+        host: &crate::HostDefined<dyn std::any::Any>,
+    ) -> Option<Option<JsValue>> {
         let mut iter = object.downcast_mut::<Self>()?;
         if iter.done {
             return Some(None);
         }
-        if !iter.array.is_array() || matches!(iter.kind, PropertyNameKind::KeyAndValue) {
+        if !iter.array.is_array() {
+            // The private host probe verifies the live length getter,
+            // index and existing wrapper. Do not advance on a miss.
+            if !matches!(iter.kind, PropertyNameKind::Value)
+                || iter.next_index >= u64::from(u32::MAX)
+            {
+                return None;
+            }
+            let value = crate::builtins::proxy::Proxy::probe(
+                &iter.array,
+                &(iter.next_index as u32).into(),
+                realm,
+                host,
+            )?;
+            if value.is_some() {
+                iter.next_index += 1;
+            } else {
+                iter.done = true;
+            }
+            return Some(value);
+        }
+        if matches!(iter.kind, PropertyNameKind::KeyAndValue) {
             return None;
         }
         let array = iter.array.try_borrow().ok()?;

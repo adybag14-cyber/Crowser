@@ -18,6 +18,7 @@ pub(super) extern "C" fn assign(dst: &mut JsValue, src: &JsValue) {
 #[inline]
 fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize> {
     let op = O::decode(OP);
+    let probe_room = op == O::PrepareNamedCall && run.room() && run.len < run.limit;
     if op == O::IteratorNext
         && (!run.room() || run.vm.stack.stack.len() >= run.vm.runtime_limits.stack_size_limit())
     {
@@ -164,7 +165,9 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                     }
                     iterators.push(record)
                 }
-                O::IteratorNext => iterators.last_mut()?.step_local(&frame.realm)?,
+                O::IteratorNext => iterators
+                    .last_mut()?
+                    .step_local(&frame.realm, run.host_data)?,
                 O::IteratorDone => stack[x] = iterators.last()?.done().into(),
                 O::IteratorValue => stack[x] = iterators.last()?.direct_value()?.clone(),
                 _ => {
@@ -373,6 +376,7 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                     &stack[y],
                     &code.ic[c].name.clone().into(),
                     &stack[x],
+                    None,
                 ))
             .then_some(())?;
         }
@@ -432,7 +436,13 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
         }
         O::SetPropertyByValue if c == d => {
             (opcode::write_indexed(&stack[z], &stack[y], &stack[x])
-                || store_key(frame.realm.global_object(), &stack[z], &stack[y], &stack[x])
+                || store_key(
+                    frame.realm.global_object(),
+                    &stack[z],
+                    &stack[y],
+                    &stack[x],
+                    compiled(code)?.keys.get((operands >> 32) as usize),
+                )
                 || opcode::append_indexed_dense(&stack[z], &stack[y], &stack[x], &frame.realm))
             .then_some(())?;
         }
@@ -538,29 +548,25 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
         O::PrepareNamedCall => {
             let method = local::load(&stack[x], &code.ic[b], false).or_else(|| {
                 if stack[x].is_string() {
-                    let name = &code.ic[b].name;
-                    let key = crate::property::PropertyKey::from(name.clone());
-                    if !matches!(key, crate::property::PropertyKey::String(_))
-                        || name == &boa_string::StaticJsStrings::LENGTH
-                    {
-                        return None;
-                    }
-                    return read_data(
-                        frame.realm.global_object(),
-                        frame
-                            .realm
-                            .intrinsics()
-                            .constructors()
-                            .string()
-                            .prototype_ref(),
+                    return string_method(&frame.realm, &code.ic[b].name);
+                }
+                let obj = stack[x].as_object()?;
+                let key = crate::property::PropertyKey::from(code.ic[b].name.clone());
+                if probe_room
+                    && matches!(key, crate::property::PropertyKey::String(_))
+                    && let Some(Some(value)) = crate::builtins::proxy::Proxy::probe(
+                        &obj,
                         &key,
-                        false,
-                    );
+                        &frame.realm,
+                        run.host_data,
+                    )
+                {
+                    return Some(value);
                 }
                 lookup_data(
                     frame.realm.global_object(),
-                    &stack[x].as_object()?,
-                    &crate::property::PropertyKey::from(code.ic[b].name.clone()),
+                    &obj,
+                    &key,
                     false,
                     Some(&code.ic[b]),
                 )
@@ -635,6 +641,27 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
             let yes = stack[x].to_boolean() == matches!(op, O::LogicalOr | O::JumpIfTrue);
             return Some(1 + usize::from(yes));
         }
+        O::JumpIfProperty => {
+            let ic = &code.ic[b];
+            let object = &stack[x];
+            let global = frame.realm.global_object();
+            let value = local::load(object, ic, false).or_else(|| {
+                lookup_data(
+                    global,
+                    &object.as_object()?,
+                    &ic.name.clone().into(),
+                    false,
+                    Some(ic),
+                )
+            })?;
+            if value.is_undefined()
+                && let Some(receiver) = object.as_object()
+                && let Some(miss) = compiled(code)?.missing.get(b)
+            {
+                miss.remember(global, &receiver, &ic.name.clone().into());
+            }
+            return Some(1 + usize::from(value.to_boolean() == (c != 0)));
+        }
         O::JumpIfType => return Some(1 + usize::from(opcode::type_test(&stack[x], b as u8))),
         O::JumpIfLooseNull | O::JumpIfNotLooseNull => {
             let null = stack[x].equal_without_conversion(&JsValue::null()) == Some(true);
@@ -685,6 +712,21 @@ fn data_key(key: &JsValue) -> Option<crate::property::PropertyKey> {
 
 // Walk only objects with ordinary HasProperty/Get. An existence check
 // need not invoke accessors. A read must leave them to full dispatch.
+fn string_method(realm: &crate::realm::Realm, name: &JsString) -> Option<JsValue> {
+    let key = crate::property::PropertyKey::from(name.clone());
+    if !matches!(key, crate::property::PropertyKey::String(_))
+        || name == &boa_string::StaticJsStrings::LENGTH
+    {
+        return None;
+    }
+    read_data(
+        realm.global_object(),
+        realm.intrinsics().constructors().string().prototype_ref(),
+        &key,
+        false,
+    )
+}
+
 fn read_data(
     global: &crate::JsObject,
     base: &crate::JsObject,
@@ -768,8 +810,21 @@ fn lookup_data(
 // Symbols and non-index strings are already canonical. Only write a
 // writable own data property, leaving conversions and inherited setters
 // to the ordinary [[Set]] implementation.
-fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value: &JsValue) -> bool {
-    use crate::{object::shape::slot::SlotAttributes, property::PropertyKey};
+fn store_key(
+    global: &crate::JsObject,
+    receiver: &JsValue,
+    key: &JsValue,
+    value: &JsValue,
+    feedback: Option<&std::cell::RefCell<super::KeyCache>>,
+) -> bool {
+    use crate::{
+        object::{
+            PROTOTYPE_EPOCH,
+            shape::{shared_shape::TransitionKey, slot::SlotAttributes},
+        },
+        property::PropertyKey,
+    };
+    let raw = key;
     let key = if let Some(s) = key.as_symbol() {
         PropertyKey::Symbol(s)
     } else if let Some(s) = key.as_string() {
@@ -789,6 +844,65 @@ fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value:
         if data.pending_intrinsic {
             return None;
         }
+        // This site accepts only ordinary writes of non-indexed keys.
+        // Keep the shape transition in the normal weak transition table.
+        // A hit proves a writable own slot, or an absent name for which
+        // all inherited descriptors permitted creation at this epoch.
+        let layout = data.shape().shared_layout_id();
+        let feedback = feedback.filter(|_| layout != 0);
+        const APPEND: u32 = u32::MAX;
+        let epoch = PROTOTYPE_EPOCH.get();
+        if let Some(cache) = feedback {
+            let cache = cache.borrow();
+            if let Some(entry) = cache
+                .entries
+                .iter()
+                .find(|e| e.layout == layout && e.key.strict_equals(raw))
+            {
+                if entry.index != APPEND {
+                    *data
+                        .properties_mut()
+                        .storage
+                        .get_mut(entry.index as usize)? = value.clone();
+                    return Some(());
+                }
+                if cache.epoch == epoch
+                    && epoch != u64::MAX
+                    && data.extensible
+                    && !crate::JsObject::equals(obj, global)
+                {
+                    let shape = data.shape().insert_property_transition(TransitionKey {
+                        property_key: key,
+                        attributes: SlotAttributes::WRITABLE
+                            | SlotAttributes::ENUMERABLE
+                            | SlotAttributes::CONFIGURABLE,
+                    });
+                    let properties = data.properties_mut();
+                    properties.shape = shape;
+                    properties.storage.push(value.clone());
+                    return Some(());
+                }
+            }
+        }
+        let remember = |index| {
+            if let Some(cache) = feedback {
+                let mut cache = cache.borrow_mut();
+                if index == APPEND && cache.epoch != epoch {
+                    // Older addition guards can never inherit this stamp.
+                    for slot in &mut cache.entries {
+                        if slot.index == APPEND {
+                            slot.layout = 0;
+                        }
+                    }
+                    cache.epoch = epoch;
+                }
+                cache.record(super::KeySlot {
+                    key: raw.clone(),
+                    layout,
+                    index,
+                });
+            }
+        };
         let Some(slot) = data.shape().lookup(&key) else {
             if !data.extensible || crate::JsObject::equals(obj, global) {
                 return None;
@@ -798,6 +912,7 @@ fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value:
             let mut parent = data.shape().prototype();
             for _ in 0..8 {
                 let Some(proto) = parent else {
+                    remember(APPEND);
                     data.properties_mut().insert(
                         &key,
                         crate::property::PropertyDescriptor::builder()
@@ -815,6 +930,9 @@ fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value:
                 let p = proto.try_borrow().ok()?;
                 if p.pending_intrinsic {
                     return None;
+                }
+                if feedback.is_some() {
+                    p.watched.set(true);
                 }
                 if let Some(slot) = p.shape().lookup(&key) {
                     if slot.attributes.is_accessor_descriptor()
@@ -834,6 +952,7 @@ fn store_key(global: &crate::JsObject, receiver: &JsValue, key: &JsValue, value:
         {
             return None;
         }
+        remember(slot.index);
         *data.properties_mut().storage.get_mut(slot.index as usize)? = value.clone();
         Some(())
     }) == Some(Some(()))
@@ -1196,6 +1315,9 @@ fn invoke_inner(
     let this = &stack[rp + receiver];
     let ic = &code.ic[index];
     let Some(method) = local::load(this, ic, false).or_else(|| {
+        if this.is_string() {
+            return string_method(&frame.realm, &ic.name);
+        }
         lookup_data(
             frame.realm.global_object(),
             &this.as_object()?,

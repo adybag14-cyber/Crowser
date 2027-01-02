@@ -142,6 +142,7 @@ pub struct JsProxyBuilder {
     get: Option<NativeFunctionPointer>,
     host_lookup: Option<crate::builtins::proxy::HostLookup>,
     host_next: Option<crate::builtins::proxy::HostNext>,
+    host_probe: Option<crate::builtins::proxy::HostProbe>,
     get_own_property_descriptor: Option<NativeFunctionPointer>,
     get_prototype_of: Option<NativeFunctionPointer>,
     has: Option<NativeFunctionPointer>,
@@ -206,6 +207,7 @@ impl JsProxyBuilder {
             get: None,
             host_lookup: None,
             host_next: None,
+            host_probe: None,
             get_own_property_descriptor: None,
             get_prototype_of: None,
             has: None,
@@ -298,6 +300,15 @@ impl JsProxyBuilder {
     #[must_use]
     pub fn host_lookup(mut self, lookup: crate::builtins::proxy::HostLookup) -> Self {
         self.host_lookup = Some(lookup);
+        self
+    }
+
+    /// Supply a read-only lookup for the same private handler. A hit
+    /// must not allocate a JS wrapper or invoke user code. All other
+    /// properties must request the normal trap by returning None.
+    #[must_use]
+    pub fn host_probe(mut self, probe: crate::builtins::proxy::HostProbe) -> Self {
+        self.host_probe = Some(probe);
         self
     }
 
@@ -558,6 +569,7 @@ impl JsProxyBuilder {
             Proxy::new(self.target, handler).host_lookup(
                 self.host_lookup,
                 self.host_next,
+                self.host_probe,
                 context.realm(),
             ),
         )

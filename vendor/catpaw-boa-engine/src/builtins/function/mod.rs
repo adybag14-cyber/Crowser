@@ -332,7 +332,12 @@ impl IntrinsicObject for BuiltInFunctionObject {
         BuiltInBuilder::from_standard_constructor::<Self>(realm)
             .method(Self::apply, js_string!("apply"), 2)
             .method(Self::bind, js_string!("bind"), 1)
-            .method(Self::call, js_string!("call"), 1)
+            .tagged_method(
+                Self::call,
+                js_string!("call"),
+                1,
+                crate::native_function::BuiltinFastTag::FunctionCall,
+            )
             .method(Self::to_string, js_string!("toString"), 0)
             .property(JsSymbol::has_instance(), has_instance, Attribute::default())
             .accessor(

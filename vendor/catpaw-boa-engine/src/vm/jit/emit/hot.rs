@@ -91,12 +91,23 @@ impl Asm {
         self.bytes(&[0x48, 0x8b, 0x48, transfer::STRING_LEN as u8]);
         self.pointer(b);
         self.bytes(&[0x48, 0x3b, 0x48, transfer::STRING_LEN as u8]);
-        self.exit(EQ); // different string handles of equal length
+        different.push(self.rel(NE));
+        // Equal-length handles often point at distinct allocations. No
+        // coercion or VM exit is needed after validating both string tags.
+        extern "C" fn string_diff(a: &crate::JsValue, b: &crate::JsValue) -> u32 {
+            u32::from(!a.strict_equals(b))
+        }
+        self.reg_addr(a, true);
+        self.reg_addr(b, false);
+        self.call(string_diff as *const () as usize);
+        self.bytes(&[0x85, 0xc0]);
+        let compared = self.rel(0);
         for label in different {
             self.bind(label);
         }
         self.bytes(&[0x0c, 1]); // or al,1 clears ZF
         self.bind(equal);
+        self.bind(compared);
         if let Some(null) = null_pair {
             self.bind(null);
         }

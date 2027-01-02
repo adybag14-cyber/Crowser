@@ -189,6 +189,46 @@ fn invoke_builtin(
 ) -> Option<JsValue> {
     use BuiltinFastTag as Tag;
     match (tag, args) {
+        (
+            Tag::StringIndexOf | Tag::StringIncludes | Tag::StringStartsWith | Tag::StringEndsWith,
+            [probe] | [probe, _],
+        ) => {
+            // Primitive strings only. An object can run a match getter or
+            // either conversion. Use UTF-16 positions even for lone surrogates.
+            let string = this.as_string()?;
+            let probe = probe.as_string()?;
+            let len = string.len();
+            let at = match args.get(1) {
+                None => {
+                    if tag == Tag::StringEndsWith {
+                        len
+                    } else {
+                        0
+                    }
+                }
+                Some(v) if v.is_undefined() => {
+                    if tag == Tag::StringEndsWith {
+                        len
+                    } else {
+                        0
+                    }
+                }
+                Some(v) => (v.as_number()? as usize).min(len),
+            };
+            return Some(match tag {
+                Tag::StringStartsWith => string
+                    .as_str()
+                    .get(at..)?
+                    .starts_with(probe.as_str())
+                    .into(),
+                Tag::StringEndsWith => string.as_str().get(..at)?.ends_with(probe.as_str()).into(),
+                Tag::StringIncludes => string.index_of(probe.as_str(), at).is_some().into(),
+                _ => string
+                    .index_of(probe.as_str(), at)
+                    .map_or(-1, |n| n as i64)
+                    .into(),
+            });
+        }
         (Tag::ArrayIsArray, [arg]) => {
             // Revoked and nested proxies must use the full abstract operation.
             return arg
@@ -287,6 +327,29 @@ pub(super) fn try_local_call(
             return Some((value, cost + 1));
         }
         let tag = obj.downcast_ref::<NativeFunctionObject>()?.fast_tag;
+        // Both call targets must still be the original native functions.
+        // Only handle a pure, non-reentrant intrinsic behind call(). Do
+        // not recursively unwrap calls, proxies or bound functions.
+        if tag == BuiltinFastTag::FunctionCall
+            && let [receiver, key] = args
+        {
+            let target = this.with_object(|function| {
+                function
+                    .downcast_ref::<NativeFunctionObject>()
+                    .map(|f| f.fast_tag)
+            })??;
+            if target == BuiltinFastTag::HasOwnProperty {
+                return invoke_builtin(target, receiver, std::slice::from_ref(key), realm)
+                    .map(|v| (v, 2));
+            }
+            return None;
+        }
+        if tag == BuiltinFastTag::None
+            && let [arg] = args
+            && obj == &realm.intrinsics().constructors().number().constructor()
+        {
+            return arg.with_string(|s| (JsValue::from(s.to_number()), 1));
+        }
         // Only primitive arguments on the exact realm intrinsic. Object
         // conversion and Symbol descriptive strings use full dispatch.
         if matches!(tag, BuiltinFastTag::None)
@@ -311,7 +374,11 @@ impl Vm {
     /// A frame change ends all loans of its code, registers and arguments.
     /// On a miss the caller still owns the uncharged instruction at pc.
     #[inline]
-    pub(super) fn local_steps(&mut self, limit: u32) -> (usize, Option<Opcode>, u32) {
+    pub(super) fn local_steps(
+        &mut self,
+        limit: u32,
+        _host_data: &crate::HostDefined<dyn std::any::Any>,
+    ) -> (usize, Option<Opcode>, u32) {
         let mut left = limit;
         loop {
             #[cfg(all(
@@ -326,7 +393,7 @@ impl Vm {
                     miri
                 ))
             ))]
-            let native = super::jit::execute(self, left);
+            let native = super::jit::execute(self, left, _host_data);
             #[cfg(not(all(
                 target_arch = "x86_64",
                 target_os = "linux",

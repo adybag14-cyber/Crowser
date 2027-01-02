@@ -307,7 +307,7 @@ fn helper(op: O) -> Option<Helper> {
         GetLocator,SetNameByLocator,SetName,DefInitVar,PutLexicalValue,PushBinding,PushFromRegister,
         TakeToStack,TakeCallTarget,PushRegisterPair,PrepareNamedCall,Pop,PopIntoRegister,
         StoreRecord,StoreEmptyObject,StoreNewArray,LogicalNot,TypeOf,TestType,BitwiseLiteral,
-        JumpIfTrue,JumpIfFalse,LogicalAnd,LogicalOr,JumpIfType,JumpIfLooseNull,JumpIfNotLooseNull,
+        JumpIfTrue,JumpIfFalse,LogicalAnd,LogicalOr,JumpIfProperty,JumpIfType,JumpIfLooseNull,JumpIfNotLooseNull,
         Case,JumpIfStrictDifferent,JumpIfLooseEqual,JumpIfLooseDifferent),
     )
 }
@@ -323,6 +323,7 @@ impl Asm {
                 | O::LogicalAnd
                 | O::LogicalOr
                 | O::JumpIfType
+                | O::JumpIfProperty
                 | O::JumpIfLooseNull
                 | O::JumpIfNotLooseNull
                 | O::Case
@@ -732,13 +733,12 @@ impl Asm {
                 if valid(a) && valid(b) && valid(d) && (op != O::SetPropertyByValue || c == d) =>
             {
                 let guards = self.exits.len();
-                let mut packed = packed;
+                let site = self.key_count;
+                self.key_count += 1;
+                let packed = packed | ((site as u64) << 32);
                 if op == O::SetPropertyByValue {
                     self.indexed(a, b, d, true);
                 } else {
-                    let site = self.key_count;
-                    self.key_count += 1;
-                    packed |= (site as u64) << 32;
                     self.keyed_read(a, b, d, site);
                 }
                 self.slow(guards, helper(op)?, packed);
@@ -862,6 +862,25 @@ impl Asm {
                     self.bytes(DEC);
                 }
                 self.slow(guards, helper(op)?, packed);
+            }
+            O::JumpIfProperty if valid(a) => {
+                let site = code.ic.get(usize::from(b))?;
+                if self.missing.is_empty() {
+                    self.missing = (0..code.ic.len().min(256))
+                        .map(|_| super::Missing::default())
+                        .collect();
+                }
+                let missing = std::ptr::from_ref(&self.missing[usize::from(b)]).addr();
+                let guards = self.exits.len();
+                self.test_property(site, a, missing);
+                self.bytes(&[0x45, 0x8d, 0x76, 0xff]);
+                self.branch(if c == 0 { EQ } else { NE }, target);
+                let done = self.rel(0);
+                for (from, _) in self.exits.split_off(guards) {
+                    self.bind(from);
+                }
+                self.helper(helper(op)?, packed, Some(target));
+                self.bind(done);
             }
             O::JumpIfTrue
             | O::JumpIfFalse
@@ -1051,7 +1070,12 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         .filter(|(_, op, _)| matches!(op, O::Call | O::InvokeNamed | O::InvokeNamedArg))
         .count();
     let keys = InstructionIterator::new(&code.bytecode)
-        .filter(|(_, op, _)| matches!(op, O::GetPropertyByValue | O::GetPropertyByValuePush))
+        .filter(|(_, op, _)| {
+            matches!(
+                op,
+                O::GetPropertyByValue | O::GetPropertyByValuePush | O::SetPropertyByValue
+            )
+        })
         .map(|_| std::cell::RefCell::default())
         .collect();
     let mut asm = Asm {

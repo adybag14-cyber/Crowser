@@ -1130,7 +1130,7 @@ impl Context {
             } else {
                 Self::DEADLINE_CHECK_INTERVAL
             };
-            let (pc, next, charged) = self.vm.local_steps(limit);
+            let (pc, next, charged) = self.vm.local_steps(limit, &self.data);
             if self.deadline.is_some() {
                 self.deadline_countdown -= charged;
             }

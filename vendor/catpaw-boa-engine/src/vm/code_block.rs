@@ -533,6 +533,12 @@ impl CodeBlock {
             Instruction::TestType { dst, value, tag } => {
                 format!("dst:{dst}, value:{value}, tag:{tag}")
             }
+            Instruction::JumpIfProperty {
+                address,
+                object,
+                ic_index,
+                expected,
+            } => format!("address:{address}, object:{object}, ic:{ic_index}, expected:{expected}"),
             Instruction::JumpIfType {
                 address,
                 value,
@@ -1024,8 +1030,7 @@ impl CodeBlock {
             | Instruction::PopPrivateEnvironment
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved8
-            | Instruction::Reserved9
+            Instruction::Reserved9
             | Instruction::Reserved10
             | Instruction::Reserved11
             | Instruction::Reserved12

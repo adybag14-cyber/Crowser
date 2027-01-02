@@ -434,7 +434,11 @@ impl IteratorRecord {
 
     /// Private enumeration and exact builtin dense-array next cannot call user code.
     #[cfg(not(any(feature = "trace", feature = "fuzz")))]
-    pub(crate) fn step_local(&mut self, realm: &Realm) -> Option<()> {
+    pub(crate) fn step_local(
+        &mut self,
+        realm: &Realm,
+        host: &crate::HostDefined<dyn std::any::Any>,
+    ) -> Option<()> {
         if self.is_for_in() {
             return self.step_for_in();
         }
@@ -444,7 +448,7 @@ impl IteratorRecord {
         {
             return None;
         }
-        let value = super::array::ArrayIterator::advance_dense(&self.iterator)?;
+        let value = super::array::ArrayIterator::advance_dense(&self.iterator, realm, host)?;
         self.done = value.is_none();
         self.direct_value = value.unwrap_or_default();
         self.direct = true;

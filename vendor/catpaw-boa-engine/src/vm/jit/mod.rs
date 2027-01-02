@@ -50,6 +50,9 @@ struct KeySlot {
 struct KeyCache {
     entries: [KeySlot; 4],
     next: usize,
+    // Read and write sites are disjoint. Only the latter use this
+    // stamp to validate inherited assignment restrictions.
+    epoch: u64,
 }
 
 impl KeyCache {
@@ -240,7 +243,11 @@ pub(crate) fn report() {
     }
 }
 
-pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>, u32)> {
+pub(super) fn execute(
+    vm: &mut Vm,
+    limit: u32,
+    host_data: &crate::HostDefined<dyn std::any::Any>,
+) -> Option<(usize, Option<Opcode>, u32)> {
     if limit == 0 || vm.journal.is_some() || !ENABLED.get() {
         return None;
     }
@@ -323,6 +330,7 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         spare: thin_vec::ThinVec::new(),
         vm,
         stack: arrayvec::ArrayVec::new(),
+        host_data,
     };
     if let Some(d) = run.vm.deferred.as_mut() {
         run.stack.extend(d.stack.drain(..));
@@ -334,19 +342,19 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
     let result = unsafe { entry(&mut run, regs, limit, target, env, can_call) };
     run.publish();
     debug_assert_eq!(run.nesting, 0);
-    if !run.stack.is_empty() {
-        let left = (result >> 32) as u32;
-        if left > 1 && host::suspend(&mut run, result as u32) {
-            // The outer loop charges through the call before allowing
-            // re-entry. No machine stack or VM borrow crosses this point.
-            let charged = limit - left + 1;
-            if let Some(mut stats) = STATS.get() {
-                stats.hits += 1;
-                stats.steps += u64::from(charged);
-                STATS.set(Some(stats));
-            }
-            return Some((result as u32 as usize, None, charged));
+    let left = (result >> 32) as u32;
+    if left > 1 && host::suspend(&mut run, result as u32) {
+        // The outer loop charges through the call before allowing
+        // re-entry. No machine stack or VM borrow crosses this point.
+        let charged = limit - left + 1;
+        if let Some(mut stats) = STATS.get() {
+            stats.hits += 1;
+            stats.steps += u64::from(charged);
+            STATS.set(Some(stats));
         }
+        return Some((result as u32 as usize, None, charged));
+    }
+    if !run.stack.is_empty() {
         if STATS.get().is_some() {
             let key = if (result >> 32) == 0 {
                 256
@@ -365,7 +373,6 @@ pub(super) fn execute(vm: &mut Vm, limit: u32) -> Option<(usize, Option<Opcode>,
         run.materialize();
     }
     drop(run);
-    let left = (result >> 32) as u32;
     let pc = result as u32;
     let charged = limit - left;
     let frame = vm.frames.last_mut().expect("native frame");
