@@ -7,3 +7,4 @@ vendor/** linguist-vendored
 
 bench/wpt/*/explorer.html -diff linguist-generated=true
 bench/wpt/*/subtests.jsonl.gz binary
+bench/wpt/*/urls.csv.gz binary

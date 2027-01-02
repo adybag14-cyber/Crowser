@@ -1,6 +1,6 @@
 # Full WPT comparison inventory
 
-[Crowser 0.3.2](../0.3.2/README.md) · [All named outcomes](../0.3.2/SUBTESTS.md) · [Reproducing the archive and viewer](../../../tests/wpt/README.md#all-named-results-for-a-release)
+[Crowser 0.3.3](../0.3.3/README.md) · [All named outcomes](../0.3.3/SUBTESTS.md) · [Reproducing the archive and viewer](../../../tests/wpt/README.md#all-named-results-for-a-release)
 
 We use the [published Linux Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) as the reference. Chrome 159.0.8154.112 ran [revision 9aa0ce3053](https://github.com/web-platform-tests/wpt/tree/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b) on Ubuntu 22.04. The [machine-readable reference](5112853464612864/reference.json) records the run, URLs, hashes and test category counts. Every URL from the published summary maps to one entry in the manifest at that revision. The [compressed inventory](5112853464612864/chrome.csv.gz) lists all 130,328 IDs including skipped tests.
 
@@ -29,11 +29,11 @@ Use a disposable Linux x86-64 environment with Python 3.12, Node 24, bash, curl,
 sudo bash tests/wpt/dashboard_prepare.sh /srv/crowser-wpt /path/to/crowser
 python3.12 -B tests/wpt/dashboard_inputs.py --lab /srv/crowser-wpt --check
 cd /srv/crowser-wpt
-sudo ./isolate.sh candidate test262 crowser-test262 8
-sudo ./isolate.sh blood-browser test262 blood-test262 8
+sudo ./isolate.sh candidate test262 rust-test262 10 0 '' 10000
+sudo ./isolate.sh blood-browser test262 blood-test262 10 0 '' 10000
 ```
 
-The direct runner also accepts `testharness`, `reftest` and `crashtest`. It records each outcome in `results/NAME.jsonl`. Repeating a command continues with unrecorded IDs only. The runner checks the inventory, executable, reporter, runner and selection settings against `NAME.meta.json` before resuming. The last three optional arguments are a deterministic sample size, a path prefix and a limit on additional records for that invocation. Leave them at zero, an empty string and zero for the whole group. A partial run cannot establish a whole-suite score.
+The direct runner also accepts `testharness`, `reftest` and `crashtest`. It records each outcome in `results/NAME.jsonl`. Each example above processes up to 10,000 URLs. Repeat each command until the group is complete. The runner resumes with unrecorded IDs only. The runner checks the inventory, executable, reporter, runner and selection settings against `NAME.meta.json` before resuming. The last three optional arguments are a deterministic sample size, a path prefix and a limit on additional records for that invocation. Leave them at zero, an empty string and zero for the whole group. A partial run cannot establish a whole-suite score.
 
 ## Limits of local results
 
@@ -54,11 +54,13 @@ The [print runner](../../../tests/wpt/dashboard_print.py) uses 5 × 3 inch paper
 ```sh
 cd /srv/crowser-wpt
 sudo ./isolate.sh candidate print-reftest rust-print-reftest 4
-sudo ./run_product.sh candidate wdspec rust-wdspec 5
-sudo ./run_product.sh candidate aamtest rust-aamtest 4
+sudo ./run_product.sh candidate wdspec rust-wdspec 3
+sudo ./run_product.sh candidate aamtest rust-aamtest 1
 ```
 
-For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. The 0.3.2 run used ten workers for testharness, eight for Test262, screen references and crash tests, and four for print. For Crowser the WebDriver and accessibility runs used three and one respectively. A single accessibility worker avoids ambiguous application names in the desktop registry. The original Blood reference used five and four. The runner stores its raw files under `results/`. The release reports expose test identities, counts and status codes. They omit raw failure messages and server logs.
+For the complete inventory, run all seven groups with both binaries and a consistent prefix per binary, for example `rust-test262`, `rust-testharness` and `rust-reftest`. For 0.3.3, both browsers used 10 workers in isolated batches of up to 10,000 URLs for testharness, Test262, screen references and crash tests. Both used 4 workers for print. Crowser used 3 WebDriver workers and 1 accessibility worker. A single accessibility worker avoids ambiguous application names in the desktop registry. The local Blood 0.1.12 re-run used 5 WebDriver workers and 4 accessibility workers. See the [0.3.2 snapshot](../0.3.2/README.md) for the previous comparison.
+
+The runner stores its raw files under `results/`. The release reports expose test identities, counts and status codes. They omit raw failure messages and server logs.
 
 ## Verification
 

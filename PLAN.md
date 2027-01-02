@@ -1206,6 +1206,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 ### 0.3.3 stable release
 
-- [ ] Freeze the release source, run project checks and repeat all seven groups from the pinned Chrome inventory.
-- [ ] Report URL and named subtest counts, missed names and results by group. Publish the evidence separately from the 0.3.2 comparison.
+- [x] Freeze the runtime at `d931ad2`, repeat all seven WPT groups and verify the results against the pinned Chrome inventory.
+- [x] Prepare the [URL comparison](bench/wpt/0.3.3/README.md), [named results](bench/wpt/0.3.3/SUBTESTS.md) and offline explorer separately from the 0.3.2 snapshot.
 - [ ] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, asset digests and latest release.

@@ -2,7 +2,7 @@
 
 ## 0.3.3
 
-The [GitHub release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3) has ten archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
+The [0.3.3 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3) targets ten platform archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 
 | Build | CPU | Runtime checks |
 | --- | --- | --- |
@@ -35,6 +35,10 @@ tar -xzf crowser-0.3.3-linux-musl-x64.tar.gz &&
 ```
 
 On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place of `sha256sum -c -`. Each archive contains BUILD.json with the exact source, compiler, build flags, platform, test type and executable digest.
+
+## 0.3.3 release evidence
+
+Verification and publication are pending. The release checks cover all ten archives and `SHA256SUMS` using [`verify.py`](verify.py) and [`check_upload.py`](check_upload.py), with native Mac and Android Bionic runtime checks on both architectures.
 
 ## 0.3.2 release evidence
 

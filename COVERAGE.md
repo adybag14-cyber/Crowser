@@ -6,6 +6,12 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### 0.3.3
+
+Crowser adds a Linux x86-64 baseline JIT, generational garbage collection, sibling style sharing and layout reuse. It was faster than 0.3.2 on [all 20 paired framework operations](README.md#javascript-rendering-and-memory). Blood 0.1.14 still led on 19 of 20 framework tasks.
+
+Crowser passed [2,159,143 of 2,286,038 named checks](bench/wpt/0.3.3/SUBTESTS.md), up 94,569 from 0.3.2. WebDriver Classic and BiDi gained 4,202 passing checks. The [seven-group comparison](bench/wpt/0.3.3/README.md) used a fresh local run of Blood 0.1.12 and the published Chrome 159 results. Crowser passed 101,221 of 130,328 URLs and missed 6,250 that Blood passed and 19,551 that Chrome passed.
+
 ### 0.3.2
 
 The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) adds installed-font fallback, script-created font handling in captures, variable glyph and color layers, animation support, navigation, JavaScript and offline audio improvements. See [engine details and limits](ENGINE.md). The [latest WPT comparison](bench/wpt/0.3.2/README.md) covers seven complete groups from a single published Chrome inventory. The [named results](bench/wpt/0.3.2/SUBTESTS.md) use all 2,286,038 Chrome names as the reference set.

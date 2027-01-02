@@ -1106,3 +1106,8 @@
 ## 0.3.3 stable release · 1 January 2027
 
 - 22:23 UTC. Prepared Crowser 0.3.3 from 80bc860 on sprint/0.3.3-perf-wpt. Updated the package version, verification defaults and download examples. Removed five temporary engine notes. The stable builds and full seven-group WPT comparison are pending.
+
+## 0.3.3 release checks · 2 January 2027
+
+- The Linux x64 build from `d931ad2` completed all seven groups in [Chrome run 5112853464612864](bench/wpt/0.3.3/README.md). Blood 0.1.12 ran again on the same host. Crowser passed 101,221 of 130,328 URLs and 2,159,143 of 2,286,038 reference subtests, up 1,519 URLs and 94,569 named checks from 0.3.2. The [archive](bench/wpt/0.3.3/SUBTESTS.md) preserves 2,291,382 distinct identities across 96,495 URLs. Checked the reports against the lab data and the explorer against the archive.
+- The [paired tests](README.md#javascript-rendering-and-memory) favored 0.3.3 over 0.3.2 on every framework operation. Against Blood 0.1.14, Crowser led on 23 of 24 comparable CLI and HTTP jobs, 6 of 9 heavy interactions and 1 of 20 framework tasks. The two PDF jobs produced different output, so their timings are reported separately.
