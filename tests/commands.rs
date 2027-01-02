@@ -25534,3 +25534,51 @@ fn webcrypto_aes_kw_wrap_unwrap_and_key_usage_validation() {
         ])
     );
 }
+
+#[test]
+fn repeated_property_reads_respect_layout_and_prototype_mutation() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        function read(o,k){return o[k]}
+        function missing(o){return o.extra}
+        function warm(o,keys){
+          let sum=0;
+          for(let n=0;n<2048;n++){
+            if(missing(o)!==undefined)throw Error("stale lookup");
+            sum+=read(o,keys[n&3]);
+          }
+          return sum;
+        }
+        const parent={},proto=Object.create(parent);
+        const obj=Object.create(proto);
+        const symbol=Symbol('x'),keys=['a','b','c',symbol];
+        Object.assign(obj,{a:1,b:2,c:3,[symbol]:4});
+        const out=[warm(obj,keys)];
+        let hits=0;
+        Object.defineProperty(parent,'extra',{get(){hits++;return this.a+8},configurable:true});
+        out.push(missing(obj),hits);
+        delete parent.extra;
+        out.push(warm(obj,keys));
+        obj.extra=65;out.push(missing(obj));delete obj.extra;
+        proto.extra=1;out.push(missing(obj));delete proto.extra;
+        out.push(missing(obj)===undefined);
+        Object.defineProperty(obj,'b',{get(){return ++hits+100},configurable:true});
+        out.push(read(obj,'b'),read(obj,'b'));
+        delete obj.a; parent.a=9;
+        out.push(read(obj,'a'),read(obj,symbol),read({b:7,a:3},'b'));
+        const special=new Proxy(obj,{get(t,k){return k==='extra'?42:99}});
+        out.push(missing(special),read(special,'c'));
+        Object.setPrototypeOf(obj,{extra:83});
+        out.push(missing(obj));
+        return out;
+    })()"#,
+    ]);
+    assert_eq!(
+        result,
+        serde_json::json!([5120, 9, 1, 5120, 65, 1, true, 102, 103, 9, 4, 7, 42, 99, 83])
+    );
+}

@@ -20,6 +20,8 @@ mod containment;
 pub use containment::ContainmentState;
 pub use tree::ColumnFragment;
 mod anchor_position;
+mod block_geometry;
+pub use block_geometry::BlockGeometry;
 mod flow_blocks;
 #[cfg(test)]
 mod flow_tests;

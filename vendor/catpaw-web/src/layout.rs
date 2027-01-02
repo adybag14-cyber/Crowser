@@ -24,10 +24,16 @@ use crate::generated::{self as web, InterfaceId};
 use crate::page::{Cx, PageState};
 use crate::{element, events, stylesheets};
 
+struct GeometryCache {
+    version: (u64, u64, u64),
+    blocks: catpaw_layout::BlockGeometry,
+}
+
 /// The page's layout state.
 #[derive(Default)]
 pub(crate) struct Layouts {
     tree: RefCell<Option<LayoutTree>>,
+    geometry: RefCell<Option<GeometryCache>>,
     containment: RefCell<catpaw_layout::ContainmentState>,
     measurement: RefCell<Option<(HashSet<NodeId>, LayoutTree)>>,
     revealing: Cell<Option<NodeId>>,
@@ -53,6 +59,7 @@ pub(crate) struct Layouts {
 }
 
 pub(crate) fn animation_tick(page: &PageState) {
+    page.layouts.geometry.borrow_mut().take();
     page.layouts.current.set(None);
 }
 
@@ -68,6 +75,7 @@ pub(crate) fn release(page: &PageState) {
     page.layouts.directions.borrow_mut().clear();
     page.layouts.pending_scroll.borrow_mut().clear();
     page.layouts.smooth.borrow_mut().clear();
+    page.layouts.geometry.borrow_mut().take();
     page.layouts.current.set(None);
 }
 
@@ -92,10 +100,12 @@ pub(crate) fn log_step(what: &str, started: Instant) {
 /// without changing the computed properties of any individual element.
 /// Keep the previous tree for reuse, but re-evaluate its layout inputs.
 pub(crate) fn sheets_changed(page: &PageState) {
+    page.layouts.geometry.borrow_mut().take();
     page.layouts.current.set(None);
 }
 
 pub(crate) fn invalidate_resources(page: &PageState) {
+    page.layouts.geometry.borrow_mut().take();
     page.layouts.current.set(None);
     page.layouts.tree.borrow_mut().take();
 }
@@ -201,6 +211,7 @@ pub(crate) fn remember_before_observers(page: &PageState) {
 
 pub(crate) fn focus_changed(page: &PageState) {
     if !page.layouts.containment.borrow().auto_skipped.is_empty() {
+        page.layouts.geometry.borrow_mut().take();
         page.layouts.current.set(None)
     }
 }
@@ -211,6 +222,10 @@ pub(crate) fn render_containment(cx: &mut Cx<'_>, scripted: bool) {
     let page = cx.page;
     let watching = page.layouts.visibility_listener.get();
     if !scripted && !watching && page.layouts.tree.borrow().is_none() {
+        return;
+    }
+    // A successful block pass excludes size and visibility containment.
+    if !watching && current_blocks(page) {
         return;
     }
     let new_states = with_layout(page, |tree, dom| {
@@ -272,6 +287,7 @@ pub(crate) fn update_layout(page: &PageState, engine: &mut StyleEngine, dom: &Do
     );
     let current = page.layouts.current.get();
     if current != Some(stamp) || page.layouts.tree.borrow().is_none() {
+        page.layouts.geometry.borrow_mut().take();
         page.layouts.measurement.borrow_mut().take();
         stylesheets::restyle(engine, dom);
         let restyled = engine.take_restyled();
@@ -662,7 +678,65 @@ pub(crate) fn with_frame_layout<R>(
     Some(query(&mut engine, &tree, &child, mapped))
 }
 
+fn current_blocks(page: &PageState) -> bool {
+    if page.layouts.geometry.borrow().is_none() {
+        return false;
+    }
+    stylesheets::with_engine(page, |_, dom| {
+        let stamp = (
+            dom.version(),
+            page.styles.edits.get(),
+            page.layouts.scroll_version.get(),
+        );
+        page.layouts
+            .geometry
+            .borrow()
+            .as_ref()
+            .is_some_and(|cache| cache.version == stamp)
+    })
+}
+
+/// Only defer the first full layout. Once ink, fragments, scrolling or
+/// positioning are observed, use the usual incremental tree. Do not drain
+/// the style engine's journal or advance the full layout's version.
+fn block_rect(page: &PageState, node: NodeId) -> Option<(Rect, NodeId)> {
+    if page.layouts.tree.borrow().is_some()
+        || page.dom.borrow().len() < 128
+        || !page.layouts.scroll_offsets.borrow().is_empty()
+        || window_scroll(page) != (0., 0.)
+    {
+        return None;
+    }
+    stylesheets::with_engine(page, |engine, dom| {
+        let stamp = (
+            dom.version(),
+            page.styles.edits.get(),
+            page.layouts.scroll_version.get(),
+        );
+        let mut cache = page.layouts.geometry.borrow_mut();
+        if let Some(snapshot) = cache.as_ref()
+            && snapshot.version == stamp
+        {
+            return snapshot.blocks.get(node);
+        }
+        *cache = None;
+        stylesheets::restyle(engine, dom);
+        let started = Instant::now();
+        let blocks = catpaw_layout::BlockGeometry::measure(dom, engine, viewport(page).width)?;
+        let result = blocks.get(node)?;
+        log_step("block geometry", started);
+        *cache = Some(GeometryCache {
+            version: stamp,
+            blocks,
+        });
+        Some(result)
+    })
+}
+
 pub(crate) fn client_rects(page: &PageState, node: NodeId) -> Vec<Rect> {
+    if let Some((rect, _)) = block_rect(page, node) {
+        return vec![rect];
+    }
     if let Some(rects) = with_frame_layout(page, node, |_, tree, dom, id| tree.node_rects(dom, id))
     {
         return rects;
@@ -1517,6 +1591,7 @@ fn reveal(
     let previous = page.layouts.revealing.get();
     if unlock {
         page.layouts.revealing.set(Some(node));
+        page.layouts.geometry.borrow_mut().take();
         page.layouts.current.set(None);
     }
     let containers = with_measurement(page, node, false, |tree, dom| {
@@ -1657,6 +1732,7 @@ fn reveal(
     }
     if unlock {
         page.layouts.revealing.set(previous);
+        page.layouts.geometry.borrow_mut().take();
         page.layouts.current.set(None);
     }
 }
@@ -1671,6 +1747,15 @@ pub(crate) struct Offsets {
 }
 
 pub(crate) fn offsets(page: &PageState, node: NodeId) -> Offsets {
+    if let Some((r, body)) = block_rect(page, node) {
+        return Offsets {
+            parent: Some(body),
+            top: r.y,
+            left: r.x,
+            width: r.width,
+            height: r.height,
+        };
+    }
     with_measurement(page, node, false, |tree, dom| {
         let mut fragments = tree
             .box_of(node)
@@ -2287,6 +2372,58 @@ pub(crate) mod tests {
     const DOCUMENT: &str = r#"<!doctype html><html><head><title>t</title></head>
         <body style="margin:0"><div id=a style="height:50px"></div>
         <p id=p>text</p><img id=img width=10 height=20><div id=hidden hidden><b id=b>x</b></div>"#;
+
+    #[test]
+    fn definite_blocks_defer_text_but_match_full_layout() {
+        let mut html = String::from(
+            "<!doctype html><style>body{margin:0}section{width:455px}article{height:26px}b{margin:0 8px}</style><section id=s>",
+        );
+        for i in 0..80 {
+            html.push_str(&format!(
+                "<article id=r{i}><b>{i}</b><span>data</span></article>"
+            ));
+        }
+        html.push_str("</section><script></script>");
+        let page = page_with(&html);
+        let last = find(&page, "r79");
+        let section = find(&page, "s");
+        let r = bounding_client_rect(&page, last);
+        assert_eq!(r, Rect::new(0., 79. * 26., 455., 26.));
+        assert_eq!(offsets(&page, section).height, 80. * 26.);
+        assert_eq!(offsets(&page, last).parent, Some(first(&page, "body")));
+        assert_eq!(builds(&page), 0);
+        set_attr(&page, find(&page, "r4"), "style", "height:9px");
+        let edited = bounding_client_rect(&page, last);
+        assert_eq!(edited.y, r.y - 17.);
+        assert_eq!(builds(&page), 0);
+        let inline = first(&page, "b");
+        assert!(bounding_client_rect(&page, inline).width > 0.);
+        assert_eq!(builds(&page), 1);
+        assert_eq!(edited, bounding_client_rect(&page, last));
+        assert_eq!(offsets(&page, section).height, 80. * 26. - 17.);
+    }
+
+    #[test]
+    fn ambiguous_blocks_require_full_layout() {
+        let items = "<div><em>x</em></div>".repeat(50);
+        for css in [
+            "div{height:auto}",
+            "body{display:flex}",
+            "em{float:right}",
+            "div{margin-bottom:4px}",
+            "div{transform:translateY(4px)}",
+            "div{min-height:80px}",
+            "div::after{content:'more'}",
+            "div{contain:size}",
+            "div{border:1px solid}",
+        ] {
+            let page = page_with(&format!(
+                "<!doctype html><style>body{{margin:0}}div{{height:20px}}{css}</style><section id=p>{items}</section>"
+            ));
+            let _ = height(&page, "p");
+            assert_eq!(builds(&page), 1, "{css}");
+        }
+    }
 
     #[test]
     fn writes_nothing_shown_depends_on_keep_the_layout() {

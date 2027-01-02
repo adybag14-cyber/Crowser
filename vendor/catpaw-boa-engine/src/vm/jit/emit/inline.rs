@@ -199,12 +199,20 @@ impl Asm {
         site: &InlineCache,
         reg: u8,
         base: u8,
-        write: bool,
-        length: bool,
-        define: bool,
+        op: super::O,
+        missing: Option<usize>,
     ) {
         self.count(0);
-        self.named_address(site, base, write, length, define);
+        let define = op == super::O::DefineOwnPropertyByName;
+        let write = define || op == super::O::SetPropertyByName;
+        self.named_address(
+            site,
+            base,
+            write,
+            op == super::O::GetLengthProperty,
+            define,
+            missing,
+        );
         self.reg_addr(reg, !write);
         self.copy();
         self.count(1);
@@ -221,8 +229,9 @@ impl Asm {
             false,
             read.name == boa_string::StaticJsStrings::LENGTH,
             false,
+            None,
         );
-        self.named_address(write, dst, true, false, false);
+        self.named_address(write, dst, true, false, false, None);
         self.copy();
         self.bytes(DEC);
     }
@@ -234,6 +243,7 @@ impl Asm {
         write: bool,
         length: bool,
         define: bool,
+        missing: Option<usize>,
     ) {
         // Array length is slot zero. Array-like records (including
         // objects with a user-defined length) use the ordinary data PIC.
@@ -246,7 +256,7 @@ impl Asm {
             for (pos, _) in self.exits.split_off(guards) {
                 self.bind(pos);
             }
-            self.named_address(site, base, false, false, false);
+            self.named_address(site, base, false, false, false, None);
             self.bind(hit);
             return;
         }
@@ -289,6 +299,11 @@ impl Asm {
                 self.bytes(&[0x41, 0x8b, 0x51, 8 * i + 4, 0x41, 0x39, 0x49, 8 * i]);
                 if i < 3 {
                     found[i as usize] = self.rel(EQ);
+                } else if let Some(miss) = missing {
+                    let hit = self.rel(EQ);
+                    self.absent(miss);
+                    appended = Some(self.rel(0));
+                    self.bind(hit);
                 } else {
                     self.exit(NE);
                 }
@@ -309,6 +324,43 @@ impl Asm {
         if let Some(label) = appended {
             self.bind(label);
         }
+    }
+
+    // Reached only after checking the ordinary methods, receiver borrow,
+    // pending intrinsics and shared layout. Never bypass lazy globals.
+    // r8 holds the allocation, ecx the shared layout. No call between
+    // reading the prototype stamp and selecting the undefined value.
+    fn absent(&mut self, miss: usize) {
+        use super::super::{Missing, direct::Run};
+        use crate::object::PROTOTYPE_EPOCH;
+        self.bytes(&[
+            0x4d,
+            0x3b,
+            0x44,
+            0x24,
+            offset_of!(Run<'static>, global_object) as u8,
+        ]);
+        self.exit(EQ);
+        self.bytes(&[0x49, 0xb9]);
+        self.wide(miss as u64);
+        self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8]);
+        let first = self.rel(EQ);
+        self.bytes(&[0x41, 0x39, 0x49, offset_of!(Missing, layouts) as u8 + 4]);
+        self.exit(NE);
+        self.bind(first);
+        self.bytes(&[0x48, 0xb8]);
+        self.wide(PROTOTYPE_EPOCH.with(|epoch| epoch.as_ptr().addr() as u64));
+        self.bytes(&[
+            0x48,
+            0x8b,
+            0x00,
+            0x49,
+            0x39,
+            0x41,
+            offset_of!(Missing, epoch) as u8,
+        ]);
+        self.exit(NE);
+        self.bytes(&[0x49, 0x8d, 0x71, offset_of!(Missing, empty) as u8]);
     }
 
     // r8 = receiver, rax = current shape, r9 = live transition feedback.
@@ -411,10 +463,11 @@ impl Asm {
         let slot = self.keys[site].as_ptr();
         self.bytes(&[0x49, 0xb9]);
         self.wide(slot.addr() as u64);
-        self.bytes(&[0x49, 0x8b, 0x85]);
-        self.imm(u32::from(key) * 8);
-        self.bytes(&[0x49, 0x39, 0x41, offset_of!(KeySlot, key) as u8]);
-        self.exit(NE);
+        // ecx = shared layout, rax = uncoerced key. The tag and
+        // payload must both match. Numeric array indices bypass this IC.
+        const {
+            assert!(size_of::<KeySlot>() == 16);
+        }
         self.bytes(&[
             0x49,
             0x8b,
@@ -427,9 +480,27 @@ impl Asm {
             0xc9,
         ]);
         self.exit(EQ);
-        self.bytes(&[0x41, 0x39, 0x49, offset_of!(KeySlot, layout) as u8]);
-        self.exit(NE);
-        self.bytes(&[0x41, 0x8b, 0x51, offset_of!(KeySlot, index) as u8]);
+        self.bytes(&[0x49, 0x8b, 0x85]);
+        self.imm(u32::from(key) * 8);
+        let mut hits = [0; 3];
+        for way in 0..4 {
+            let entry = (way * size_of::<KeySlot>()) as u8;
+            self.bytes(&[0x49, 0x39, 0x41, entry + offset_of!(KeySlot, key) as u8]);
+            let miss = self.rel(NE);
+            self.bytes(&[0x41, 0x8b, 0x51, entry + offset_of!(KeySlot, index) as u8]);
+            self.bytes(&[0x41, 0x39, 0x49, entry + offset_of!(KeySlot, layout) as u8]);
+            if way < 3 {
+                hits[way] = self.rel(EQ);
+                self.bind(miss);
+            } else {
+                // A key miss arrives here with ZF clear.
+                self.bind(miss);
+                self.exit(NE);
+            }
+        }
+        for hit in hits {
+            self.bind(hit);
+        }
         self.slot(false);
         self.reg_addr(dst, true);
         self.copy();

@@ -42,12 +42,99 @@ struct KeySlot {
     index: u32,
 }
 
+// Polymorphic sites are common in enumeration. A key is only a hit
+// with the exact layout on which the own data property was found.
+// The native probe borrows the key, so these slots retain its owner.
+#[repr(C)]
+#[derive(Default, Debug)]
+struct KeyCache {
+    entries: [KeySlot; 4],
+    next: usize,
+}
+
+impl KeyCache {
+    fn record(&mut self, entry: KeySlot) {
+        self.entries[self.next] = entry;
+        self.next = (self.next + 1) % self.entries.len();
+    }
+}
+
+/// Negative feedback for ordinary, non-indexed property reads. A
+/// shared layout pins the prototype identity. Structural changes on
+/// every ancestor advance the watched prototype epoch. Retain no objects.
+#[repr(C)]
+#[derive(Debug)]
+struct Missing {
+    epoch: Cell<u64>,
+    layouts: [Cell<u32>; 2],
+    empty: JsValue,
+}
+impl Default for Missing {
+    fn default() -> Self {
+        Self {
+            epoch: Cell::new(0),
+            layouts: Default::default(),
+            empty: JsValue::undefined(),
+        }
+    }
+}
+impl Missing {
+    fn remember(
+        &self,
+        global: &crate::JsObject,
+        receiver: &crate::JsObject,
+        key: &crate::property::PropertyKey,
+    ) {
+        use crate::object::PROTOTYPE_EPOCH;
+        let epoch = PROTOTYPE_EPOCH.get();
+        if epoch == u64::MAX
+            || !matches!(key, crate::property::PropertyKey::String(_))
+            || !receiver.is_ordinary()
+            || crate::JsObject::equals(receiver, global)
+        {
+            return;
+        }
+        let Ok(data) = receiver.try_borrow() else {
+            return;
+        };
+        let layout = data.shape().shared_layout_id();
+        if layout == 0 || data.pending_intrinsic || data.shape().lookup(key).is_some() {
+            return;
+        }
+        let mut parent = data.shape().prototype();
+        for _ in 0..8 {
+            let Some(prototype) = parent else {
+                self.layouts[1].set(if self.epoch.get() == epoch {
+                    self.layouts[0].get()
+                } else {
+                    0
+                });
+                self.layouts[0].set(layout);
+                self.epoch.set(epoch);
+                return;
+            };
+            if !prototype.is_ordinary() || crate::JsObject::equals(&prototype, global) {
+                return;
+            }
+            let Ok(data) = prototype.try_borrow() else {
+                return;
+            };
+            if data.pending_intrinsic || data.shape().lookup(key).is_some() {
+                return;
+            }
+            data.watched.set(true);
+            parent = data.shape().prototype();
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Program {
     code: memory::Mapping,
     calls: Box<[direct::CallSite]>,
     globals: Box<[Cell<u64>]>,
-    keys: Box<[std::cell::RefCell<KeySlot>]>,
+    missing: Box<[Missing]>,
+    keys: Box<[std::cell::RefCell<KeyCache>]>,
     entries: Box<[u32]>,
     enumerations: Box<[std::cell::RefCell<Enumeration>]>,
     _types: Option<Box<[JsValue; 8]>>,

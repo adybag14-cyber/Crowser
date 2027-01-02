@@ -324,13 +324,17 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                         .prototype_ref();
                     return read_data(frame.realm.global_object(), proto, &key, false);
                 }
-                lookup_data(
-                    frame.realm.global_object(),
-                    &base.as_object()?,
-                    &crate::property::PropertyKey::from(ic.name.clone()),
-                    false,
-                    Some(ic),
-                )
+                let receiver = base.as_object()?;
+                let key = crate::property::PropertyKey::from(ic.name.clone());
+                let global = frame.realm.global_object();
+                let value = lookup_data(global, &receiver, &key, false, Some(ic))?;
+                if value.is_undefined()
+                    && op == O::GetPropertyByName
+                    && let Some(miss) = compiled(code)?.missing.get(c)
+                {
+                    miss.remember(global, &receiver, &key);
+                }
+                Some(value)
             })?;
         }
         O::DefineOwnPropertyByName => {
@@ -373,14 +377,15 @@ fn run<const OP: u8>(run: &mut Run<'_>, operands: u64, pc: u32) -> Option<usize>
                         }
                         let layout = data.shape().shared_layout_id();
                         if layout != 0 {
-                            *compiled(code)?
+                            compiled(code)?
                                 .keys
                                 .get((operands >> 32) as usize)?
-                                .borrow_mut() = super::KeySlot {
-                                key: stack[y].clone(),
-                                layout,
-                                index: slot.index,
-                            };
+                                .borrow_mut()
+                                .record(super::KeySlot {
+                                    key: stack[y].clone(),
+                                    layout,
+                                    index: slot.index,
+                                });
                         }
                         return data.properties().storage.get(slot.index as usize).cloned();
                     }

@@ -33,7 +33,8 @@ struct Asm {
     enumerations: Box<[std::cell::RefCell<super::Enumeration>]>,
     locator: Option<u8>,
     globals: Box<[std::cell::Cell<u64>]>,
-    keys: Box<[std::cell::RefCell<super::KeySlot>]>,
+    missing: Box<[super::Missing]>,
+    keys: Box<[std::cell::RefCell<super::KeyCache>]>,
     unwinds: Vec<usize>,
     literals: Box<[crate::JsValue]>,
     types: Option<Box<[crate::JsValue; 8]>>,
@@ -686,14 +687,17 @@ impl Asm {
                 } else {
                     None
                 };
-                self.named(
-                    site,
-                    value,
-                    receiver,
-                    define || op == O::SetPropertyByName,
-                    op == O::GetLengthProperty,
-                    define,
-                );
+                let miss = if op == O::GetPropertyByName {
+                    if self.missing.is_empty() {
+                        self.missing = (0..code.ic.len().min(256))
+                            .map(|_| super::Missing::default())
+                            .collect();
+                    }
+                    Some(std::ptr::from_ref(&self.missing[usize::from(c)]).addr())
+                } else {
+                    None
+                };
+                self.named(site, value, receiver, op, miss);
                 if let Some(done) = string {
                     self.bind(done);
                 }
@@ -1122,6 +1126,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         keys: asm.keys,
         enumerations: asm.enumerations,
         globals: asm.globals,
+        missing: asm.missing,
         _types: asm.types,
         _literals: asm.literals,
         entries: entries.into_boxed_slice(),
