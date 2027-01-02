@@ -140,6 +140,8 @@ The [24-pair follow-up](bench/js/0.3.4/CYCLES-BLOOD.md) used new inputs for all 
 | Vue | 1,471.70 | 1,374.74 | 0.934 (0.882–0.991) | Blood |
 | Svelte | 850.15 | 685.99 | 0.807 (0.723–0.844) | Blood |
 
+[Restoring filtered rows](bench/js/0.3.4/CYCLES-BLOOD.md#where-the-time-went) took longer in 94 of 96 paired trials. It accounted for 18.34 of the 21.53 extra seconds Crowser used across the timed actions (85.2%). This identifies the slow step. The timings combine JavaScript, DOM work, geometry reads and the DevTools round trip.
+
 <details>
 <summary>All 20 framework operations in milliseconds</summary>
 

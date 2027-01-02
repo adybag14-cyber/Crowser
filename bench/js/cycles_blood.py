@@ -94,6 +94,29 @@ def render(data):
                 outcome, ratio = interval(pairs)
                 lines.append(f"| {app.title()} | {op} | {a:,.2f} | {b:,.2f} | {ratio} | {outcome} |")
         lines.append("")
+    lines += ["## Where the time went", "",
+              "The table below sums all timed calls across the 24 pairs for each framework, "
+              "in seconds. It uses the same samples as the medians above. Each difference is Crowser "
+              "time minus Blood time. A negative value offsets part of the total gap. The last column "
+              "counts pairs where Crowser took longer to restore the list across the eight cycles.", "",
+              "| Framework | Crowser s | Blood s | Update gap | Move gap | Filter gap | Restore gap | Total gap | Slower restores |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for group in [*FRAMEWORKS, "total"]:
+        apps = FRAMEWORKS if group == "total" else [group]
+        trials = [(samples[app, r, "crowser"], samples[app, r, "blood"]) for app in apps for r in range(ROUNDS)]
+        left, right = [sum(trial["all"] for trial in side) for side in zip(*trials)]
+        gaps = {op: sum(a[op]-b[op] for a, b in trials) for op in OPERATIONS[1:]}
+        if sum(gaps.values()) != left-right:
+            raise ValueError("Differences do not sum to total gap")
+        slower = sum(a["restore"] > b["restore"] for a, b in trials)
+        cells = [group.title(), f"{left/1e9:.3f}", f"{right/1e9:.3f}"]
+        cells.extend(f"{n/1e9:+.3f}" for n in [*gaps.values(), left-right])
+        cells.append(f"{slower}/{len(trials)}")
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", "The restore action brings the list from 666 or 667 rows back to 1,000. "
+              "This measurement includes the framework, DOM updates, geometry reads, any garbage collection "
+              "during that call and the local DevTools round trip. The breakdown locates the time difference "
+              "within the workload without attributing it to a particular browser subsystem.", ""]
     lines += ["[All samples](cycles-blood.json) · [Base driver](../cycles.mjs) · "
               "[Generator and verifier](../cycles_blood.py) · [Reproduction](../README.md#repeated-interactions-on-one-page)", ""]
     return "\n".join(lines)

@@ -36,4 +36,18 @@ Times include the local DevTools call. Startup, warmup and validation are outsid
 | Svelte | filter | 120.93 | 113.83 | 0.941 (0.874–1.000) | unclear |
 | Svelte | restore | 502.83 | 298.41 | 0.593 (0.549–0.614) | slower |
 
+## Where the time went
+
+The table below sums all timed calls across the 24 pairs for each framework, in seconds. It uses the same samples as the medians above. Each difference is Crowser time minus Blood time. A negative value offsets part of the total gap. The last column counts pairs where Crowser took longer to restore the list across the eight cycles.
+
+| Framework | Crowser s | Blood s | Update gap | Move gap | Filter gap | Restore gap | Total gap | Slower restores |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| React | 65.430 | 54.358 | +3.860 | -0.500 | +1.922 | +5.789 | +11.071 | 24/24 |
+| Preact | 75.327 | 72.587 | +3.434 | -3.151 | -1.860 | +4.317 | +2.740 | 22/24 |
+| Vue | 36.018 | 33.727 | +0.049 | -0.678 | +0.265 | +2.656 | +2.292 | 24/24 |
+| Svelte | 21.459 | 16.036 | -0.374 | +0.018 | +0.205 | +5.574 | +5.423 | 24/24 |
+| Total | 198.234 | 176.708 | +6.969 | -4.311 | +0.531 | +18.337 | +21.526 | 94/96 |
+
+The restore action brings the list from 666 or 667 rows back to 1,000. This measurement includes the framework, DOM updates, geometry reads, any garbage collection during that call and the local DevTools round trip. The breakdown locates the time difference within the workload without attributing it to a particular browser subsystem.
+
 [All samples](cycles-blood.json) · [Base driver](../cycles.mjs) · [Generator and verifier](../cycles_blood.py) · [Reproduction](../README.md#repeated-interactions-on-one-page)
