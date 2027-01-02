@@ -34,15 +34,154 @@ The [release checks](packaging/README.md#034-release-evidence) use `packaging/ve
 
 ## Full WPT comparison
 
-The [0.3.4 report](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt/0.3.4) uses the complete [Chrome 159 stable inventory](bench/wpt/dashboard/README.md) of **130,328 URLs and 2,286,038 named subtests**. The local control is [Blood Browser 0.1.14](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14). The results are local measurements. The public wpt.fyi run supplies the pinned reference.
+Crowser 0.3.4 passed **101,326 of 130,328 complete URLs** and **2,162,259 of 2,286,038 named subtests**. The comparison uses every URL in [Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) at [WPT revision 9aa0ce3053](https://github.com/web-platform-tests/wpt/tree/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b). Crowser and [Blood Browser 0.1.14](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14) ran locally on Linux x64. The reference is Chrome 159.0.8154.112. These local results have not been submitted to wpt.fyi.
 
-[Named subtest archive](https://github.com/adybag14-cyber/Crowser/raw/refs/heads/main/bench/wpt/0.3.4/subtests.jsonl.gz) · [Viewer](https://github.com/adybag14-cyber/Crowser/raw/refs/heads/main/bench/wpt/0.3.4/explorer.html) · [Previous 0.3.3 snapshot](bench/wpt/0.3.3/README.md)
+### Named subtests passed
+
+| Group | Checks | Crowser 0.3.4 | Blood 0.1.14 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| Browser functionality | 2,220,602 | 2,098,239 | 1,612,037 | 2,157,780 |
+| JavaScript (Test262) | 54,173 | 53,466 | 53,249 | 52,698 |
+| WebDriver | 10,878 | 10,169 | 10,103 | 10,216 |
+| Accessibility | 385 | 385 | 0 | 333 |
+| **Total** | 2,286,038 | 2,162,259 | 1,675,389 | 2,221,027 |
+| Pass rate | | 94.59% | 73.29% | 97.16% |
+
+A check matches by URL, exact name and occurrence. A missing check earns zero. Passing checks still count when another check on the same page fails. Screen, print and crash tests have URL results only.
+
+| Browser | Matched names | Missing names | Extra local names | Passes on shared names |
+| --- | ---: | ---: | ---: | ---: |
+| Crowser 0.3.4 | 2,270,969 | 15,069 | 3,996 | 1,790,971 |
+| Blood 0.1.14 | 1,880,988 | 405,050 | 3,192 | 1,673,204 |
+| Chrome 159 | 2,286,038 | 0 | 0 | 1,822,138 |
+
+All three reported 1,877,524 matching checks. Crowser passed **117,767 more than Blood** on that shared set. The full results include all 2,286,038 Chrome names.
+
+### Complete URLs passed
+
+| Group | URLs | Crowser 0.3.4 | Blood 0.1.14 | Chrome 159 |
+| --- | ---: | ---: | ---: | ---: |
+| Browser functionality | 41,914 | 24,004 | 21,159 | 34,931 |
+| JavaScript (Test262) | 54,174 | 53,467 | 53,250 | 52,698 |
+| Screen references | 30,460 | 20,521 | 19,300 | 26,060 |
+| Crash checks | 2,285 | 2,281 | 2,279 | 2,241 |
+| Print references | 467 | 265 | 227 | 419 |
+| WebDriver | 727 | 489 | 521 | 548 |
+| Accessibility | 301 | 299 | 0 | 251 |
+| **Total** | 130,328 | 101,326 | 96,736 | 117,148 |
+| Pass rate | | 77.75% | 74.23% | 89.89% |
+
+A harness or protocol page passes if the harness succeeds, at least one check runs, and every reported check passes. Reference and crash tests use the page verdict. Errors, skips and timeouts remain in the totals.
+
+Crowser passed 4,590 more URLs than Blood. It still missed 6,083 URLs that Blood passed and 19,463 that Chrome passed. The [change from 0.3.3](bench/wpt/0.3.4/CHANGES.md) includes 150 newly passing URLs, 45 lost passes, 3,276 newly passing named checks and 160 lost named passes. Crowser led Blood in six of seven URL groups. Blood led by 32 in WebDriver. The [older report](bench/wpt/0.3.3/README.md) used Blood 0.1.12.
+
+### Limits and repeatability
+
+Blood hit its wait limit on many large encoding pages. In a [separate check](bench/wpt/0.3.4/ENCODING.md), the runner selected the same 240 encoding URLs by hash for both browsers. Lower concurrency changed the pass count. The original full run remains unchanged.
+
+| Browser | 10 workers, URLs | 2 workers, URLs | 10 workers, named passes | 2 workers, named passes |
+| --- | ---: | ---: | ---: | ---: |
+| Crowser 0.3.4 | 236 | 236 | 201,420 | 201,420 |
+| Blood 0.1.14 | 175 | 206 | 140,235 | 171,235 |
+
+The encoding directory accounts for 1,152,490 named checks. Across all other directories, Crowser passed **1,009,802**, Blood **845,195** and Chrome **1,068,833** of the remaining 1,133,548. The nine [Test262 losses](bench/wpt/0.3.4/DEADLINES.md) hit the 13-second deadline. All nine passed in a separate one-worker check with the original deadline. Of the other 36 losses, [15 passed on repeat](bench/wpt/0.3.4/RECHECKS.md). Eight functional and 13 visual tests still missed. On this machine a fresh 0.3.3 build also missed 19 of those 21 URLs. It passed two NodeList cases where 0.3.4 reached the 63-second limit.
+
+As a visual cross-check, excluding all 355 URLs where either local browser passed with an all-white image leaves 30,105 URLs. Crowser passed 20,184 and Blood 19,000.
+
+Both local browsers used ten workers for the direct groups, four for print, three for WebDriver and one for accessibility. Background load varied. Blood’s accessibility run had setup errors, including a missing WebDriver process ID, so the zero measures that test setup. The direct runner lacks an action bridge for testdriver and lacks HTTP/3. See the [inventory guide](bench/wpt/dashboard/README.md) and [full breakdown and limitations](bench/wpt/0.3.4/README.md).
+
+[All individual outcomes](bench/wpt/0.3.4/subtests.jsonl.gz) · [Search instructions](bench/wpt/0.3.4/SUBTESTS.md) · [Every URL](bench/wpt/0.3.4/urls.csv.gz) · [Machine-readable summary](bench/wpt/0.3.4/comparison.json)
+
+Download the [offline viewer](https://github.com/adybag14-cyber/Crowser/raw/refs/heads/main/bench/wpt/0.3.4/explorer.html) and the [matching gzip archive](https://github.com/adybag14-cyber/Crowser/raw/refs/heads/main/bench/wpt/0.3.4/subtests.jsonl.gz). Open the HTML file locally, choose **Load subtest names** and select the archive.
 
 ## JavaScript rendering and memory
 
-The [release measurements](https://github.com/adybag14-cyber/Crowser/tree/main/bench/js/0.3.4) include all 20 framework operations, nine additional interactions, 92 application checks and six process-tree memory workloads. They compare Linux x64 builds on one machine. The timing controls are Blood Browser 0.1.14 and Chrome for Testing 151. The [fresh 0.3.3 baseline](bench/js/0.3.3/README.md) uses the same controls.
+The [interactive comparison](https://github.com/adybag14-cyber/Crowser/raw/refs/heads/main/bench/js/0.3.4/explorer.html) shows all timings and memory samples. Download the HTML file and open it locally.
 
-[All CLI and HTTP measurements](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/0.3.4-cli-http.md) · [Earlier release notes](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3)
+The native Linux x64 build ran against Blood 0.1.14 and Chrome for Testing 151. Crowser passed **92/92 application checks**, Blood 91/92 and Chrome 91/92. One scene checks for a WebGL fallback message, so a browser with WebGL can miss that expectation.
+
+| Workload and control | Cases | Lower Crowser median | Crowser faster | Control faster | Inconclusive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Frameworks vs Blood | 20 | 5 | 2 | 13 | 5 |
+| Frameworks vs Chrome | 20 | 2 | 1 | 17 | 2 |
+| Other interactions vs Blood | 9 | 8 | 5 | 0 | 4 |
+| Other interactions vs Chrome | 9 | 8 | 6 | 1 | 2 |
+| CLI and HTTP vs Blood | 24 | 24 | 24 | 0 | 0 |
+
+The [0.3.3 baseline on this host](bench/js/0.3.3/README.md) had 2 clear wins over Blood on framework operations, 2 on the other nine interactions and 16 on CLI and HTTP tasks. The framework win count stayed at two. The other counts rose to five and 24.
+
+Blood and Chrome finished the [five operations together](bench/js/0.3.4/current/README.md#all-five-operations) faster in all four frameworks. Crowser’s two clear operation wins over Blood were Preact moves (1.33×) and Svelte moves (2.50×). The [portable Linux musl package](bench/js/0.3.4/linux-musl-x64/README.md) also won two operations against Blood, lost twelve and had six inconclusive results.
+
+A verdict requires the paired 95% bootstrap interval to lie entirely on one side of equality. The framework trials used 12 balanced rounds per workload and the other JavaScript interactions used 48. The [CLI and HTTP tests](bench/dev/0.3.4-cli-http.md) used 30 pairs. Both PDF jobs are listed separately because only page size, count and nonempty content were checked.
+
+In [direct pairs with 0.3.3](bench/js/0.3.4/PAIRED.md), 0.3.4 was faster on 12 of 20 framework operations, slower on 3 and inconclusive on 5. Preact filtering, Vue moves and Svelte filtering took longer. All five React operations improved. The [other nine paired interactions](bench/js/0.3.4/PAIRED-INTERACTIONS.md) had 3 improvements, 0 regressions and 6 inconclusive results.
+
+### Time for the full five-operation sequence
+
+We summed load, update, move, filter and restore within each round and took the median across 12 rounds. The [paired release tests](bench/js/0.3.4/CYCLES.md#separate-five-operation-release-comparison) and [three-browser tests](bench/js/0.3.4/current/README.md#all-five-operations) used different input sequences. Compare within each trial.
+
+| Framework | Paired 0.3.3 ms | Paired 0.3.4 ms | Change | Crowser 0.3.4 ms | Blood 0.1.14 ms | Chrome 151 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| React | 845.81 | 678.37 | -19.8% | 536.795 | 359.993 | 253.513 |
+| Preact | 622.92 | 481.52 | -22.7% | 483.483 | 430.672 | 210.527 |
+| Vue | 335.59 | 298.26 | -11.1% | 305.300 | 235.216 | 193.397 |
+| Svelte | 354.66 | 326.87 | -7.8% | 302.396 | 170.110 | 207.895 |
+
+### Repeated actions on a loaded page
+
+In a separate [32-action test](bench/js/0.3.4/CYCLES.md), each browser updated, moved, filtered and restored the same list eight times after warmup. Crowser 0.3.4 beat 0.3.3 on React, Vue and Svelte. Preact was inconclusive. Against Blood, Crowser was slower on React and Svelte. Preact and Vue were inconclusive. Chrome was faster on all four.
+
+<details>
+<summary>All 20 framework operations in milliseconds</summary>
+
+Each workload renders a production build with 1,000 keyed rows. The driver validates every field, the row order and the geometry after each operation. Times are medians including the DevTools round trip. Faster and slower refer to Crowser.
+
+| Framework | Operation | Crowser ms | Blood ms | Chrome ms | vs Blood | vs Chrome |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| React | load | 236.17 | 106.07 | 154.20 | slower | slower |
+| React | update | 73.26 | 64.95 | 26.07 | slower | slower |
+| React | move | 75.22 | 77.18 | 31.99 | unclear | slower |
+| React | filter | 50.87 | 39.84 | 19.59 | slower | slower |
+| React | restore | 93.62 | 68.36 | 24.15 | slower | slower |
+| Preact | load | 137.29 | 100.32 | 112.85 | slower | slower |
+| Preact | update | 65.22 | 56.17 | 20.31 | slower | slower |
+| Preact | move | 91.07 | 121.48 | 35.51 | faster | slower |
+| Preact | filter | 95.78 | 58.54 | 21.42 | slower | slower |
+| Preact | restore | 104.76 | 98.67 | 23.16 | unclear | slower |
+| Vue | load | 118.90 | 74.94 | 111.50 | slower | unclear |
+| Vue | update | 41.09 | 44.95 | 15.30 | unclear | slower |
+| Vue | move | 67.73 | 43.31 | 26.69 | slower | slower |
+| Vue | filter | 30.49 | 30.15 | 20.39 | unclear | slower |
+| Vue | restore | 49.88 | 44.95 | 18.42 | slower | slower |
+| Svelte | load | 206.49 | 98.75 | 136.91 | slower | slower |
+| Svelte | update | 14.50 | 14.68 | 10.72 | unclear | slower |
+| Svelte | move | 5.57 | 13.91 | 17.59 | faster | faster |
+| Svelte | filter | 16.05 | 11.57 | 17.70 | slower | unclear |
+| Svelte | restore | 60.06 | 32.01 | 22.71 | slower | slower |
+
+[All timing intervals and raw runs](bench/js/0.3.4/current/README.md) · [Application comparison](bench/js/0.3.4/README.md)
+
+</details>
+
+<details>
+<summary>Process-tree memory in MiB</summary>
+
+| Workload | 0.3.3 paired | 0.3.4 paired | Change | Crowser 0.3.4 | Blood 0.1.14 | Chrome 151 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mount | 105.02 | 78.14 | -25.6% | 78.88 | 110.61 | 302.24 |
+| Template | 101.77 | 77.30 | -24.0% | 77.14 | 108.47 | 286.67 |
+| React | 141.01 | 128.10 | -9.2% | 127.87 | 83.25 | 294.43 |
+| Preact | 113.67 | 127.38 | +12.1% | 128.74 | 82.64 | 304.81 |
+| Vue | 129.25 | 123.38 | -4.5% | 123.76 | 71.38 | 272.42 |
+| Svelte | 112.71 | 116.33 | +3.2% | 116.67 | 65.16 | 282.56 |
+
+The paired Crowser runs used a 60-second server keep-alive because 0.3.3 failed to navigate after Preact on the original server. The last three columns use the original settings. Each value is the median final proportional set size across three fresh browser process trees. Crowser used less than 0.3.3 in 4 of six matched workloads and less than Blood in 2 of six standard workloads. Memory after closing the page was higher than 0.3.3 in all six paired workloads.
+
+[Paired memory results](bench/js/0.3.4/MEMORY.md) · [Loaded, peak and closed memory](bench/js/0.3.4/current/PROCESS-MEMORY.md)
+
+</details>
+
+[Linux musl x64 download timings](bench/js/0.3.4/linux-musl-x64/README.md) · [Packaged HTML parser checks](bench/wpt/0.3.4/PARSER.md) · [Full measurements](bench/README.md) · [Benchmark inputs and reproduction](bench/js/README.md) · [0.3.3 baseline](bench/js/0.3.3/README.md)
 
 <details>
 <summary>Historical 0.3.3 and 0.3.2 measurements</summary>

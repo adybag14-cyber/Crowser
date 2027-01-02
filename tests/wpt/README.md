@@ -1,6 +1,6 @@
 # Web Platform Tests comparison
 
-The [0.3.2 comparison](../../bench/wpt/0.3.2/README.md) includes a [named subtest archive](../../bench/wpt/0.3.2/SUBTESTS.md). The [full wpt.fyi inventory](../../bench/wpt/dashboard/README.md) uses a separate runner configuration and all 130,328 URLs in Chrome stable run 5112853464612864. The instructions below describe the older selection only.
+The [0.3.4 comparison](../../bench/wpt/0.3.4/README.md) includes a [named subtest archive](../../bench/wpt/0.3.4/SUBTESTS.md), [gains and losses](../../bench/wpt/0.3.4/CHANGES.md), [one-worker repeats](../../bench/wpt/0.3.4/RECHECKS.md) and a [lower-concurrency check](../../bench/wpt/0.3.4/ENCODING.md). The [full wpt.fyi inventory](../../bench/wpt/dashboard/README.md) uses a separate runner configuration and all 130,328 URLs in Chrome stable run 5112853464612864. The instructions below describe the older selection only.
 
 This lab pairs complete files by ID on Linux. It uses the testharness, reftest and crashtest entries from the same directory and exclusion list as [Blood Browser's WPT selection](https://github.com/context-dot-dev/blood-browser/blob/7930f96fe879378198cea02b83ea434246986418/tests/lab/wpt.json). The list is pinned at [WPT 38815ba2](https://github.com/web-platform-tests/wpt/tree/38815ba225aac5315b7a87d3f9e300f48053e2e7). Testdriver, tentative, shadow-realm, HTTP/3 and the explicit upstream skip directories are excluded. The script generates the inventory without inspecting outcomes.
 
@@ -487,7 +487,7 @@ python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests
 python3 -B tests/wpt/dashboard_explorer.py "$prior" "$current" --subtests --check
 ```
 
-For a change of Blood versions, pass `--changed-blood` to both explorer commands. This keeps the Chrome checks fixed and uses the current Blood values. The [release comparison script](dashboard_delta.py) verifies the complete CSV and named archives without needing the original lab.
+For a change of Blood versions, pass `--changed-blood` to both explorer commands. This keeps the Chrome checks fixed and uses the current Blood values. The [release comparison script](dashboard_delta.py) verifies the complete CSV and named archives without needing the original lab. It also lists each new and lost URL pass and writes every named pass change with the earlier, later and control outcomes to `changed-names.jsonl.gz`.
 
 ```sh
 python3 -B tests/wpt/dashboard_delta.py "$prior" "$current"

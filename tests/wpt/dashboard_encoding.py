@@ -46,6 +46,34 @@ def export(lab, folder):
         dest.write(gzip.compress(raw, compresslevel=6, mtime=0))
 
 
+def breakdown(folder, report):
+    # A single page can carry a thousand subtests. Separate the complete
+    # encoding subtree from its complement, keeping the main totals fixed.
+    counters = {"encoding/": Counter(), "All other URLs": Counter()}
+    with gzip.open(folder / "urls.csv.gz", "rt", encoding="utf8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            tally = counters["encoding/" if row["id"].startswith("encoding/") else "All other URLs"]
+            tally["ids"] += 1
+            tally["chrome_reported"] += int(row["chrome_reported"])
+            for product in (*PRODUCTS, "chrome"):
+                tally[product] += int(row[product + "_complete"])
+                tally[product + "_passes_on_set"] += int(row[product + "_pass_on_chrome"])
+    lines = ["## Contribution to the full comparison", "",
+             "This table divides all seven groups by URL path using the original worker counts. "
+             "It includes every URL and every named Chrome check once. The first row includes the whole encoding "
+             "directory, including pages outside the two-worker sample.", ""]
+    for count, title, suffix in [("ids","URLs",""), ("chrome_reported","Named checks","_passes_on_set")]:
+        keys = [count] + [k + suffix for k in (*PRODUCTS, "chrome")]
+        if any(sum(row[k] for row in counters.values()) != report["total"][k] for k in keys):
+            raise ValueError("Breakdown differs from totals")
+        lines += [f"| Area | {title} | Crowser passes | Blood passes | Chrome passes |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for key, row in counters.items():
+            lines.append("| " + key + " | " + " | ".join(f"{row[k]:,}" for k in keys) + " |")
+        lines += [""]
+    return lines
+
+
 def render(folder, report):
     urls = selected(folder)
     diagnostics = json.loads(gzip.decompress((folder / "encoding-2.json.gz").read_bytes()))
@@ -96,7 +124,7 @@ def render(folder, report):
                   "The choice of the encoding category followed the high number of missing reports in the full run.", "",
                   "[Two-worker outcomes](encoding-2.json.gz) · [Main table](urls.csv.gz) · "
                   "[Recheck](../../../tests/wpt/dashboard_encoding.py)", ""])
-    return "\n".join(lines)
+    return "\n".join(lines + breakdown(folder, report))
 
 
 if __name__ == "__main__":

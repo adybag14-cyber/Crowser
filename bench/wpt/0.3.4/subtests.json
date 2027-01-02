@@ -1,0 +1,17 @@
+{
+  "common": 1877524,
+  "fields": [
+    "name",
+    "occurrence",
+    "crowser",
+    "blood",
+    "chrome"
+  ],
+  "gzip_sha256": "840b66aa0337e08cfa0e5f3d4636de3bc7e27eecf99338e179f4899790f861d2",
+  "identities": 2291377,
+  "pin": "9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b",
+  "reference": 2286038,
+  "run": 5112853464612864,
+  "uncompressed_sha256": "4924a8ab97369db62878700228721ed74f1e2509817cac643c1fb67c4b9d596c",
+  "urls": 96494
+}

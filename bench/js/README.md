@@ -18,11 +18,25 @@ python3 -B bench/js/paired_interactions.py --before 0.3.3 --after 0.3.4 --check
 python3 -B bench/js/memory_pair.py --before 0.3.3 --after 0.3.4 --check
 python3 -B bench/js/heap_trials.py --folder bench/js/0.3.4 --check
 python3 -B bench/js/release_summary.py 0.3.3 0.3.4 --check
+python3 -B bench/js/cycles.py --check
 python3 -B bench/js/benchmark_explorer.py bench/js 0.3.3 0.3.4 --release --check
 python3 -B bench/compare_release.py 0.3.4 --check
 ```
 
 The [idle navigation check](idle-navigation.mjs) uses a loopback server with a four-second keep-alive timeout. The [separate memory comparison](memory_pair.py) keeps its server connections available for one minute for both Crowser builds. This lets 0.3.3 finish the memory study. The primary three-browser comparison retains the original server settings.
+
+### Repeated interactions on one page
+
+The [sustained workload](0.3.4/CYCLES.md) runs eight cycles of four actions on the same page after one warmup cycle. Each trial uses a fresh process. The four browsers take turns in a balanced order. The data records each timed action in nanoseconds. The [driver](cycles.mjs) checks all fields, classes, row order and geometry after each action and stops on an error.
+
+Copy `cycles.mjs` next to the unchanged `transport.mjs` in the isolated Linux lab. Use the same verified bundles and executables as the main trials. From the lab, run the following command in the timing namespace. Choose a fresh destination for each run.
+
+```sh
+./node js301/runner/cycles.mjs ./independent033 ./independent034 ./blood014 \
+  ./chrome-headless-shell-linux64/chrome-headless-shell js301/scratch/rendering results/cycles034.json
+```
+
+The [verifier](cycles.py) checks identities against both versions' original results, order, sample counts and positive durations. Run the verifier from the checkout to check the archived results. It resamples matched rounds, keeping all eight cycles in each trial together.
 
 ## Earlier trials
 

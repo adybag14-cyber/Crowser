@@ -1,8 +1,12 @@
 # Crowser, Blood and Chrome on Web Platform Tests
 
-[0.3.2 results](0.3.2/README.md) · [Named subtests](0.3.2/SUBTESTS.md) · [Individual outcomes](0.3.2/subtests.jsonl.gz) · [Offline explorer](0.3.2/explorer.html)
+[0.3.4 results](0.3.4/README.md) · [Named subtests](0.3.4/SUBTESTS.md) · [Individual outcomes](0.3.4/subtests.jsonl.gz) · [Offline explorer](0.3.4/explorer.html)
 
 The current comparison includes 130,328 URLs and 2,286,038 named subtests from [one pinned wpt.fyi run](dashboard/README.md). Download the explorer and the gzip archive together. Choose **Load subtest names** in the explorer to see individual checks within each URL.
+
+[Changes since 0.3.3](0.3.4/CHANGES.md) count newly passing and lost checks separately, keeping the same Chrome inventory. [Encoding sensitivity](0.3.4/ENCODING.md) compares a fixed group of URLs with two and ten workers. See also the one-worker repeats for [Test262](0.3.4/DEADLINES.md) and [functional and visual losses](0.3.4/RECHECKS.md). The [packaged HTML parser check](0.3.4/PARSER.md) tests the actual Linux musl x64 downloads.
+
+[0.3.3 archive](0.3.3/README.md) · [0.3.2 archive](0.3.2/README.md)
 
 ## Earlier 50,743-file selection
 

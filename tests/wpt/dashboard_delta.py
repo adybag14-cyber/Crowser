@@ -4,6 +4,7 @@ from collections import Counter
 import csv
 import gzip
 import hashlib
+from html import escape
 import itertools
 import json
 from pathlib import Path
@@ -64,6 +65,8 @@ def compare(before, after):
     if old["selection"] != current["selection"] or old["versions"]["chrome"] != current["versions"]["chrome"]:
         raise ValueError("Mismatched WPT inventory")
     counts = {k: Counter() for k in KINDS}
+    changed_urls = {True: [], False: []}
+    changed_names = bytearray()
     for (key, ref1, a), (_, ref2, b) in paired(urls(before), urls(after)):
         if ref1 != ref2:
             raise ValueError(f"Changed Chrome reference at {key}")
@@ -71,6 +74,12 @@ def compare(before, after):
         counter["ids"] += 1
         was, now, blood, chrome = (row[k + "_complete"] == "1" for row, k in (
             (a, "crowser"), (b, "crowser"), (b, "blood"), (b, "chrome")))
+        if was != now:
+            other = a if now else b
+            status = other["crowser_status"]
+            if status == "OK":
+                status = f'{other["crowser_passes"]}/{other["crowser_reported"]} passed'
+            changed_urls[now].append((NAMES[key[0]], status, key[1]))
         counter["old"] += was
         counter["crowser"] += now
         counter["blood"] += blood
@@ -90,6 +99,10 @@ def compare(before, after):
             if previous_chrome != chrome:
                 raise ValueError(f"Changed Chrome verdict at {key}")
             counter["chrome_reported"] += 1
+            if (was == "PASS") != (rust == "PASS"):
+                result = dict(group=key[0], url=key[1], name=label[0], occurrence=label[1],
+                              earlier=was, now=rust, blood=blood, chrome=chrome)
+                changed_names.extend((json.dumps(result, separators=(",", ":")) + "\n").encode())
             counter["old_names"] += was == "PASS"
             counter["crowser_passes_on_set"] += rust == "PASS"
             counter["blood_passes_on_set"] += blood == "PASS"
@@ -131,7 +144,26 @@ def compare(before, after):
             lines.append("| " + NAMES.get(k, "Total") + " | " + " | ".join(fields) + " |")
         lines.append("")
     lines += ["[URL table](urls.csv.gz) · [Every named result](subtests.jsonl.gz) · [Offline explorer](explorer.html)", ""]
-    return "\n".join(lines)
+    total = counts["total"]
+    if changed_names.count(b"\n") != total["named_gain"] + total["named_loss"]:
+        raise ValueError("Different number of changed named outcomes")
+    lines += ["## Individual changes", "",
+              f"The [named changes](changed-names.jsonl.gz) contain {total['named_gain'] + total['named_loss']:,} JSON lines. "
+              "Each line identifies a Chrome subtest and records its earlier and current Crowser results "
+              "plus both current controls. A null means that the browser did not report the name.", "",
+              "The lists below show the outcome in the run where the URL did not pass completely. "
+              "For an OK harness the fraction counts local passing checks over local reported checks.", ""]
+    for passed, kind, heading in [(False, "loss", "Lost passes"), (True, "gain", "New passes")]:
+        rows = changed_urls[passed]
+        if len(rows) != total[kind]:
+            raise ValueError("Different number of changed URLs")
+        lines += ["<details>", f"<summary>{heading} ({len(rows):,} URLs)</summary>", "",
+                  "| Group | Incomplete outcome | URL |", "| --- | --- | --- |"]
+        for group, status, url in rows:
+            safe_url = escape(url).replace("|", "&#124;")
+            lines.append(f"| {group} | {status} | <code>{safe_url}</code> |")
+        lines += ["", "</details>", ""]
+    return "\n".join(lines), bytes(changed_names)
 
 
 if __name__ == "__main__":
@@ -140,11 +172,13 @@ if __name__ == "__main__":
     p.add_argument("after", type=Path)
     p.add_argument("--check", action="store_true")
     args = p.parse_args()
-    result = compare(args.before, args.after)
+    result, changes = compare(args.before, args.after)
+    archive = args.after / "changed-names.jsonl.gz"
     target = args.after / "CHANGES.md"
     if args.check:
-        if result != target.read_text(encoding="utf8"):
+        if result != target.read_text(encoding="utf8") or gzip.decompress(archive.read_bytes()) != changes:
             raise ValueError("Comparison differs")
     else:
+        archive.write_bytes(gzip.compress(changes, compresslevel=6, mtime=0))
         target.write_bytes(result.encode())
     print("\n".join(row for row in result.splitlines() if row.startswith("| Total ")))

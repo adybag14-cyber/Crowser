@@ -1,6 +1,6 @@
 # Full WPT comparison inventory
 
-[Crowser 0.3.3](../0.3.3/README.md) · [All named outcomes](../0.3.3/SUBTESTS.md) · [Reproducing the archive and viewer](../../../tests/wpt/README.md#all-named-results-for-a-release)
+[Crowser 0.3.4](../0.3.4/README.md) · [All named outcomes](../0.3.4/SUBTESTS.md) · [Reproducing the archive and viewer](../../../tests/wpt/README.md#all-named-results-for-a-release)
 
 We use the [published Linux Chrome stable run 5112853464612864](https://wpt.fyi/api/runs?run_id=5112853464612864) as the reference. Chrome 159.0.8154.112 ran [revision 9aa0ce3053](https://github.com/web-platform-tests/wpt/tree/9aa0ce30538b3ceae3d8a9e85ed319fcfc159f7b) on Ubuntu 22.04. The [machine-readable reference](5112853464612864/reference.json) records the run, URLs, hashes and test category counts. Every URL from the published summary maps to one entry in the manifest at that revision. The [compressed inventory](5112853464612864/chrome.csv.gz) lists all 130,328 IDs including skipped tests.
 
@@ -106,3 +106,43 @@ python3.12 -B tests/wpt/dashboard_encoding.py "$current" --check
 ```
 
 The commands assume the full reports use the same binary names as the sample. The checker matches the exact executable digests and rejects changes to any setting apart from the two workers, path prefix and sample count.
+
+## Rechecking lost passes
+
+The [Test262 diagnostic](../0.3.4/DEADLINES.md) checks the two URI pages and all eight date pages. The [functional and visual diagnostic](../0.3.4/RECHECKS.md) covers the other 36 lost URL passes. Both retain the full report's deadlines. All of these checks use one worker and keep the original results intact.
+
+The checks below verify the published diagnostics from the repository alone.
+
+```sh
+python3.12 -B tests/wpt/deadline_check.py --check
+python3.12 -B tests/wpt/recheck_losses.py --check
+```
+
+For a fresh run, use a new lab. The native executables are named `independent033` and `independent034`. The full 0.3.4 Test262 result label is `rust034-test262`. In the prepared lab, run these commands for the Test262 cases. For the remaining groups, run `python3.12 -B tests/wpt/recheck_losses.py --commands` in the checkout to list the 28 batches. Run the listed commands in the prepared lab. Then use `python3.12 -B tests/wpt/recheck_losses.py --prior-commands --lab "$lab"` from the checkout to list the remaining misses to try under 0.3.3. We used the same native 0.3.3 executable as the [paired rendering trial](../../js/0.3.4/PAIRED.md).
+
+```sh
+for case in uri:built-ins/decodeURI/S15.1.3.1_A2.5_T1.test262.html component:built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.test262.html date:staging/sm/Date/dst-offset-caching-
+do
+  for engine in independent033 independent034
+  do
+    sudo ./isolate.sh "$engine" test262 "devcheck-${engine}-${case%%:*}" 1 0 "third_party/test262/test/${case#*:}" 0
+  done
+done
+```
+
+Pass `--lab "$lab"` to the two Python verifiers to check the original raw results where available. Both scripts verify the binary identities. A fresh run can differ in timing or outcome. Keep separate results in a separate checkout.
+
+## Linux musl package check
+
+The [separate HTML parser report](../0.3.4/PARSER.md) runs each shipped binary in a fresh namespace on the pinned HTML parser group. The two Crowser downloads are named `packed033-musl` and `packed034-musl` inside the lab. Each executable must match the digest recorded for its archive.
+
+```sh
+cd "$lab"
+sudo ./isolate.sh packed033-musl testharness ship33-syntax 4 0 html/syntax/parsing/html5lib_ 0
+sudo ./isolate.sh packed034-musl testharness ship34-syntax 4 0 html/syntax/parsing/html5lib_ 0
+sudo ./isolate.sh blood-browser testharness ship-blood14-syntax 4 0 html/syntax/parsing/html5lib_ 0
+cd -
+python3.12 -B tests/wpt/packaged_parser.py --lab "$lab" --check
+```
+
+Run `python3.12 -B tests/wpt/packaged_parser.py --check` without a lab to verify the published compressed records. A new run can differ in completion order, so its raw archive need not be byte-identical to the stored export.

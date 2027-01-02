@@ -27,6 +27,20 @@ def collect(lab):
     return gzip.compress(json.dumps(result, separators=(",", ":")).encode(), mtime=0)
 
 
+def canonical(raw):
+    # Worker scheduling may change both page and subtest completion order.
+    # Preserve the occurrence number when the same name is repeated.
+    result = {}
+    for version, data in json.loads(gzip.decompress(raw)).items():
+        pages = {}
+        for url, status, pairs, blank in data["records"]:
+            if url in pages:
+                raise ValueError("Repeated parser URL")
+            pages[url] = (status, named(pairs), blank)
+        result[version] = (data["metadata"], pages)
+    return result
+
+
 def render(raw):
     study = json.loads(gzip.decompress(raw))
     ref = json.loads((DEST / "reference.json").read_bytes())
@@ -95,7 +109,7 @@ if __name__ == "__main__":
     raw = collect(args.lab) if args.lab else archive.read_bytes()
     report = render(raw)
     if args.check:
-        if gzip.decompress(raw) != gzip.decompress(archive.read_bytes()) or dest.read_text(encoding="utf8") != report:
+        if canonical(raw) != canonical(archive.read_bytes()) or dest.read_text(encoding="utf8") != report:
             raise ValueError("Different parser package report")
     else:
         OUT.mkdir(parents=True, exist_ok=True)
