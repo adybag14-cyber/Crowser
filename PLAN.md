@@ -1216,4 +1216,9 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 - [x] Pin Blood 0.1.14 by archive and binary checksum. Build and profile the unchanged 0.3.3 engine on the same machine.
 - [x] Improve real application rendering, targeting all 20 operations. Preserve production bundles, inputs, checks, browser boundaries, scheduling and visible results. Keep all misses and losses in the report.
 - [x] Run paired rendering benchmarks, heavy interactions and process-tree memory checks with current controls. Recheck all WPT groups under matching conditions.
-- [ ] Publish the stable update, full benchmark evidence, checksums and portable packages. Fast-forward main and verify both the publication and source.
+- [x] Publish the stable update, full benchmark evidence, checksums and portable packages. Fast-forward main and verify both the publication and source.
+- [x] Repeat the 45 lost URL passes, check the remaining misses on a fresh 0.3.3 build and retain the original scores.
+- [x] Measure 32 consecutive framework actions in eight matched rounds with both Crowser builds and both controls.
+- [x] Record 24 additional Crowser and Blood pairs on all four frameworks with new inputs, preserving the first trial and the original five-operation comparison.
+
+The [five-operation framework goal](bench/js/0.3.4/current/README.md#all-five-operations) remains open on all four frameworks. Blood led the complete sequence on each. In the [24-pair follow-up](bench/js/0.3.4/CYCLES-BLOOD.md), restoring the full list was slower on all four. That makes restoration a useful next target. Keep the input sequence and validation consistent across builds.

@@ -131,6 +131,15 @@ We summed load, update, move, filter and restore within each round and took the 
 
 In a separate [32-action test](bench/js/0.3.4/CYCLES.md), each browser updated, moved, filtered and restored the same list eight times after warmup. Crowser 0.3.4 beat 0.3.3 on React, Vue and Svelte. Preact was inconclusive. Against Blood, Crowser was slower on React and Svelte. Preact and Vue were inconclusive. Chrome was faster on all four.
 
+The [24-pair follow-up](bench/js/0.3.4/CYCLES-BLOOD.md) used new inputs for all four frameworks. Blood was faster on React, Vue and Svelte. Preact remained inconclusive. Of the 16 repeated actions, Crowser was faster on three (Preact moves, Preact filtering and Svelte updates), slower on seven and inconclusive on six. The first trial’s lower Vue median for Crowser did not repeat.
+
+| Framework | Crowser 0.3.4 ms | Blood 0.1.14 ms | Blood / Crowser (95% interval) | Faster browser |
+| --- | ---: | ---: | ---: | --- |
+| React | 2,666.92 | 2,222.75 | 0.833 (0.757–0.892) | Blood |
+| Preact | 3,038.94 | 2,899.14 | 0.954 (0.918–1.056) | Inconclusive |
+| Vue | 1,471.70 | 1,374.74 | 0.934 (0.882–0.991) | Blood |
+| Svelte | 850.15 | 685.99 | 0.807 (0.723–0.844) | Blood |
+
 <details>
 <summary>All 20 framework operations in milliseconds</summary>
 

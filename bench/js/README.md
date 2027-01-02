@@ -19,6 +19,7 @@ python3 -B bench/js/memory_pair.py --before 0.3.3 --after 0.3.4 --check
 python3 -B bench/js/heap_trials.py --folder bench/js/0.3.4 --check
 python3 -B bench/js/release_summary.py 0.3.3 0.3.4 --check
 python3 -B bench/js/cycles.py --check
+python3 -B bench/js/cycles_blood.py --check
 python3 -B bench/js/benchmark_explorer.py bench/js 0.3.3 0.3.4 --release --check
 python3 -B bench/compare_release.py 0.3.4 --check
 ```
@@ -37,6 +38,25 @@ Copy `cycles.mjs` next to the unchanged `transport.mjs` in the isolated Linux la
 ```
 
 The [verifier](cycles.py) checks identities against both versions' original results, order, sample counts and positive durations. Run the verifier from the checkout to check the archived results. It resamples matched rounds, keeping all eight cycles in each trial together.
+
+### Additional paired runs with Blood
+
+The [second comparison](0.3.4/CYCLES-BLOOD.md) uses 24 more pairs for each framework. It uses new seeds and alternates which browser runs first. The driver reuses the original timing, warmup and output checks. This run is separate from the eight rounds with all four browsers.
+
+Generate the driver in a fresh file from the source checkout, using the same lab as above.
+
+```sh
+python3 -B bench/js/cycles_blood.py --generate "$TESTROOT/js301/runner/cycles-blood034.mjs"
+```
+
+From the isolated lab, run the driver as follows.
+
+```sh
+./node js301/runner/cycles-blood034.mjs ./independent034 ./blood014 \
+  js301/scratch/rendering results/cycles-blood034.json
+```
+
+The archived trials are in [cycles-blood.json](0.3.4/cycles-blood.json). The [verifier](cycles_blood.py) checks the generated driver, browser hashes, every seed, trial order and operation timing before recomputing the intervals.
 
 ## Earlier trials
 
