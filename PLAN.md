@@ -1208,4 +1208,12 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Freeze the runtime at `d931ad2`, repeat all seven WPT groups and verify the results against the pinned Chrome inventory.
 - [x] Prepare the [URL comparison](bench/wpt/0.3.3/README.md), [named results](bench/wpt/0.3.3/SUBTESTS.md) and offline explorer separately from the 0.3.2 snapshot.
-- [ ] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, asset digests and latest release.
+- [x] Build, inspect and publish the ten platform archives and combined SHA256SUMS. Verify the published tag, asset digests and latest release.
+
+### Six-hour performance and release window, 2 January 2027
+
+- [x] Repair the missing v0.3.3 downloads using the ten original build artifacts. Check provenance, digests, runtime results and published downloads.
+- [ ] Pin Blood 0.1.14 by archive and binary checksum. Build and profile the unchanged 0.3.3 engine on the same machine.
+- [ ] Improve real application rendering, targeting all 20 operations. Preserve production bundles, inputs, checks, browser boundaries, scheduling and visible results. Keep all misses and losses in the report.
+- [ ] Run paired rendering benchmarks, heavy interactions and process-tree memory checks with current controls. Recheck all WPT groups under matching conditions.
+- [ ] Publish the stable update, full benchmark evidence, checksums and portable packages. Fast-forward main and verify both the publication and source.

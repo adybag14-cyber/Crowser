@@ -1111,3 +1111,9 @@
 
 - The Linux x64 build from `d931ad2` completed all seven groups in [Chrome run 5112853464612864](bench/wpt/0.3.3/README.md). Blood 0.1.12 ran again on the same host. Crowser passed 101,221 of 130,328 URLs and 2,159,143 of 2,286,038 reference subtests, up 1,519 URLs and 94,569 named checks from 0.3.2. The [archive](bench/wpt/0.3.3/SUBTESTS.md) preserves 2,291,382 distinct identities across 96,495 URLs. Checked the reports against the lab data and the explorer against the archive.
 - The [paired tests](README.md#javascript-rendering-and-memory) favored 0.3.3 over 0.3.2 on every framework operation. Against Blood 0.1.14, Crowser led on 23 of 24 comparable CLI and HTTP jobs, 6 of 9 heavy interactions and 1 of 20 framework tasks. The two PDF jobs produced different output, so their timings are reported separately.
+
+## Performance and 0.3.4 release, 2 January 2027
+
+- 03:02–03:09 UTC. Fast-forwarded to b69be15. The public v0.3.3 release had no assets. The ten matching workflow artifacts from 53232562592 are available. Started downloading them, rebuilt the 0.3.3 source locally and verified the official Blood 0.1.14 archive (415e7da0) and executable (54abd7f0). Created a separate WPT lab retaining the same runner scripts and pinned inventory. A seven-page preload passed. The full Blood functional run started with ten workers. The six-hour window ends at 09:02 UTC.
+
+- 03:10–03:27 UTC. Recovered the ten original 0.3.3 archives after confirming all 12 jobs passed at b69be15. Verified the builds and matched the Windows and musl x64 packages on 27 results, 12,000 rows and 921,600 pixels each. Attached the archives and SHA256SUMS to the existing stable release. Rechecked its tag, all eleven public asset sizes and digests, and fetched the public checksum file successfully.

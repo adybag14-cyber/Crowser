@@ -2,7 +2,7 @@
 
 ## 0.3.3
 
-The [0.3.3 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3) targets ten platform archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
+The [0.3.3 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.3) includes ten platform archives. Choose the operating system and processor of the machine where Crowser will run. Intel and AMD desktop PCs usually use x64. Apple silicon uses arm64.
 
 | Build | CPU | Runtime checks |
 | --- | --- | --- |
@@ -38,7 +38,9 @@ On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place 
 
 ## 0.3.3 release evidence
 
-Verification and publication are pending. The release checks cover all ten archives and `SHA256SUMS` using [`verify.py`](verify.py) and [`check_upload.py`](check_upload.py), with native Mac and Android Bionic runtime checks on both architectures.
+[All twelve CI jobs](https://github.com/adybag14-cyber/Crowser/actions/runs/53232562592) passed at `b69be15`, including native macOS and Android Bionic checks on both architectures. The ten [archive and executable digests](../bench/dev/0.3.3-downloads.json) were checked with [`verify.py`](verify.py). [`check_upload.py`](check_upload.py) verified all eleven public assets and the tag. The downloaded [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.3/SHA256SUMS) matched the local manifest.
+
+The packaged [Windows](../bench/js/0.3.3/portable-windows-x64.json) and [Linux musl](../bench/js/0.3.3/portable-linux-musl-x64.json) x64 executables each passed 27 results, 12,000 row checks and 921,600 pixel comparisons.
 
 ## 0.3.2 release evidence
 
