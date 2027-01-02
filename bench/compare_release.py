@@ -67,8 +67,10 @@ def render(version):
             lines.append(f"| {row['name']} | {stats['crowser_ms']:.3f} | {stats['blood_ms']:.3f} | "
                          f"{stats['ratio']:.3f} | {lo:.3f}–{hi:.3f} | {winner} |")
         lines.append("")
-    lines += [f"Crowser led on {counts['Crowser']} of the 24 comparable jobs. Blood led on {counts['Blood']}. "
-              f"The other {counts['Unclear']} were inconclusive.", "",
+    verdict = ("Crowser led on all 24 comparable jobs." if counts["Crowser"] == 24 else
+               f"Of the 24 comparable jobs, Crowser led on {counts['Crowser']}, "
+               f"Blood led on {counts['Blood']} and {counts['Unclear']} were inconclusive.")
+    lines += [verdict, "",
               f"[Raw pairs and executable digests]({name}) · [Benchmark](../compare.py) · [Verifier](../compare_release.py)", ""]
     return "\n".join(lines)
 

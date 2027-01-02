@@ -21,6 +21,28 @@ These timings use isolated Linux processes and the same local fixtures. Chrome i
 | Blood | 2 | 2 | 5 | 0 |
 | Chrome | 7 | 1 | 1 | 0 |
 
+## Measured time by framework
+
+We added the durations within each round and took the median of those totals. The first table covers load, update, move, filter and restore. The second omits the initial load. Both exclude validation, setup and resets. Each interval resamples paired rounds. These summaries use the same 20 operations as the detailed results below.
+
+### All five operations
+
+| Task | Crowser ms | Blood ms | Chrome ms | Blood / Crowser | Chrome / Crowser |
+| --- | ---: | ---: | ---: | --- | --- |
+| React | 696.131 | 371.999 | 262.905 | 0.534 (0.454–0.651) · slower | 0.378 (0.314–0.409) · slower |
+| Preact | 693.874 | 475.636 | 229.820 | 0.685 (0.627–0.799) · slower | 0.331 (0.313–0.349) · slower |
+| Vue | 377.680 | 264.341 | 204.467 | 0.700 (0.644–0.795) · slower | 0.541 (0.489–0.607) · slower |
+| Svelte | 372.840 | 182.380 | 222.921 | 0.489 (0.457–0.556) · slower | 0.598 (0.546–0.649) · slower |
+
+### After load
+
+| Task | Crowser ms | Blood ms | Chrome ms | Blood / Crowser | Chrome / Crowser |
+| --- | ---: | ---: | ---: | --- | --- |
+| React | 408.938 | 260.723 | 109.034 | 0.638 (0.521–0.746) · slower | 0.267 (0.218–0.315) · slower |
+| Preact | 469.350 | 360.587 | 107.756 | 0.768 (0.713–0.957) · slower | 0.230 (0.196–0.250) · slower |
+| Vue | 209.357 | 184.189 | 84.342 | 0.880 (0.806–1.012) · unclear | 0.403 (0.350–0.438) · slower |
+| Svelte | 112.050 | 79.247 | 73.223 | 0.707 (0.622–0.822) · slower | 0.653 (0.536–0.769) · slower |
+
 ## 12 rounds per framework
 
 | Task | Crowser ms | Blood ms | Chrome ms | Blood / Crowser | Chrome / Crowser |

@@ -54,6 +54,9 @@ def render(before, version):
              f"All three browsers ran on Linux x64 with the same {current[0]['cpu']}. "
              "These are local measurements with native CPU targeting for Crowser. "
              "The public Chrome 159 WPT run supplies the standards reference only. The portable builds target more CPUs.", "",
+             "[Interactive viewer](explorer.html) · [Collection budget study](TUNING.md) · "
+             "[Timing intervals](current/README.md) · [Process memory](current/PROCESS-MEMORY.md) · "
+             "[Linux musl x64 package](linux-musl-x64/README.md)", "",
              "## Change from " + before, "",
              "Direct release pairs alternate execution order. The totals sum five operation medians in milliseconds. "
              "They are descriptive and use a separate seed sequence from the three-browser trials.", "",

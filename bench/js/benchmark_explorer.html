@@ -4,11 +4,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Speed and memory · Crowser</title>
 <style>
-:root{--ink:#172638;--muted:#51677a;--line:#d3dfe6;--green:#006c5c;--rust:#aa522a;--blue:#325fcc}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f4f7f8;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}header{background:#112938;color:white}header div,main{max-width:1210px;padding:0 26px;margin:auto}header div{height:62px;display:flex;align-items:center;gap:17px}header b{font-size:19px;letter-spacing:-.5px}header b span{color:#68e4c3;margin-right:9px}header a{margin-left:auto;color:white}main{padding-bottom:60px}h1,h2,h3{letter-spacing:-.04em;line-height:1.2}h1{font-size:clamp(32px,4vw,46px);margin:32px 0 8px}h2{font-size:22px;margin:0}p{max-width:950px;color:var(--muted);margin:6px 0 18px}.panel,.card{background:white;border:1px solid var(--line);border-radius:13px;padding:21px}a{color:var(--green);text-underline-offset:3px}nav,.controls,.legend,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.controls{justify-content:space-between}.controls select{min-width:174px}button,select{font:inherit;border:1px solid #b9c9d2;border-radius:7px;background:white;color:var(--ink);padding:9px 14px;min-height:42px;cursor:pointer}button[aria-pressed=true]{background:#173649;border-color:#173649;color:white;font-weight:600}button:hover,select:hover{border-color:var(--green)}:focus-visible{outline:3px solid #1b947f;outline-offset:3px}nav{gap:6px}.scoreboard{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:20px 0}.card{color:var(--muted);padding:16px 20px;font-size:14px}.card strong{color:var(--ink);font-size:31px;letter-spacing:-.05em;display:block;line-height:1.32}.card small{font-size:13px;display:block;margin-top:5px}.card em{font-style:normal;font-size:15px;color:#60768a;letter-spacing:0}.legend{gap:20px;flex-wrap:wrap;color:#364f64;font-size:13px;margin:16px 0 14px}.legend b{display:flex;align-items:center;gap:6px}.green{background:var(--green)}.rust{background:var(--rust)}.blue{background:var(--blue)}.legend i{height:10px;width:10px;display:inline-block;border-radius:3px}.legend span{margin-left:auto}#description{font-size:14px;margin-top:6px;margin-bottom:8px}.panel{margin-top:16px}.chart{border:1px solid var(--line);border-radius:9px;overflow:hidden}.row{display:grid;grid-template-columns:minmax(158px,1.05fr) minmax(164px,1.4fr) repeat(3,minmax(64px,.55fr)) minmax(138px,.96fr) 18px;align-items:center;column-gap:15px;padding:14px 15px;font-size:14px}.head{background:#edf3f6;font-size:12px;color:#455d72;line-height:1.35;font-weight:650}.cell{text-align:right;white-space:nowrap}.row .title{font-weight:650}.row .title small{display:block;color:#647687;font-size:12px;font-weight:400}.group{background:#f5f8fa;font-weight:650;color:#435c70;border-top:1px solid var(--line);padding:7px 15px}.metric{border-radius:0;border:0;border-top:1px solid #e3e9ef;width:100%;text-align:left}.metric:hover,.metric[aria-expanded=true]{background:#f1f8f7}.metric:focus-visible{outline-offset:-3px}.bars{display:flex;gap:3px;flex-direction:column}.bars i{display:block;height:6px;border-radius:0 2px 2px 0}.value0{font-weight:700;color:var(--green)}.value1{color:#99421a}.value2{color:#2855b6}.outcome{text-align:right;font-weight:580}.fast{color:var(--green)}.slow{color:#ab3a24}.flat{color:var(--muted);font-weight:400}.details{padding:17px 20px;font-size:14px;background:#f8fbfc;border-top:1px solid var(--line);overflow-wrap:anywhere}.details p{margin:0 0 7px}.details p:last-child{margin-bottom:0}.chevron{font-size:18px;font-weight:500;text-align:right}.controls label{display:flex;align-items:center;gap:10px;font-size:14px;color:#456}.fine{font-size:13px;margin:12px 0 0}footer{margin:22px 0 5px;font-size:14px}#scoring{font-size:14px}#scoring p:last-of-type{margin-bottom:0}[hidden]{display:none!important}.mobileLabel{display:none}
+:root{--ink:#172638;--muted:#51677a;--line:#d3dfe6;--green:#006c5c;--rust:#aa522a;--blue:#325fcc}*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f4f7f8;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}header{background:#112938;color:white}header div,main{max-width:1210px;padding:0 26px;margin:auto}header div{height:62px;display:flex;align-items:center;gap:17px}header b{font-size:19px;letter-spacing:-.5px}header b span{color:#68e4c3;margin-right:9px}header a{margin-left:auto;color:white}main{padding-bottom:60px}h1,h2,h3{letter-spacing:-.04em;line-height:1.2}h1{font-size:clamp(32px,4vw,46px);margin:32px 0 8px}h2{font-size:22px;margin:0}p{max-width:950px;color:var(--muted);margin:6px 0 18px}.panel,.card{background:white;border:1px solid var(--line);border-radius:13px;padding:21px}a{color:var(--green);text-underline-offset:3px}nav,.controls,.legend,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.controls{justify-content:space-between}.controls select{min-width:174px}button,select{font:inherit;border:1px solid #b9c9d2;border-radius:7px;background:white;color:var(--ink);padding:9px 14px;min-height:42px;cursor:pointer}button[aria-pressed=true]{background:#173649;border-color:#173649;color:white;font-weight:600}button:hover,select:hover{border-color:var(--green)}:focus-visible{outline:3px solid #1b947f;outline-offset:3px}nav{gap:6px}.scoreboard{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:20px 0}.card{color:var(--muted);padding:16px 20px;font-size:14px}.card strong{color:var(--ink);font-size:31px;letter-spacing:-.05em;display:block;line-height:1.32}.card small{font-size:13px;display:block;margin-top:5px}.card em{font-style:normal;font-size:15px;color:#60768a;letter-spacing:0}.legend{gap:20px;flex-wrap:wrap;color:#364f64;font-size:13px;margin:16px 0 14px}.legend b{display:flex;align-items:center;gap:6px}.green{background:var(--green)}.rust{background:var(--rust)}.blue{background:var(--blue)}.legend i{height:10px;width:10px;display:inline-block;border-radius:3px}.legend>span{margin-left:auto}#description{font-size:14px;margin-top:6px;margin-bottom:8px}.panel{margin-top:16px}.chart{border:1px solid var(--line);border-radius:9px;overflow:hidden}.row{display:grid;grid-template-columns:minmax(158px,1.05fr) minmax(164px,1.4fr) repeat(3,minmax(64px,.55fr)) minmax(138px,.96fr) 18px;align-items:center;column-gap:15px;padding:14px 15px;font-size:14px}.head{background:#edf3f6;font-size:12px;color:#455d72;line-height:1.35;font-weight:650}.cell{text-align:right;white-space:nowrap}.row .title{font-weight:650}.row .title small{display:block;color:#647687;font-size:12px;font-weight:400}.group{background:#f5f8fa;font-weight:650;color:#435c70;border-top:1px solid var(--line);padding:7px 15px}.metric{border-radius:0;border:0;border-top:1px solid #e3e9ef;width:100%;text-align:left}.metric:hover,.metric[aria-expanded=true]{background:#f1f8f7}.metric:focus-visible{outline-offset:-3px}.bars{display:flex;gap:3px;flex-direction:column}.bars i{display:block;height:6px;border-radius:0 2px 2px 0}.value0{font-weight:700;color:var(--green)}.value1{color:#99421a}.value2{color:#2855b6}.outcome{text-align:right;font-weight:580}.fast{color:var(--green)}.slow{color:#ab3a24}.flat{color:var(--muted);font-weight:400}.details{padding:17px 20px;font-size:14px;background:#f8fbfc;border-top:1px solid var(--line);overflow-wrap:anywhere}.details p{margin:0 0 7px}.details p:last-child{margin-bottom:0}.chevron{font-size:18px;font-weight:500;text-align:right}.controls label{display:flex;align-items:center;gap:10px;font-size:14px;color:#456}.fine{font-size:13px;margin:12px 0 0}footer{margin:22px 0 5px;font-size:14px}#scoring{font-size:14px}#scoring p:last-of-type{margin-bottom:0}[hidden]{display:none!important}.mobileLabel{display:none}
 @media(max-width:1010px){.row{column-gap:9px;grid-template-columns:minmax(130px,1.1fr) minmax(88px,1fr) repeat(3,minmax(58px,.56fr)) minmax(102px,.85fr) 14px;padding:14px 12px}}
-@media(max-width:780px){header div,main{padding-inline:13px}header div{font-size:13px}header div>span{display:none}h1{margin-top:22px}.scoreboard{grid-template-columns:1fr 1fr;gap:9px;margin:16px 0}.card{padding:12px;font-size:13px}.card strong{font-size:26px}.card small{font-size:12px}.card:last-child{grid-column:1/-1}.panel{padding:13px}button,select{font-size:14px;padding:8px 10px}.controls label,.controls select{width:100%}.controls label{flex-wrap:wrap;gap:5px}.legend{gap:10px}.legend span{margin-left:0;width:100%}.row{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:9px;padding:12px}.head{display:none}.title{grid-column:1/4;padding-right:10px}.bars{grid-column:1/4}.row .cell{text-align:left;font-size:15px}.outcome{grid-column:1/3;text-align:left}.mobileLabel{display:block;font-size:11px;font-weight:500;color:#496173}.chevron{justify-self:end}.details{padding:13px}nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}nav button{padding:8px 4px;font-size:13px}}
+@media(max-width:780px){header div,main{padding-inline:13px}header div{font-size:13px}header div>span{display:none}h1{margin-top:22px}.scoreboard{grid-template-columns:1fr 1fr;gap:9px;margin:16px 0}.card{padding:12px;font-size:13px}.card strong{font-size:26px}.card small{font-size:12px}.card:last-child{grid-column:1/-1}.panel{padding:13px}button,select{font-size:14px;padding:8px 10px}.controls label,.controls select{width:100%}.controls label{flex-wrap:wrap;gap:5px}.legend{gap:10px}.legend>span{margin-left:0;width:100%}.row{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:9px;padding:12px}.head{display:none}.title{grid-column:1/4;padding-right:10px}.bars{grid-column:1/4}.row .cell{text-align:left;font-size:15px}.outcome{grid-column:1/3;text-align:left}.mobileLabel{display:block;font-size:11px;font-weight:500;color:#496173}.chevron{justify-self:end}.details{padding:13px}nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}nav button{padding:8px 4px;font-size:13px}}
 </style>
-<header><div><b><span>◒</span>Crowser</b><span id="build"></span><a href="../README.md">Local evidence ↗</a></div></header>
+<header><div><b><span>◒</span>Crowser</b><span id="build"></span><a id="evidence" href="../README.md">Local evidence ↗</a></div></header>
 <main>
 <h1>Speed and memory</h1>
 <p id="intro"></p>
@@ -25,7 +25,7 @@
 <div class="scoreboard" id="cards" aria-live="polite"></div>
 <section class="panel">
 <h2 id="title"></h2><p id="description"></p>
-<div class="legend"><b><i class="green"></i>Crowser</b><b><i class="rust"></i>Blood 0.1.12</b><b><i class="blue"></i>Chrome 151</b><span>Lower is better · Each row has its own scale</span></div>
+<div class="legend"><b><i class="green"></i>Crowser</b><b><i class="rust"></i>Blood <span id="bloodVersion"></span></b><b><i class="blue"></i>Chrome 151</b><span>Lower is better · Each row has its own scale</span></div>
 <div id="chart" class="chart"></div>
 <p id="note" class="fine"></p>
 </section>
@@ -33,9 +33,10 @@
 <h2>How the runs differ</h2>
 <p>The three-browser study measures the full operation including the DevTools round trip. The previous-build comparison uses a separate alternating sequence on identical workloads. Its medians may differ. A timing win requires the entire paired 95% bootstrap interval to favor Crowser. An interval crossing 1 is inconclusive.</p>
 <p>Memory values are medians from three fresh process trees. Proportional set size (PSS) apportions shared pages across processes. Anonymous memory excludes file-backed mappings. Peak values are the largest observed samples. Changes between runs are descriptive.</p>
+<p id="memoryNote" hidden>The three browser columns use the original memory test. The change column and earlier-build card use two separate Crowser runs with the same extended server connection lifetime. This allowed the earlier release to finish its navigation checks.</p>
 <p id="machine"></p>
 </section>
-<footer><a href="GOALS.md">Scorecard</a><a href="README.md">Timing evidence</a><a href="PROCESS-MEMORY.md">Memory samples</a><a id="paired">Paired framework results</a><a id="paired2">Paired interactions</a></footer>
+<footer><a id="scorecard" href="GOALS.md">Scorecard</a><a id="timingLink" href="README.md">Timing evidence</a><a id="memLink" href="PROCESS-MEMORY.md">Memory samples</a><a id="paired">Paired framework results</a><a id="paired2">Paired interactions</a></footer>
 </main>
 <script>
 const dataset=__RUN_DATA__;
@@ -44,6 +45,19 @@ const create=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.clas
 const short=v=>v.split('-').at(-1);
 const current=short(dataset.current),engines=['Crowser','Blood','Chrome'];
 $('build').textContent='Local benchmarks · '+current;
+$('bloodVersion').textContent=dataset.bloodVersion;
+const releaseFolder='https://github.com/adybag14-cyber/Crowser/blob/main/bench/js/'+dataset.current+'/';
+if(dataset.release){
+  $('evidence').href=releaseFolder+'README.md';
+  $('evidence').textContent='Release data ↗';
+  $('scorecard').href=releaseFolder+'README.md';
+  $('timingLink').href=releaseFolder+'current/README.md';
+  $('memLink').href=releaseFolder+'current/PROCESS-MEMORY.md';
+  $('memoryNote').hidden=false;
+  const portable=create('a','','Linux musl x64 timings');
+  portable.href=releaseFolder+'linux-musl-x64/README.md';
+  $('memLink').after(portable);
+}
 for(const key of ['previous','additional']){
  if(!dataset[key])continue;
  const option=create('option','','Crowser '+short(dataset[key]));
@@ -66,15 +80,15 @@ function render(){
  const memory=mode==='memory',framework=mode==='framework',unit=memory?'MiB':'ms';
  const key=$('sample').value;
  const baseline=memory?'previous':$('baseline').value, prev=short(dataset[baseline]);
- const alt=baseline==='additional', folder='../../../bench/js/'+dataset.current+'/';
+ const alt=baseline==='additional', folder=dataset.release?releaseFolder:'../../../bench/js/'+dataset.current+'/';
  $('compare').hidden=memory||!dataset.additional;
- $('intro').textContent='Compare '+current+' with Blood, Chrome and the earlier Crowser build '+prev+'. All three browsers used the same production applications and checked each result.';
+ $('intro').textContent='Compare Crowser '+current+' with Blood, Chrome and Crowser '+prev+'. '+(dataset.release?'Native Linux x64 builds ran the same production applications. Portable package timings are listed separately.':'All three browsers used the same production applications and checked each result.');
  $('paired').href=folder+(alt?'PAIRED-FRAMEWORKS-'+dataset.additional+'.md':'PAIRED.md');
  $('paired2').href=folder+(alt?'PAIRED-'+dataset.additional+'.md':'PAIRED-INTERACTIONS.md');
  for(const m of ['framework','actions','memory'])$(m).setAttribute('aria-pressed',String(m===mode));
  $('choice').hidden=!memory;$('application').hidden=!framework;
  $('title').textContent=memory?'Process-tree memory':framework?'Rendering 1,000 rows':'Browser operations';
- $('description').textContent=memory?'The final sample follows 96 list replacements or eight framework cycles. Open a row for process counts.':'Open a row to compare intervals and earlier-build medians. All durations are in milliseconds.';
+ $('description').textContent=memory?'The final sample follows 96 list replacements or eight framework cycles. Open a row to see the matched runs and process counts.':'Open a row to compare intervals and earlier-build medians. All durations are in milliseconds.';
  const data=memory?dataset.memory:dataset.timings.filter(r=>(r.group!=='interaction')===framework&&(!framework||!$('app').value||$('app').value===r.group));
  const box=$('chart');box.replaceChildren();$('cards').replaceChildren();
  const heading=create('div','row head');
@@ -103,20 +117,20 @@ function render(){
      cell.append(create('span','mobileLabel',engines[i]),document.createTextNode(fmt(v)));button.append(cell);
    });
    const comparison=['blood','chrome',baseline].map((k,i)=>{
-     const sign=memory?row[k][key]-values[0]:0;
+     const sign=memory?row[k][key]-(k==='previous'&&row.matched?row.matched[key]:values[0]):0;
      const verdict=memory?(sign>0?'faster':sign<0?'slower':'unclear'):row.comparisons[k].verdict;
      const result=verdict==='faster'?'win':verdict==='slower'?'loss':'tie';
      stats[i][result]++;
      return result;
    });
-   const earlier=comparison[2],v=memory?row.crowser[key]:row.comparisons[baseline].new,u=memory?row.previous[key]:row.comparisons[baseline].other;
+   const earlier=comparison[2],v=memory?(row.matched||row.crowser)[key]:row.comparisons[baseline].new,u=memory?row.previous[key]:row.comparisons[baseline].other;
    const change=memory?(v-u):100*(v/u-1);
    const delta=memory?(change>0?'+':'')+fmt(change)+' MiB':earlier==='tie'?'Inconclusive':Math.abs(change).toFixed(1)+'% '+(earlier==='win'?'faster':'slower');
    const badge=create('span','outcome '+({win:'fast',loss:'slow',tie:'flat'}[earlier]));
    badge.append(create('span','mobileLabel','vs '+prev),document.createTextNode(delta));
    button.append(badge,create('span','chevron','+'));
    if(memory){
-     info.append(create('p','','Earlier Crowser '+prev+' used '+fmt(u)+' MiB. Current Crowser used '+fmt(v)+' MiB.'));
+     info.append(create('p','',(row.matched?'Matched runs · ':'')+'Earlier Crowser '+prev+' used '+fmt(u)+' MiB. Current Crowser used '+fmt(v)+' MiB.'));
      info.append(create('p','','Process counts · '+['crowser','blood','chrome'].map((k,i)=>engines[i]+' '+row[k].processes).join(' · ')));
    }else{
      const verdict=x=>x==='unclear'?'inconclusive':x;

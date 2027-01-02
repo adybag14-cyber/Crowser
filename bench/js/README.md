@@ -2,6 +2,8 @@
 
 ## Release comparisons
 
+Download the [self-contained comparison](0.3.4/explorer.html) and open it locally to filter the four frameworks, inspect all nine other interactions, or switch between final, peak and post-close memory. Expand a row to see the timing intervals or the values from both memory runs.
+
 [0.3.4 measurements](https://github.com/adybag14-cyber/Crowser/tree/main/bench/js/0.3.4) · [Fresh 0.3.3 baseline](0.3.3/README.md)
 
 The current comparison uses the original production bundles and the [Blood 0.1.14 executable](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14). The workload sources are pinned independently of the browser binary. Use the unchanged local fixtures for all three browsers. The distribution builds use portable CPU settings.
@@ -14,7 +16,9 @@ python3 -B bench/js/tree_memory.py --folder bench/js/0.3.4/current --check
 python3 -B bench/js/paired_builds.py --before 0.3.3 --after 0.3.4 --check
 python3 -B bench/js/paired_interactions.py --before 0.3.3 --after 0.3.4 --check
 python3 -B bench/js/memory_pair.py --before 0.3.3 --after 0.3.4 --check
+python3 -B bench/js/heap_trials.py --folder bench/js/0.3.4 --check
 python3 -B bench/js/release_summary.py 0.3.3 0.3.4 --check
+python3 -B bench/js/benchmark_explorer.py bench/js 0.3.3 0.3.4 --release --check
 python3 -B bench/compare_release.py 0.3.4 --check
 ```
 

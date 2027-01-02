@@ -38,7 +38,28 @@ On macOS, select macos-arm64 or macos-x64 and use `shasum -a 256 -c -` in place 
 
 ## 0.3.4 release evidence
 
-[Build and verification records](https://github.com/adybag14-cyber/Crowser/blob/main/bench/dev/0.3.4-downloads.json) list the archive and executable digests for all ten platforms. [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.4/SHA256SUMS) covers the distributed archives.
+[All twelve build and test jobs](https://github.com/adybag14-cyber/Crowser/actions/runs/53256656709) passed at [edec019](https://github.com/adybag14-cyber/Crowser/commit/edec01903dc04e82b153fdcb1849a5e97c74c415). The release tag identifies the build source. The later report commits on main contain the measurements and download receipts. Both Mac architectures ran native checks including Han text. Android x64 and ARM64 ran the command-line tests against Bionic.
+
+The [package records](../bench/dev/0.3.4-downloads.json) include the target, compiler, CPU flags, build commit, executable digest and archive digest for each program. The [SHA256SUMS](https://github.com/adybag14-cyber/Crowser/releases/download/v0.3.4/SHA256SUMS) manifest has SHA-256 `052e4dac5901b746d34b92ee3ba2317666ff12a19aacb7697c84fae05b785259`.
+
+We checked the [Windows](../bench/js/0.3.4/portable-windows-x64.json) and [Linux musl](../bench/js/0.3.4/portable-linux-musl-x64.json) x64 executables on 27 JavaScript results, 12,000 complete rows and 921,600 pixels each. The [Linux musl timing report](../bench/js/0.3.4/linux-musl-x64/README.md) uses the executable in the archive. The [HTML parser report](../bench/wpt/0.3.4/PARSER.md) compares the same package against the corresponding 0.3.3 package and the Blood release.
+
+Verify the public downloads from the repository root using a fresh directory. This compares every file to both the public manifest and GitHub's asset digest.
+
+```sh
+rev=$(git rev-list -n 1 v0.3.4)
+gh release download v0.3.4 --dir dist/public-0.3.4
+(cd dist/public-0.3.4 && sha256sum --check SHA256SUMS)
+python3 -B packaging/check_upload.py dist/public-0.3.4 "$rev" --version 0.3.4
+node bench/js/portable_check.mjs bench/js/0.3.4/portable-windows-x64.json bench/js/0.3.4/portable-linux-musl-x64.json
+```
+
+While workflow artifacts are available, use their per-archive checksum files to verify the package structure and compare the build records with the records on main.
+
+```sh
+gh run download 53256656709 --dir dist/workflow-0.3.4
+python3 -B packaging/verify.py dist/workflow-0.3.4 "$(git rev-list -n 1 v0.3.4)" --version 0.3.4 --record bench/dev/0.3.4-downloads.json
+```
 
 ## 0.3.3 release evidence
 

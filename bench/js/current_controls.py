@@ -44,6 +44,25 @@ def scores(name, sets):
     return lines+[""]
 
 
+def framework_totals(frameworks):
+    lines = ["## Measured time by framework", "",
+             "We added the durations within each round and took the median of those totals. "
+             "The first table covers load, update, move, filter and restore. The second omits the initial load. "
+             "Both exclude validation, setup and resets. Each interval resamples paired rounds. "
+             "These summaries use the same 20 operations as the detailed results below.", ""]
+    for name, ops in [("All five operations", OPERATIONS), ("After load", OPERATIONS[1:])]:
+        totals = []
+        for app in frameworks["scenarios"]:
+            totals.append((app["id"].title(), {
+                engine: [sum(row["ns"][engine][op] for op in ops) for row in app["samples"]]
+                for engine in ENGINES if engine not in app["errors"]
+            }))
+        result = scores(name, totals)
+        result[0] = "### " + name
+        lines.extend(result[:len(totals)+5])
+    return lines
+
+
 def render(folder,version):
     comparisons = result_check(folder/"interactions.json")
     frameworks = load_frameworks(folder)
@@ -75,7 +94,24 @@ def render(folder,version):
            "These timings use isolated Linux processes and the same local fixtures. Chrome is the local headless shell. "
            "The public Chrome 159 WPT report has no timing role. Ratios above 1 favor Crowser. "
            "The verdict requires the full paired 95% bootstrap interval to lie on one side of 1.",""]
+    if folder.name == "linux-musl-x64":
+        build = read(ROOT.parent / "dev" / (version + "-downloads.json"))[folder.name]
+        if (build["binary_sha256"] != identities["crowser"]["sha256"]
+                or build["version"] != version or build["platform"] != folder.name):
+            raise ValueError("Unexpected Linux musl download")
+        native = result_check(ROOT / version / "current" / "interactions.json")
+        if any(identities[e] != native["browsers"][e] for e in ("blood", "chrome")):
+            raise ValueError("Different comparison binaries")
+        if any(comparisons[k] != native[k] for k in ("cpu", "node", "platform", "sources", "png", "arch")):
+            raise ValueError("Unexpected machine or fixtures")
+        lines[0] += " · Linux musl x64 download"
+        lines[2:2] = [
+            f"This trial used the executable from the [portable archive](https://github.com/adybag14-cyber/Crowser/releases/download/v{version}/crowser-{version}-linux-musl-x64.tar.gz). "
+            f"The executable digest matches the [build record](../../../dev/{version}-downloads.json). "
+            "The [native CPU build](../current/README.md) ran separately on the same machine.", ""]
     lines+=scores("48 rounds per interaction",interactions)
+    if blood == "0.1.14":
+        lines += framework_totals(frameworks)
     lines+=scores("12 rounds per framework",steps)
     if (folder/"PROCESS-MEMORY.md").is_file():
         lines += ["[Process tree memory](PROCESS-MEMORY.md) compares the browser and its live descendants.",""]

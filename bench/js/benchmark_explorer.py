@@ -9,7 +9,10 @@ import re
 import framework_goals
 import paired_builds
 import paired_interactions
-from framework_report import OPERATIONS
+from current_controls import control_version
+from framework_report import OPERATIONS, FRAMEWORKS
+import memory_pair
+import release_summary
 from memory_report import LISTS, APPS
 from report import ENGINES, ROOT, interval, read
 from tree_memory import values
@@ -50,7 +53,7 @@ def additional_pairs(primary,version,current):
     return result
 
 
-def build(folder,previous,current,additional=None):
+def build(folder,previous,current,additional=None,release=False):
     versions = [previous,current] if additional is None else [previous,current,additional]
     if len(set(versions)) != len(versions):
         raise ValueError("Choose different builds for each comparison")
@@ -60,11 +63,20 @@ def build(folder,previous,current,additional=None):
     here = folder/("interactions-"+current)
     before = folder/("interactions-"+previous)
     primary = ROOT/current
-    text,wins,goals=framework_goals.render(folder,previous,current)
-    checked_report(here/"GOALS.md",text)
-    checked_report(primary/"PAIRED.md",paired_builds.render(previous,current))
-    checked_report(primary/"PAIRED-INTERACTIONS.md",paired_interactions.render(previous,current))
-    old = framework_goals.verified(before.resolve())
+    if release:
+        if folder.resolve() != ROOT.resolve() or additional:
+            raise ValueError("Choose the release folder and a single pair of releases")
+        here = primary / "current"
+        checked_report(primary / "README.md", release_summary.render(previous, current))
+        checked_report(primary / "MEMORY.md", memory_pair.render(previous, current))
+        earlier = memory_pair.verified(previous)
+        paired = memory_pair.verified(current)
+    else:
+        text,wins,goals=framework_goals.render(folder,previous,current)
+        checked_report(here/"GOALS.md",text)
+        checked_report(primary/"PAIRED.md",paired_builds.render(previous,current))
+        checked_report(primary/"PAIRED-INTERACTIONS.md",paired_interactions.render(previous,current))
+        earlier = framework_goals.verified(before.resolve())[3]["crowser"]
     interactions,apps,scores,trees = framework_goals.verified(here.resolve())
     paired_apps = read(primary/"paired-frameworks.json")
     paired_ops = read(primary/"paired-interactions.json")
@@ -85,8 +97,10 @@ def build(folder,previous,current,additional=None):
     memory=[]
     for task in LISTS+APPS:
         record={"task":task}
-        for engine in (*ENGINES,"previous"):
-            data=old[3]["crowser"] if engine=="previous" else trees[engine]
+        series = {**trees, "previous": earlier}
+        if release:
+            series["matched"] = paired
+        for engine, data in series.items():
             records=[trial for trial in data["trials"] if trial["kind"]==task]
             if len(records)!=3:
                 raise ValueError("Expected three process samples")
@@ -97,12 +111,14 @@ def build(folder,previous,current,additional=None):
     for name in ["framework","interaction"]:
         items=[r for r in rows if (r["group"]=="interaction")== (name=="interaction")]
         joint=sum(all(r["comparisons"][k]["verdict"]=="faster" for k in ENGINES[1:]) for r in items)
-        if len(items)!=goals[name] or joint!=wins[name]:
+        expected = len(FRAMEWORKS)*len(OPERATIONS) if name=="framework" else 9
+        if len(items)!=expected or (not release and joint!=wins[name]):
             raise ValueError("Comparison disagrees with the verified scorecard")
-    if (len(memory)!=goals["memory"] or
-        sum(r["crowser"]["last"]<min(r[k]["last"] for k in ENGINES[1:]) for r in memory)!=wins["memory"]):
+    if (len(memory)!=len(LISTS+APPS) or (not release and
+        sum(r["crowser"]["last"]<min(r[k]["last"] for k in ENGINES[1:]) for r in memory)!=wins["memory"])):
         raise ValueError("Memory score mismatch")
     data={"current":current,"previous":previous,"timings":rows,"memory":memory,
+          "release":release,"bloodVersion":control_version(interactions["browsers"]),
           "scores":scores,"cpu":interactions["cpu"],"ids":interactions["browsers"]}
     if additional:
         extra = additional_pairs(primary,additional,current)
@@ -124,11 +140,13 @@ if __name__=="__main__":
     parser.add_argument("previous")
     parser.add_argument("current")
     parser.add_argument("--check",action="store_true")
+    parser.add_argument("--release",action="store_true",help="Use verified release data and matched memory samples")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--additional",help="Second earlier release with verified paired timings")
     args=parser.parse_args()
-    report=build(args.folder,args.previous,args.current,args.additional)
-    out=args.output or args.folder/("interactions-"+args.current)/"explorer.html"
+    report=build(args.folder,args.previous,args.current,args.additional,args.release)
+    dest = args.folder/args.current if args.release else args.folder/("interactions-"+args.current)
+    out=args.output or dest/"explorer.html"
     if args.check:
         if out.read_bytes()!=report:
             raise ValueError("Outdated dashboard")
