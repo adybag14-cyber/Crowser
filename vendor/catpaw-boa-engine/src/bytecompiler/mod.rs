@@ -1362,6 +1362,29 @@ impl<'ctx> ByteCompiler<'ctx> {
                 _ => {}
             }
         }
+        // A condition reading a captured variable needs only its
+        // truthiness. Keep dynamic scopes and local registers on their
+        // existing paths. Resolve every access against the live cell.
+        if let Expression::Identifier(ident) = test
+            && !self.in_with
+            && !cfg!(any(feature = "trace", feature = "fuzz"))
+        {
+            let binding = self
+                .lexical_scope
+                .get_identifier_reference(self.resolve_identifier_expect(*ident));
+            if !binding.local()
+                && !self.const_binding_cache.contains_key(&binding.locator())
+                && let BindingKind::Stack(locator) = self.get_binding(&binding)
+            {
+                let index = self.next_opcode_location();
+                self.bytecode.emit_jump_if_binding(
+                    Self::DUMMY_ADDRESS,
+                    locator.into(),
+                    u8::from(expected),
+                );
+                return Label { index };
+            }
+        }
         // The property is only consumed as a condition. Branch on the
         // borrowed value instead of retaining a temporary across the two
         // control-flow successors. Keep length on the dedicated path.

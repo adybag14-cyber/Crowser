@@ -28,6 +28,9 @@ struct Asm {
     pc: usize,
     calls: usize,
     sites: Box<[super::direct::CallSite]>,
+    grouped_until: usize,
+    // In emission order, (operand start, condition). 0xff marks fixed-width table displacements.
+    relative: Vec<(usize, u8)>,
     key_count: usize,
     iterator_count: usize,
     enumerations: Box<[std::cell::RefCell<super::Enumeration>]>,
@@ -51,6 +54,20 @@ impl Asm {
     fn wide(&mut self, x: u64) {
         self.bytes(&x.to_le_bytes());
     }
+    // [r13 + offset] has a signed byte encoding for the first 16
+    // VM registers. The preceding ModRM byte always addresses r13.
+    fn reg_disp(&mut self, reg: u8, extra: u8) {
+        let offset = u32::from(reg) * 8 + u32::from(extra);
+        if offset <= 127 {
+            let mode = self.buf.last_mut().expect("ModRM");
+            assert_eq!(*mode & 0xc7, 0x85);
+            *mode -= 0x40;
+            self.buf.push(offset as u8);
+        } else {
+            self.imm(offset);
+        }
+    }
+
     fn rel(&mut self, cc: u8) -> usize {
         if cc == 0 {
             self.bytes(&[0xe9]);
@@ -58,9 +75,70 @@ impl Asm {
             self.bytes(&[0x0f, cc]);
         }
         let pos = self.buf.len();
+        self.relative.push((pos, cc));
         self.imm(0);
         pos
     }
+    // Relax short branches once, before publishing executable memory.
+    // Shortening any intervening instruction can only reduce distances.
+    // Rebase every branch, jump-table displacement and bytecode entry,
+    // including entries from which the VM resumes after an exception.
+    fn compact_branches(&mut self, entries: &mut [u32]) -> Option<()> {
+        let mut changes = Vec::new();
+        let mut removed = 0usize;
+        let displacement =
+            |bytes: &[u8], at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        for &(at, cc) in &self.relative {
+            if cc != 0xff && i8::try_from(displacement(&self.buf, at)).is_ok() {
+                removed += match cc {
+                    0 => 3,
+                    0x80..=0x8f => 4,
+                    _ => return None,
+                };
+                changes.push((at + 4, removed));
+            }
+        }
+        if changes.is_empty() {
+            return Some(());
+        }
+        let map = |offset: usize| {
+            let n = changes.partition_point(|&(end, _)| end <= offset);
+            if n == 0 {
+                offset
+            } else {
+                offset - changes[n - 1].1
+            }
+        };
+        let (mut read, mut write) = (0, 0);
+        for &(at, cc) in &self.relative {
+            let end = at + 4;
+            let distance = displacement(&self.buf, at);
+            let target = end.checked_add_signed(distance as isize)?;
+            if target > self.buf.len() {
+                return None;
+            }
+            let next = map(end);
+            let delta = map(target) as isize - next as isize;
+            if cc != 0xff && i8::try_from(distance).is_ok() {
+                let opcode = at - if cc == 0 { 1 } else { 2 };
+                self.buf.copy_within(read..opcode, write);
+                self.buf[next - 2] = if cc == 0 { 0xeb } else { cc - 0x10 };
+                self.buf[next - 1] = i8::try_from(delta).ok()? as u8;
+            } else {
+                self.buf.copy_within(read..at, write);
+                self.buf[next - 4..next].copy_from_slice(&i32::try_from(delta).ok()?.to_le_bytes());
+            }
+            read = end;
+            write = next;
+        }
+        self.buf.copy_within(read.., write);
+        self.buf.truncate(self.buf.len() - removed);
+        for entry in entries {
+            *entry = (*entry & super::EXIT) | map((*entry & !super::EXIT) as usize) as u32;
+        }
+        Some(())
+    }
+
     fn patch(&mut self, pos: usize, to: usize) {
         let off = to as i32 - (pos as i32 + 4);
         self.buf[pos..pos + 4].copy_from_slice(&off.to_le_bytes());
@@ -118,21 +196,21 @@ impl Asm {
     }
     fn tag(&mut self, reg: u8) {
         self.bytes(&[0x41, 0x0f, 0xb7, 0x95]);
-        self.imm(u32::from(reg) * 8 + 6); // movzx edx,word [r13+...]
+        self.reg_disp(reg, 6); // movzx edx,word [r13+...]
     }
     fn int(&mut self, reg: u8) {
         self.bytes(&[0x66, 0x41, 0x81, 0xbd]);
-        self.imm(u32::from(reg) * 8 + 6);
+        self.reg_disp(reg, 6);
         self.bytes(&[0xf9, 0x7f]); // cmp word [r13+...],0x7ff9
         self.exit(NE);
     }
     fn lhs(&mut self, r: u8) {
         self.bytes(&[0x41, 0x8b, 0x85]);
-        self.imm(u32::from(r) * 8); // eax
+        self.reg_disp(r, 0); // eax
     }
     fn rhs(&mut self, r: u8) {
         self.bytes(&[0x41, 0x8b, 0x8d]);
-        self.imm(u32::from(r) * 8); // ecx
+        self.reg_disp(r, 0); // ecx
     }
     fn box_int(&mut self, tag: u64) {
         self.bytes(&[0x48, 0xba]);
@@ -150,12 +228,12 @@ impl Asm {
             self.bytes(&[0x85, 0xd2]);
             self.exit(NE);
             self.bytes(&[0x49, 0x8b, 0x8d]);
-            self.imm(u32::from(dst) * 8);
+            self.reg_disp(dst, 0);
             self.release_object();
             self.bind(scalar);
         }
         self.bytes(&[0x49, 0x89, 0x85]);
-        self.imm(u32::from(dst) * 8);
+        self.reg_disp(dst, 0);
         self.bytes(DEC);
     }
     fn constant(&mut self, dst: u8, bits: u64) {
@@ -189,11 +267,11 @@ impl Asm {
         self.exit(0x86);
         let mode = if second { 0x8d } else { 0x85 };
         self.bytes(&[0xf2, 0x41, 0x0f, 0x10, mode]);
-        self.imm(u32::from(r) * 8);
+        self.reg_disp(r, 0);
         let end = self.rel(0);
         self.bind(integer);
         self.bytes(&[0xf2, 0x41, 0x0f, 0x2a, mode]);
-        self.imm(u32::from(r) * 8);
+        self.reg_disp(r, 0);
         self.bind(end);
     }
     fn arithmetic(&mut self, op: O, d: u8, a: u8, b: u8) {
@@ -324,6 +402,7 @@ impl Asm {
                 | O::LogicalOr
                 | O::JumpIfType
                 | O::JumpIfProperty
+                | O::JumpIfBinding
                 | O::JumpIfLooseNull
                 | O::JumpIfNotLooseNull
                 | O::Case
@@ -509,7 +588,7 @@ impl Asm {
                 self.slow(guards, helper(op)?, packed);
             }
             O::GetArgumentRange
-                if (2..=8).contains(&c)
+                if (2..=16).contains(&c)
                     && u32::from(b) + u32::from(c) <= regs
                     && b.checked_add(c).is_some_and(|end| end <= 254) =>
             {
@@ -544,7 +623,9 @@ impl Asm {
                 if valid(a) && (fields.len() == 1 || valid(b)) =>
             {
                 let guards = self.exits.len();
-                self.push_regs(fields, matches!(op, O::TakeToStack | O::TakeCallTarget));
+                if !self.push_group(code, None) {
+                    self.push_regs(fields, matches!(op, O::TakeToStack | O::TakeCallTarget));
+                }
                 self.slow(guards, helper(op)?, packed);
             }
             O::Pop | O::PopIntoRegister if op == O::Pop || valid(a) => {
@@ -584,6 +665,7 @@ impl Asm {
                     // the end of each entry. No writable branch targets.
                     self.bytes(&[0x48, 0x8d, 0x15]);
                     let at = self.buf.len();
+                    self.relative.push((at, 0xff));
                     self.imm(0);
                     self.bytes(&[
                         0x48, 0x8d, 0x54, 0x82, 4, 0x48, 0x63, 0x42, 0xfc, 0x48, 0x01, 0xd0, 0x3e,
@@ -591,6 +673,7 @@ impl Asm {
                     ]);
                     self.bind(at);
                     for &pc in &table.integers {
+                        self.relative.push((self.buf.len(), 0xff));
                         self.branches.push((
                             self.buf.len(),
                             if pc == u32::MAX { table.fallback } else { pc } as usize,
@@ -650,7 +733,7 @@ impl Asm {
                     self.bytes(&[0x48, 0xb8]);
                     self.wide(NULL | u64::from(op == O::JumpIfNotUndefined));
                     self.bytes(&[0x49, 0x39, 0x85]);
-                    self.imm(u32::from(a) * 8);
+                    self.reg_disp(a, 0);
                 }
                 self.branch(
                     if matches!(op, O::JumpIfNull | O::JumpIfNullOrUndefined) {
@@ -811,7 +894,9 @@ impl Asm {
                 self.bytes(&[0x31, 0xdb]); // unverified operand stack room
                 self.binding_address(index, locator.binding_index());
                 let guards = self.exits.len();
-                self.push_lexical(b != 0);
+                if !self.push_group(code, Some(b != 0)) {
+                    self.push_lexical(b != 0);
+                }
                 self.slow(guards, helper(op)?, packed);
             }
             O::GetName | O::SetName | O::GetNameOrUndefined if valid(a) => {
@@ -862,6 +947,16 @@ impl Asm {
                     self.bytes(DEC);
                 }
                 self.slow(guards, helper(op)?, packed);
+            }
+            O::JumpIfBinding
+                if let Some(locator) = code.bindings.get(usize::from(a))
+                    && let boa_ast::scope::BindingLocatorScope::Stack(index) = locator.scope() =>
+            {
+                self.binding_address(index, locator.binding_index());
+                self.bytes(&[0x48, 0x89, 0xc7]);
+                self.test_borrowed();
+                self.bytes(&[0x45, 0x8d, 0x76, 0xff]);
+                self.branch(if b == 0 { EQ } else { NE }, target);
             }
             O::JumpIfProperty if valid(a) => {
                 let site = code.ic.get(usize::from(b))?;
@@ -1105,6 +1200,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         labels[pc] = start;
         asm.pc = pc;
         let exits = asm.exits.len();
+        let relative = asm.relative.len();
         let supported = if let (O::StoreDouble, [dst, rest @ ..]) = (op, args)
             && rest.len() == 8
             && u32::from(*dst) < code.register_count
@@ -1122,6 +1218,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
             entries[pc] = super::EXIT | start as u32;
             asm.buf.truncate(start);
             asm.exits.truncate(exits);
+            asm.relative.truncate(relative);
             asm.exit(0);
         }
     }
@@ -1163,6 +1260,7 @@ pub(super) fn compile(code: &CodeBlock) -> Option<Program> {
         0x49, 0xc1, 0xe6, 0x20, 0x4c, 0x09, 0xf0, 0x5b, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41,
         0x5c, 0xc3,
     ]);
+    asm.compact_branches(&mut entries)?;
     Some(Program {
         code: Mapping::publish(&asm.buf)?,
         calls: asm.sites,

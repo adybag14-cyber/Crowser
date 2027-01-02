@@ -115,6 +115,7 @@ impl CodeBlock {
                 | Instruction::JumpIfLooseEqual { address, .. }
                 | Instruction::JumpIfLooseDifferent { address, .. }
                 | Instruction::JumpIfMask { address, .. }
+                | Instruction::JumpIfBinding { address, .. }
                 | Instruction::JumpIfProperty { address, .. }
                 | Instruction::JumpIfType { address, .. }
                 | Instruction::JumpIfInteger { address, .. }
@@ -442,8 +443,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved9
-                | Instruction::Reserved10
+                Instruction::Reserved10
                 | Instruction::Reserved11
                 | Instruction::Reserved12
                 | Instruction::Reserved13

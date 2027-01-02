@@ -9,7 +9,7 @@ type State = Run<'static>;
 impl Asm {
     pub(super) fn pointer(&mut self, reg: u8) {
         self.bytes(&[0x49, 0x8b, 0x85]);
-        self.imm(u32::from(reg) * 8);
+        self.reg_disp(reg, 0);
         self.bytes(&[0x48, 0xc1, 0xe0, 16, 0x48, 0xc1, 0xe8, 16]);
     }
 
@@ -40,9 +40,9 @@ impl Asm {
     // a boxed i32 while the other is the same number stored as f64.
     pub(super) fn compare_values(&mut self, a: u8, b: u8, loose: bool) {
         self.bytes(&[0x49, 0x8b, 0x85]);
-        self.imm(u32::from(a) * 8);
+        self.reg_disp(a, 0);
         self.bytes(&[0x49, 0x3b, 0x85]);
-        self.imm(u32::from(b) * 8);
+        self.reg_disp(b, 0);
         let distinct = self.rel(NE);
         self.bytes(&[0x48, 0xb9]);
         self.wide(f64::NAN.to_bits());
@@ -53,7 +53,7 @@ impl Asm {
         self.bind(distinct);
         self.tag(a);
         self.bytes(&[0x41, 0x0f, 0xb7, 0x8d]);
-        self.imm(u32::from(b) * 8 + 6);
+        self.reg_disp(b, 6);
         self.bytes(&[0x39, 0xca]); // cmp edx,ecx
         let same_tag = self.rel(EQ);
         let mut different = Vec::new();
@@ -236,7 +236,7 @@ impl Asm {
         self.wide(NULL | 1);
         for reg in dst {
             self.bytes(&[0x49, 0x39, 0x85]);
-            self.imm(u32::from(*reg) * 8);
+            self.reg_disp(*reg, 0);
             self.exit(NE);
         }
         // Omitted trailing positions already contain undefined. Check
@@ -252,7 +252,7 @@ impl Asm {
             self.bytes(&[0x48, 0x89, 0x86]);
             self.imm(offset);
             self.bytes(&[0x49, 0x89, 0x8d]);
-            self.imm(u32::from(reg) * 8);
+            self.reg_disp(reg, 0);
         }
         for branch in partial {
             self.bind(branch);
@@ -266,7 +266,7 @@ impl Asm {
         self.bytes(&[0x48, 0xb8]);
         self.wide(NULL | 1);
         self.bytes(&[0x49, 0x39, 0x85]);
-        self.imm(u32::from(object) * 8);
+        self.reg_disp(object, 0);
         self.exit(NE);
         self.frame_base(true);
         self.bytes(&[0x89, 0xd0, 0x85, 0xc0]);

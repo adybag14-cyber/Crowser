@@ -67,7 +67,7 @@ impl Asm {
         self.bytes(&[0x81, 0xfa, 0xfc, 0x7f, 0, 0]);
         self.exit(NE);
         self.bytes(&[0x4d, 0x8b, 0x85]);
-        self.imm(u32::from(r) * 8);
+        self.reg_disp(r, 0);
         self.bytes(&[0x49, 0xc1, 0xe0, 16, 0x49, 0xc1, 0xe8, 16]); // shl/shr r8
         self.bytes(&[0x49, 0x83, 0x78, BORROW as u8, 0]); // no outstanding loan
         self.exit(NE);
@@ -135,7 +135,7 @@ impl Asm {
 
     pub(super) fn reg_addr(&mut self, r: u8, dst: bool) {
         self.bytes(&[0x49, 0x8d, if dst { 0xbd } else { 0xb5 }]);
-        self.imm(u32::from(r) * 8);
+        self.reg_disp(r, 0);
     }
 
     // Shared native leaf. Last-owner string drops, slices, symbols,
@@ -195,13 +195,17 @@ impl Asm {
     }
 
     pub(super) fn test_property(&mut self, site: &InlineCache, base: u8, missing: usize) {
-        // The receiver remains rooted. ToBoolean cannot invoke script,
-        // even for objects. Keep the typed DDA and BigInt rules.
+        self.named_address(site, base, false, false, false, Some(missing));
+        self.bytes(&[0x48, 0x89, 0xf7]);
+        self.test_borrowed();
+    }
+
+    // rdi points to the value in the rooted receiver or binding.
+    // ToBoolean cannot invoke script. Preserve DDA and BigInt rules.
+    pub(super) fn test_borrowed(&mut self) {
         extern "C" fn truth(value: &JsValue) -> u32 {
             u32::from(value.to_boolean())
         }
-        self.named_address(site, base, false, false, false, Some(missing));
-        self.bytes(&[0x48, 0x89, 0xf7]);
         self.call(truth as *const () as usize);
         self.bytes(&[0x85, 0xc0]);
     }
@@ -514,7 +518,7 @@ impl Asm {
         ]);
         self.exit(EQ);
         self.bytes(&[0x49, 0x8b, 0x85]);
-        self.imm(u32::from(key) * 8);
+        self.reg_disp(key, 0);
         let mut hits = [0; 3];
         for way in 0..4 {
             let entry = (way * size_of::<KeySlot>()) as u8;
@@ -564,7 +568,7 @@ impl Asm {
         if write {
             self.int(reg);
             self.bytes(&[0x41, 0x8b, 0x95]);
-            self.imm(u32::from(reg) * 8);
+            self.reg_disp(reg, 0);
             self.bytes(&[0x89, 0x54, 0x88, DATA as u8]); // [rax+rcx*4+data] = edx
             self.bytes(DEC);
         } else {
@@ -854,9 +858,9 @@ impl Asm {
         self.int(a);
         self.int(b);
         self.bytes(&[0x41, 0x8b, 0xbd]);
-        self.imm(u32::from(a) * 8);
+        self.reg_disp(a, 0);
         self.bytes(&[0x41, 0x8b, 0xb5]);
-        self.imm(u32::from(b) * 8);
+        self.reg_disp(b, 0);
         self.bytes(&[0xff, 0xd0, 0x45, 0x85, 0xd2]); // call rax; test r10d,r10d
         self.exit(EQ);
         self.store(dst, dst == a || dst == b);
@@ -955,7 +959,7 @@ impl Asm {
                 self.bytes(&[0x48, 0xb8]);
                 self.wide(super::NULL);
                 self.bytes(&[0x49, 0x39, 0x85]);
-                self.imm(u32::from(r) * 8);
+                self.reg_disp(r, 0);
             }
             _ => {
                 self.type_id(r);

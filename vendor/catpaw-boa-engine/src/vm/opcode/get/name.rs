@@ -26,7 +26,10 @@ impl GetName {
 }
 
 #[inline]
-fn read_binding(context: &mut Context, index: IndexOperand) -> JsResult<JsValue> {
+pub(in crate::vm::opcode) fn read_binding(
+    context: &mut Context,
+    index: IndexOperand,
+) -> JsResult<JsValue> {
     let locator = &context.vm.frame().code_block.bindings[usize::from(index)];
     if let Some(value) = context.direct_binding(locator) {
         return Ok(value);

@@ -25950,3 +25950,123 @@ fn compiled_host_reads_recheck_document_methods_and_collection_shapes() {
         ])
     );
 }
+
+#[test]
+fn grouped_arguments_preserve_order_through_long_and_partial_calls() {
+    let value = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+        const symbol=Symbol(),ref={tag:3},text="abc".repeat(12).slice(1);
+        function many(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p){
+           return [a===ref,b===symbol,c===text,d===400n,e===ref,f===symbol,g===text,h===400n,i===ref,j===symbol,k===text,l===400n,m,n,o,p];
+        }
+        function run(a,b,c,d) {
+           const first=many(a,b,c,d,a,b,c,d,a,b,c,d);
+           const last=many(a,b,c,d,a,b,c,d,a,b,c,d,1,2,3,4);
+           return [first.slice(0,12).every(Boolean),first.slice(12).every(v=>v===undefined),last.slice(12)];
+        }
+        let answer;
+        for(let n=0;n<1024;n++)answer=run(ref,symbol,text,400n);
+        let log=[];
+        const side=i=>{log.push(i);if(i===3)throw Error("third");return i};
+        function invoke(a,b){try{many(a,b,side(1),a,b,side(2),a,b,side(3),side(4))}catch(e){log.push(e.message)}}
+        for(let i=0;i<256;i++){log.length=0;invoke(ref,text)}
+        return [answer,log];
+    })()"#,
+    ]);
+    assert_eq!(
+        value,
+        serde_json::json!([[true, true, [1, 2, 3, 4]], [1, 2, 3, "third"]])
+    );
+}
+
+#[test]
+fn compiled_dense_switch_tables_and_resumption_keep_exact_targets() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+       const get={get val(){return 19}};
+       function choose(x,v) {
+         let a=0,b=1,c=2,d=3,e=4,f=5,g=6,h=7,i=8,j=9,k=10,l=11,m=12,n=13,o=14,p=15,q=16,r=17,s=18;
+         switch(x) {
+           case 0: return a+b;
+           case 1: return b+c;
+           case 2: return c+d;
+           case 3: return d+e;
+           case 4: return e+f;
+           case 5: return f+g;
+           case 6: return g+h;
+           case 7: return h+i;
+           case 8: return i+j;
+           case 9: return j+k;
+           case 10: return k+l;
+           case 11: return l+m;
+           case 12: return m+n;
+           case 13: return n+o;
+           case 14: return o+p;
+           case 15: return p+q;
+           case 16: return q+r;
+           case 17: return r+s;
+           case 18: return s+v.val;
+           default: throw Error("outside");
+         }
+       }
+       let errors=0, checks=0;
+       for(let i=0;i<4096;i++){
+         const x=i%20;
+         try {
+            if(choose(x,get)!==2*x+1)throw Error("bad");
+            checks++;
+         }catch(e){if(x!==19||e.message!=="outside")throw e;errors++}
+       }
+       return [errors,checks,choose(18,{val:0})];
+    })()"#,
+    ]);
+    assert_eq!(result, serde_json::json!([204, 3892, 18]));
+}
+
+#[test]
+fn conditional_binding_checks_observe_changes_tdz_and_dynamic_scopes() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html>",
+        "--script",
+        r#"(()=>{
+            let flag;
+            function change(x){flag=x}
+            function go(){if(!flag)return 0;return 1}
+            let answers=0;
+            for(let i=0;i<2048;i++){change(i%2);answers+=go()}
+            let values=[];
+            for(const x of [null,undefined,{},[],0n,4n,NaN,"","x",document.all]){
+              change(x);values.push(go())
+            }
+            let check;
+            function tdz(){
+              function inner(){if(value)return 1;return 2}
+              try{inner()}catch(e){check=e.name}
+              let value="yes";return inner()
+            }
+            function dynamic(v){with (v){if(flag)return true;return false}}
+            return [answers,values,tdz(),check,dynamic({flag:true}),dynamic({flag:false})];
+        })()"#,
+    ]);
+    assert_eq!(
+        result,
+        serde_json::json!([
+            1024,
+            [0, 0, 1, 1, 0, 1, 0, 0, 1, 0],
+            1,
+            "ReferenceError",
+            true,
+            false
+        ])
+    );
+}

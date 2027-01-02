@@ -479,6 +479,97 @@ impl Asm {
 }
 
 impl Asm {
+    // Collect adjacent pushes that cannot throw, evaluate code or poll
+    // between operands. A leading lexical lookup has already succeeded
+    // and points at a rooted binding in rax. Each original opcode keeps
+    // its own entry for jumps, interrupts and cold continuations.
+    pub(super) fn push_group(&mut self, code: &CodeBlock, binding: Option<bool>) -> bool {
+        use super::O;
+        if self.pc < self.grouped_until {
+            return false;
+        }
+        let bytes = &code.bytecode.bytes;
+        let mut cursor = self.pc + if binding.is_some() { 3 } else { 0 };
+        let mut steps = u8::from(binding.is_some());
+        let mut regs = arrayvec::ArrayVec::<(u8, bool), 12>::new();
+        while steps < 6 {
+            let Some(&op) = bytes.get(cursor) else { break };
+            let (n, take) = match O::decode(op) {
+                O::PushRegisterPair => (2, false),
+                O::TakeCallTarget => (2, true),
+                O::PushFromRegister => (1, false),
+                O::TakeToStack => (1, true),
+                _ => break,
+            };
+            let Some(fields) = bytes.get(cursor + 1..cursor + 1 + n) else {
+                break;
+            };
+            if fields
+                .iter()
+                .any(|&r| r >= 254 || u32::from(r) >= code.register_count)
+            {
+                break;
+            }
+            for &reg in fields {
+                regs.push((reg, take));
+            }
+            steps += 1;
+            cursor += n + 1;
+        }
+        if steps < 2 {
+            return false;
+        }
+        self.grouped_until = cursor;
+        const LEN: u8 = offset_of!(State, len) as u8;
+        const CAP: u8 = offset_of!(State, cap) as u8;
+        let count = regs.len() as u8 + binding.map_or(0, |pair| 1 + u8::from(pair));
+        // Leave the first instruction to its ordinary helper on any
+        // failed precondition. The following instructions then see the
+        // unmodified source registers and normal poll checks.
+        self.bytes(&[0x31, 0xdb, 0x41, 0x83, 0xfe, steps]); // xor ebx,ebx; cmp r14d,steps
+        self.exit(0x82);
+        if binding.is_some() {
+            self.bytes(&[0x48, 0x89, 0xc6]);
+        }
+        self.bytes(&[
+            0x49, 0x8b, 0x44, 0x24, LEN, 0x48, 0x8d, 0x50, count, 0x49, 0x3b, 0x54, 0x24, CAP,
+        ]);
+        self.exit(0x87);
+        // rbx is callee-saved and holds the start of the vacant suffix.
+        // No call here can reallocate the value stack or run JS.
+        self.bytes(&[0x49, 0x8b, 0x1c, 0x24, 0x48, 0x8d, 0x1c, 0xc3]);
+        let mut offset = 0;
+        if let Some(pair) = binding {
+            if pair {
+                self.bytes(&[0x48, 0xb8]);
+                self.wide(NULL | 1);
+                self.bytes(&[0x48, 0x89, 0x03]);
+                offset = 8;
+            }
+            self.bytes(&[0x48, 0x8d, 0x7b, offset]);
+            self.call((&raw const boa_init_value).addr());
+            offset += 8;
+        }
+        for (reg, take) in regs {
+            self.reg_addr(reg, false);
+            if take {
+                self.bytes(&[0x48, 0x8b, 0x0e, 0x48, 0xb8]);
+                self.wide(NULL | 1);
+                self.bytes(&[0x48, 0x89, 0x06, 0x48, 0x89, 0x4b, offset]);
+            } else {
+                self.bytes(&[0x48, 0x8d, 0x7b, offset]);
+                self.call((&raw const boa_init_value).addr());
+            }
+            offset += 8;
+        }
+        debug_assert_eq!(offset, count * 8);
+        self.bytes(&[
+            0x31, 0xdb, 0x49, 0x83, 0x44, 0x24, LEN, count, 0x41, 0x83, 0xee, steps,
+        ]);
+        self.branch(0, cursor);
+        true
+    }
+
     // The only slow case is stack growth. Check the whole group before
     // moving any owner. The typed copy stub may clobber volatile registers.
     pub(super) fn push_regs(&mut self, regs: &[u8], take: bool) {

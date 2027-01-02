@@ -623,6 +623,25 @@ impl Operation for TestType {
     const COST: u8 = 3;
 }
 
+struct JumpIfBinding;
+impl JumpIfBinding {
+    #[inline(always)]
+    fn operation(
+        (address, index, expected): (Address, IndexOperand, u8),
+        context: &mut Context,
+    ) -> crate::JsResult<()> {
+        if read_binding(context, index)?.to_boolean() == (expected != 0) {
+            context.vm.frame_mut().pc = address.into();
+        }
+        Ok(())
+    }
+}
+impl Operation for JumpIfBinding {
+    const NAME: &'static str = "JumpIfBinding";
+    const INSTRUCTION: &'static str = "INST - JumpIfBinding";
+    const COST: u8 = 5;
+}
+
 struct JumpIfProperty;
 impl JumpIfProperty {
     #[inline(always)]
@@ -746,7 +765,7 @@ fn start_parameters(vm: &mut super::Vm, frame: &mut crate::vm::CallFrame, left: 
 #[cfg(not(any(feature = "trace", feature = "fuzz", feature = "native-backtrace")))]
 pub(super) fn parameter_plan(code: &super::CodeBlock, supplied: usize) -> Option<(u32, u32)> {
     let count = code.parameter_length as usize;
-    if supplied == 0 || supplied > count || count > 10 || code.register_count as usize <= count {
+    if supplied == 0 || supplied > count || count > 16 || code.register_count as usize <= count {
         return None;
     }
     let bytes = &code.bytecode.bytes;
@@ -757,7 +776,9 @@ pub(super) fn parameter_plan(code: &super::CodeBlock, supplied: usize) -> Option
             (4, 0)
         }
         [op, 0, 1, n, a, b, c, d, ..]
-            if *op == Opcode::GetArgumentDefaults as u8 && usize::from(*n) == count =>
+            if *op == Opcode::GetArgumentDefaults as u8
+                && usize::from(*n) == count
+                && count <= 10 =>
         {
             (8, u32::from_le_bytes([*a, *b, *c, *d]))
         }
@@ -2705,8 +2726,8 @@ generate_opcodes! {
     RealizeMappedArguments { dst:RegisterOperand },
     /// Branch on the truthiness of an ordinary named property read.
     JumpIfProperty {address:Address,object:RegisterOperand,ic_index:IndexOperand,expected:u8},
-    /// Reserved [`Opcode`].
-    Reserved9 => Reserved,
+    /// Branch on a captured binding without keeping a temporary value.
+    JumpIfBinding {address:Address,index:IndexOperand,expected:u8},
     /// Reserved [`Opcode`].
     Reserved10 => Reserved,
     /// Reserved [`Opcode`].
