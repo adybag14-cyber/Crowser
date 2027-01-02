@@ -474,14 +474,14 @@ impl Context {
     #[inline]
     #[must_use]
     pub fn global_object(&self) -> JsObject {
-        self.vm.frame().realm.global_object().clone()
+        self.realm().global_object().clone()
     }
 
     /// Returns the currently active intrinsic constructors and objects.
     #[inline]
     #[must_use]
     pub fn intrinsics(&self) -> &Intrinsics {
-        self.vm.frame().realm.intrinsics()
+        self.realm().intrinsics()
     }
 
     /// Returns the amount of remaining instructions to be executed
@@ -569,7 +569,7 @@ impl Context {
     #[inline]
     #[must_use]
     pub fn realm(&self) -> &Realm {
-        &self.vm.frame().realm
+        self.vm.current_realm()
     }
 
     /// Set the value of trace on the context

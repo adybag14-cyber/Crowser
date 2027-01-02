@@ -16,9 +16,19 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+// A checked host lookup may need the current realm and depth even if it
+// never reads a JS frame. Store a counted handle outside the VM cell.
+// If a callback observes the VM, normal materialization takes precedence.
+struct HostView {
+    realm: crate::realm::Realm,
+    depth: usize,
+    slots: usize,
+}
+
 pub(crate) struct VmAccess {
     inner: UnsafeCell<Vm>,
     suspended: Cell<bool>,
+    view: Option<HostView>,
 }
 
 impl From<Vm> for VmAccess {
@@ -26,6 +36,7 @@ impl From<Vm> for VmAccess {
         Self {
             inner: UnsafeCell::new(vm),
             suspended: Cell::new(false),
+            view: None,
         }
     }
 }
@@ -37,6 +48,26 @@ impl std::fmt::Debug for VmAccess {
 }
 
 impl VmAccess {
+    #[inline]
+    pub(crate) fn current_realm(&self) -> &crate::realm::Realm {
+        if self.suspended.get()
+            && let Some(view) = &self.view
+        {
+            return &view.realm;
+        }
+        self.deref().current_realm()
+    }
+
+    #[inline]
+    pub(crate) fn depths(&self) -> (usize, usize) {
+        if self.suspended.get()
+            && let Some(view) = &self.view
+        {
+            return (view.depth, view.slots);
+        }
+        self.deref().depths()
+    }
+
     pub(crate) const fn limits(&self) -> RuntimeLimits {
         // SAFETY: copying this field cannot expose a VM borrow or see a
         // partial update. Materialization does not change the limits.
@@ -273,10 +304,22 @@ pub(in crate::vm) fn dispatch_host(ctx: &mut Context) -> JsResult<()> {
         destination,
         sibling,
     } = d.call.take().expect("pending call");
+    let pending = d.stack.len();
+    // Each deferred activation has passed the same-realm guard in
+    // Run::enter or the native call-site probe. Slot ownership is already
+    // published, including removal of stacked host arguments.
+    let vm = ctx.vm.inner.get_mut();
+    let (depth, slots) = vm.depths();
+    ctx.vm.view = Some(HostView {
+        realm: vm.frame().realm.clone(),
+        depth: depth.saturating_add(pending),
+        slots,
+    });
     *ctx.vm.suspended.get_mut() = true;
     let result = function.call(&this, &args, ctx);
     let suspended = *ctx.vm.suspended.get_mut();
     *ctx.vm.suspended.get_mut() = false;
+    ctx.vm.view = None;
     let vm = ctx.vm.inner.get_mut();
     let visible =
         !suspended || result.is_err() || ctx.deadline.is_some() && ctx.deadline_countdown == 0;

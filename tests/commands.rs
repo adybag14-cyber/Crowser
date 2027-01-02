@@ -26070,3 +26070,112 @@ fn conditional_binding_checks_observe_changes_tdz_and_dynamic_scopes() {
         ])
     );
 }
+
+#[test]
+fn peer_indexed_collections_use_live_values_and_owned_iterator_overrides() {
+    let result = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe srcdoc="<html lang='en' title='test'><body>x</body></html>"></iframe>"#,
+        "--script",
+        r#"(()=>{
+            const frame=document.querySelector('iframe'),peer=frame.contentWindow;
+            const root=frame.contentDocument.documentElement;
+            const attrs=root.attributes;
+            const names=[...attrs].map(a=>a.name+'='+a.value);
+            const it=attrs[Symbol.iterator]();
+            const first=it.next().value.name;
+            root.setAttribute('data-new','added');
+            const rest=Array.from(it,a=>a.name);
+            const original=Array.prototype.values;
+            let after;
+            try {
+              Array.prototype.values=function(){throw Error("wrong realm")};
+              after=[...attrs].map(a=>a.name);
+            } finally {Array.prototype.values=original}
+            return [names,first,rest,after,Symbol.iterator in attrs,
+                    [...root.childNodes].map(n=>n.nodeName)];
+        })()"#,
+    ]);
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["lang=en", "title=test"],
+            "lang",
+            ["title", "data-new"],
+            ["lang", "title", "data-new"],
+            true,
+            ["HEAD", "BODY"]
+        ])
+    );
+}
+
+#[test]
+fn imported_iterators_use_the_creating_window_and_has_does_not_read() {
+    let output = json(&[
+        "eval",
+        "--html",
+        r#"<!doctype html><iframe srcdoc="<script>
+        self.reads=0;
+        self.example={
+          get [Symbol.iterator]() {
+            self.reads++;
+            return function(){
+              let done=false;
+              return {next(){
+                if(done)return {done:true};
+                done=true;
+                return {value:17,done:false}
+              }}
+            }
+          }
+        };
+    </script>"></iframe>"#,
+        "--script",
+        r#"(()=>{
+        const frame=document.querySelector('iframe').contentWindow;
+        const obj=frame.example;
+        const present=Symbol.iterator in obj;
+        const before=frame.reads;
+        return [present,before,[...obj],frame.reads];
+    })()"#,
+    ]);
+    assert_eq!(output, serde_json::json!([true, 0, [17], 1]));
+}
+
+#[test]
+fn nested_dom_calls_keep_the_incumbent_realm_and_limits() {
+    let result = json(&[
+        "eval",
+        "--html",
+        "<!doctype html><body><button>ok</button>",
+        "--script",
+        r#"(()=>{
+       const root=document.querySelector("button"); let called=0,checks=0;
+       function nested(doc,i) {
+         const el=doc.createElement(i%2?"section":"aside");
+         el.setAttribute("title",i);
+         return el.ownerDocument===doc && el.getAttribute("title")===String(i) &&
+                el instanceof HTMLElement && Object.getPrototypeOf(el)===HTMLElement.prototype;
+       }
+       function middle(i) {return nested(document,i)}
+       function fire(i){
+         if(!middle(i))throw Error("realm");
+         root.dispatchEvent(new Event("sample"));
+       }
+       root.addEventListener("sample",function(e){
+          if(this===root&&e.target===this&&middle(called))checks++;
+          called++;
+       });
+       for(let i=0;i<512;i++)fire(i);
+       function recurse(n){
+         if(n===0)return document.createElement("p");
+         return recurse(n-1);
+       }
+       let error;
+       try {recurse(100000)}catch(e){error=e.name}
+       return [called,checks,error,recurse(9).ownerDocument===document];
+    })()"#,
+    ]);
+    assert_eq!(result, serde_json::json!([512, 512, "RangeError", true]));
+}

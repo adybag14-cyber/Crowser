@@ -1,5 +1,33 @@
 # Independent engine development
 
+## Crowser 0.3.4
+
+### JavaScript and DOM
+
+Crowser runs the vendored Rust JavaScript engine. Blood and Chrome are external controls. The interpreter and the Linux x86-64 JIT share the same observable property, argument and exception rules.
+
+- **Arguments.** A read-only local `arguments` binding in an eligible function can return the original argument count before allocating an object. A later use still constructs the right strict or mapped object. The original parameters remain available, including after reassignment. The optimizer leaves rest parameters, duplicate names, escaped bindings and dynamic scopes on the general path.
+- **Compiled calls.** Adjacent argument transfers share a capacity and instruction budget check. The original entry for each instruction remains available after an interruption. Short branch encodings rebase the entry table, side exits and switch displacements before executable code is published. Unusual stack layouts, wide operands and effects still use the interpreter.
+- **Property reads and writes.** Each dynamic access site can recognize more than one key and object layout. A missing name or a new field also depends on the prototype chain. Changes to watched prototypes invalidate those decisions. Getters, proxies and author conversions keep their normal effects.
+- **Browser objects.** Read-only access to an existing DOM collection entry checks the current wrapper, prototype, length getter and index. If a check fails, the ordinary access runs before advancing the iterator. Direct host dispatch keeps its pending JavaScript frames available to reentrant callbacks.
+- **Frames.** Cross-window iteration reads the iterator in the creating realm. Indexed Web IDL collections such as `NamedNodeMap` use the equivalent local array iterator over a checked wrapper. Every step reads live indices. A presence check does not execute an iterator getter.
+
+### Memory and call frames
+
+The young generation allows 12 MiB of allocation between sweeps. The threshold for a full collection is at least 24 MiB and scales with live data. These budgets do not limit the size of a page. Data held by live objects, DOM storage, native code and external buffers also contribute to process memory.
+
+While a native host function is active, the VM keeps a counted reference to its current realm and includes pending JavaScript calls in the recursion and stack limits. An observable callback still reconstructs the normal frames before reentering JavaScript.
+
+### Layout and navigation
+
+The block geometry path handles horizontal, in-flow blocks with zero edges and known dimensions. Fixed heights can make a text layout unnecessary for a size or position query. Auto heights require independently measurable children. Relative containers with auto insets establish the correct offset origin. The ordinary paint tree is still required for inline fragments, scrolling, transforms, hit testing, complex styles and captures. A geometry read never advances the version of the paint tree.
+
+Long-running JavaScript can delay processing the closure of an idle network connection. The HTTP and HTTPS pools now expire idle entries after three seconds. This change leaves request deadlines and retry rules intact. The [idle navigation test](bench/js/idle-navigation.mjs) checks that the local server receives exactly the expected requests.
+
+[Release measurements](https://github.com/adybag14-cyber/Crowser/tree/main/bench/js/0.3.4) · [WPT outcomes](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt/0.3.4)
+
+## Development history
+
 The [dev.98 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.98) packages [271616b](https://github.com/adybag14-cyber/Crowser/commit/271616b3567493be330ff696061f1d0dfd363d48). The [native comparison](bench/wpt/0.3.0-dev.98/README.md) covers all 50,743 IDs. The [portable checks](packaging/README.md) cover ten targets. Development sections below record subsequent changes separately.
 
 The [dev.85 preview](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.85) packages 1454fd5 for ten targets. [Build evidence](packaging/README.md) includes both Windows and Mac architectures, four Linux packages and both Android CLI checks. [Dev.40](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.40) packages 384899b and passed native checks on both Mac architectures. [Preview dev.33](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.33) packages cb76b14 and adds network iframe embedding checks. [Preview dev.26](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.26) packages b4357e7, including the redirect check missing from dev.17. [0.3.0-dev.8](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.8) packages 2b394c1 for ten destinations. [0.3.0-dev.3](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.3) is the portable preview of aa66453. [0.3.0-dev.2](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.0-dev.2) is the earlier build at e031853. The [0.2.2 release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.2.2) remains the stable download. All engine results here exclude Chromium as a runtime dependency.

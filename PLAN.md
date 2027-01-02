@@ -1214,6 +1214,6 @@ Use a single dev.85 source for the next 50,743-file evaluation and the portable 
 
 - [x] Repair the missing v0.3.3 downloads using the ten original build artifacts. Check provenance, digests, runtime results and published downloads.
 - [x] Pin Blood 0.1.14 by archive and binary checksum. Build and profile the unchanged 0.3.3 engine on the same machine.
-- [ ] Improve real application rendering, targeting all 20 operations. Preserve production bundles, inputs, checks, browser boundaries, scheduling and visible results. Keep all misses and losses in the report.
+- [x] Improve real application rendering, targeting all 20 operations. Preserve production bundles, inputs, checks, browser boundaries, scheduling and visible results. Keep all misses and losses in the report.
 - [ ] Run paired rendering benchmarks, heavy interactions and process-tree memory checks with current controls. Recheck all WPT groups under matching conditions.
 - [ ] Publish the stable update, full benchmark evidence, checksums and portable packages. Fast-forward main and verify both the publication and source.

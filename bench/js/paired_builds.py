@@ -73,7 +73,7 @@ def render(before, after, additional=False):
     lines.extend(["", f"The trial ran on {data['cpu']} with {data['node']} on {data['platform']}. "
                   "These results compare specific workloads on this machine. "
                   f"[Samples]({name}) · [Generator](../paired_builds.py) · "
-                  ("[Three-browser study](FRAMEWORKS.md)" if (ROOT / after / "frameworks.json").is_file()
+                  + ("[Three-browser study](FRAMEWORKS.md)" if (ROOT / after / "frameworks.json").is_file()
                    else "[Three-browser study](current/README.md)"), ""])
     return "\n".join(lines)
 

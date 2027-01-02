@@ -6,6 +6,12 @@ Baseline source [7930f96](https://github.com/context-dot-dev/blood-browser/tree/
 
 The [engine guide](ENGINE.md) maps implemented features to source files and identifies which features shipped in each preview. The [WPT progress report](bench/wpt/PROGRESS.md) compares the complete selected files against Blood and Chromium. Its missing-pass counts exclude extra passes on different tests.
 
+### 0.3.4
+
+This release improves JavaScript calls, property lookup, live collection reads and repeated block measurements. It also fixes iterator access across same-origin documents and navigation after an idle connection closes. The [engine notes](ENGINE.md) explain when the general paths still apply.
+
+The [complete comparison](https://github.com/adybag14-cyber/Crowser/tree/main/bench/wpt/0.3.4) covers all 130,328 URLs and 2,286,038 named checks from the pinned Chrome 159 run. All local performance trials use [Blood Browser 0.1.14](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14) and Chrome for Testing 151 where applicable. [Rendering results and memory](https://github.com/adybag14-cyber/Crowser/tree/main/bench/js/0.3.4) are specific to the tested inputs and hardware.
+
 ### 0.3.3
 
 Crowser adds a Linux x86-64 baseline JIT, generational garbage collection, sibling style sharing and layout reuse. It was faster than 0.3.2 on [all 20 paired framework operations](README.md#javascript-rendering-and-memory). Blood 0.1.14 still led on 19 of 20 framework tasks.
@@ -14,7 +20,7 @@ Crowser passed [2,159,143 of 2,286,038 named checks](bench/wpt/0.3.3/SUBTESTS.md
 
 ### 0.3.2
 
-The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) adds installed-font fallback, script-created font handling in captures, variable glyph and color layers, animation support, navigation, JavaScript and offline audio improvements. See [engine details and limits](ENGINE.md). The [latest WPT comparison](bench/wpt/0.3.2/README.md) covers seven complete groups from a single published Chrome inventory. The [named results](bench/wpt/0.3.2/SUBTESTS.md) use all 2,286,038 Chrome names as the reference set.
+The [stable release](https://github.com/adybag14-cyber/Crowser/releases/tag/v0.3.2) adds installed-font fallback, script-created font handling in captures, variable glyph and color layers, animation support, navigation, JavaScript and offline audio improvements. See [engine details and limits](ENGINE.md). The [0.3.2 WPT comparison](bench/wpt/0.3.2/README.md) covers seven complete groups from a single published Chrome inventory. The [named results](bench/wpt/0.3.2/SUBTESTS.md) use all 2,286,038 Chrome names as the reference set.
 
 The original port baseline remains Blood 0.1.1. Current [speed and process memory trials](bench/js/0.3.2/current/README.md) use Blood 0.1.12 and local Chrome 151. The WPT comparison also uses Blood 0.1.12, with the published Chrome 159 results. Crowser remains an independent engine.
 

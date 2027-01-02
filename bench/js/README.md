@@ -1,5 +1,27 @@
 # JavaScript rendering lab
 
+## Release comparisons
+
+[0.3.4 measurements](https://github.com/adybag14-cyber/Crowser/tree/main/bench/js/0.3.4) · [Fresh 0.3.3 baseline](0.3.3/README.md)
+
+The current comparison uses the original production bundles and the [Blood 0.1.14 executable](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.14). The workload sources are pinned independently of the browser binary. Use the unchanged local fixtures for all three browsers. The distribution builds use portable CPU settings.
+
+After the raw three-browser runs and paired releases are in place, verify the reports from the repository root with Python 3.12. The CLI comparison also needs Pillow and pypdf.
+
+```sh
+python3 -B bench/js/current_controls.py 0.3.4 bench/js/0.3.4/current --check
+python3 -B bench/js/tree_memory.py --folder bench/js/0.3.4/current --check
+python3 -B bench/js/paired_builds.py --before 0.3.3 --after 0.3.4 --check
+python3 -B bench/js/paired_interactions.py --before 0.3.3 --after 0.3.4 --check
+python3 -B bench/js/memory_pair.py --before 0.3.3 --after 0.3.4 --check
+python3 -B bench/js/release_summary.py 0.3.3 0.3.4 --check
+python3 -B bench/compare_release.py 0.3.4 --check
+```
+
+The [idle navigation check](idle-navigation.mjs) uses a loopback server with a four-second keep-alive timeout. The [separate memory comparison](memory_pair.py) keeps its server connections available for one minute for both Crowser builds. This lets 0.3.3 finish the memory study. The primary three-browser comparison retains the original server settings.
+
+## Earlier trials
+
 For 0.3.2, start with the [comparison with Blood 0.1.12 and Chrome 151](0.3.2/current/README.md), [whole-process memory](0.3.2/current/PROCESS-MEMORY.md) or [paired framework timings against 0.3.1](0.3.2/PAIRED.md). The original series below retains its Blood 0.1.1 control.
 
 Use this lab with the [pinned Blood Browser sources](https://github.com/context-dot-dev/blood-browser/tree/7930f96fe879378198cea02b83ea434246986418), the Blood 0.1.1 Linux x64 binary and Chrome for Testing 151.0.7922.108. The Rust implementation runs independently. The upstream test fixture builders, server and PNG reader are test dependencies only.

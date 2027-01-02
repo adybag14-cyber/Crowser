@@ -594,28 +594,24 @@ fn read_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
         if symbol != JsSymbol::iterator() {
             return Ok(JsValue::undefined());
         }
-        // Collections use the receiver's indexed accessors. The local
-        // iterator rechecks the active document on every indexed read.
-        let iterable = borrow_context(&cell, |peer| {
+        // Indexed Web IDL collections share Array.prototype.values in
+        // their own realm. Use the equivalent local intrinsic on the
+        // checked wrapper so each iteration step revalidates the lease
+        // and reads live indices. Respect replacement methods and getters.
+        return borrow_context(&cell, |peer| {
             let object = runtime(peer)
                 .peers
                 .original(&binding.key)
                 .ok_or_else(gone)?;
-            Ok(object.is_array()
-                || matches!(
-                    runtime(peer).native_of(&object, peer),
-                    Some(Native::Object(_, I::NodeList | I::HTMLCollection))
-                ))
-        })?;
-        return if iterable {
-            ctx.intrinsics()
-                .constructors()
-                .array()
-                .prototype()
-                .get(js_string!("values"), ctx)
-        } else {
-            Ok(JsValue::undefined())
-        };
+            let result = suspend(ctx, || object.get(symbol, peer));
+            bound_context(ctx, &binding.key)?;
+            let method = result.map_err(|e| relay(e, peer, ctx))?;
+            let values = peer.intrinsics().objects().array_prototype_values();
+            if method.with_object(|function| JsObject::equals(function, &values)) == Some(true) {
+                return Ok(ctx.intrinsics().objects().array_prototype_values().into());
+            }
+            transfer_property(peer, ctx, &method)
+        });
     }
     let name = property_key(key, ctx)?;
     borrow_context(&cell, |peer| {
@@ -634,11 +630,12 @@ fn has_property(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let binding = bound_target(args)?;
     let cell = bound_context(ctx, &binding.key)?;
     let key = arg(args, 1);
-    if let Some(symbol) = key.as_symbol() {
-        if symbol != JsSymbol::iterator() {
-            return Ok(false.into());
-        }
-        return read_property(&JsValue::undefined(), args, ctx).map(|v| (!v.is_undefined()).into());
+    // A presence check must not invoke an iterator getter.
+    if key
+        .as_symbol()
+        .is_some_and(|symbol| symbol != JsSymbol::iterator())
+    {
+        return Ok(false.into());
     }
     let name = property_key(key, ctx)?;
     borrow_context(&cell, |peer| {

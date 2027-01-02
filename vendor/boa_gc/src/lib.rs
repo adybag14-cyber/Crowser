@@ -56,32 +56,20 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
 
 // The allocation trigger is absolute, so even the batched record allocator
 // has a precise budget. Limit promotion debt independently of the nursery.
-const MIB: usize = 1024 * 1024;
-const NURSERY: usize = 12 * MIB;
-const MAJOR_FLOOR: usize = 24 * MIB;
+const NURSERY: usize = 12 * 1024 * 1024;
+const MAJOR_FLOOR: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 struct GcConfig {
     threshold: usize,
     major: usize,
-    nursery: usize,
-    floor: usize,
 }
 
 impl Default for GcConfig {
     fn default() -> Self {
-        // Development comparison. The release uses the chosen constants.
-        let (nursery, floor) = match std::env::var("CROWSER_DEV_HEAP").as_deref() {
-            Ok("small") => (8 * MIB, 20 * MIB),
-            Ok("old") => (16 * MIB, 32 * MIB),
-            Ok("roomy") => (20 * MIB, 32 * MIB),
-            _ => (NURSERY, MAJOR_FLOOR),
-        };
         Self {
-            threshold: nursery,
-            major: floor,
-            nursery,
-            floor,
+            threshold: NURSERY,
+            major: MAJOR_FLOOR,
         }
     }
 }
@@ -228,7 +216,7 @@ impl Allocator {
 
     fn manage_state(gc: &mut BoaGc) {
         if gc.runtime.bytes_allocated > gc.config.threshold {
-            if gc.config.threshold.saturating_sub(gc.config.nursery) >= gc.config.major {
+            if gc.config.threshold.saturating_sub(NURSERY) >= gc.config.major {
                 Collector::collect(gc);
             } else {
                 Collector::minor(gc);
@@ -267,10 +255,7 @@ impl Collector {
         gc.promoted = 0;
         gc.pages.demote();
         Self::minor(gc);
-        gc.config.major = gc
-            .config
-            .floor
-            .max(gc.runtime.bytes_allocated.saturating_mul(2));
+        gc.config.major = MAJOR_FLOOR.max(gc.runtime.bytes_allocated.saturating_mul(2));
     }
 
     /// A counted incoming edge is the write barrier. Subtract only handles
@@ -383,7 +368,7 @@ impl Collector {
         });
 
         gc.promoted = gc.strongs.len();
-        gc.config.threshold = gc.runtime.bytes_allocated.saturating_add(gc.config.nursery);
+        gc.config.threshold = gc.runtime.bytes_allocated.saturating_add(NURSERY);
         gc.strongs.shrink_to(gc.promoted.saturating_mul(2));
         gc.weaks.shrink_to(gc.weaks.len().saturating_mul(2));
         gc.weak_maps.shrink_to(gc.weak_maps.len().saturating_mul(2));

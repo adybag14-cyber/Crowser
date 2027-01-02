@@ -471,6 +471,19 @@ impl ActiveRunnable {
 }
 
 impl Vm {
+    #[inline]
+    pub(crate) fn current_realm(&self) -> &Realm {
+        &self.frame().realm
+    }
+
+    #[inline]
+    pub(crate) fn depths(&self) -> (usize, usize) {
+        (
+            (self.frames.len() - 1).saturating_add(self.host_call_depth),
+            self.stack.stack.len(),
+        )
+    }
+
     #[allow(dead_code)]
     pub(crate) const fn limits(&self) -> RuntimeLimits {
         self.runtime_limits
@@ -1208,11 +1221,10 @@ impl Context {
         // measure the stack, or to stop deep recursion), and an uncatchable
         // error ended their whole task. A script that catches and recurses
         // again forever is stopped by the host's deadline.
-        let recursion_depth = (self.vm.frames.len() - 1)
-            .saturating_add(self.vm.host_call_depth)
-            .saturating_add(depth);
-        if self.vm.runtime_limits.recursion_limit() <= recursion_depth
-            || self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len()
+        let (active, slots) = self.vm.depths();
+        let limits = self.vm.limits();
+        if limits.recursion_limit() <= active.saturating_add(depth)
+            || limits.stack_size_limit() <= slots
         {
             return Err(JsNativeError::range()
                 .with_message("Maximum call stack size exceeded")
